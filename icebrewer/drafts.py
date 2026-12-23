@@ -1,0 +1,415 @@
+"""Private, project-local editor snapshots. Never parsed as a job definition."""
+
+import fcntl
+import json
+import math
+import os
+import re
+import secrets
+import stat
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from .state import Changed, digest, state_path
+
+LIMIT = 4 * 1024 * 1024
+# Version 1 omitted inactive fields. Restoring it could silently change a load.
+VERSION = 2
+ERROR_CODES = {"draft_changed", "draft_secret", "draft_unavailable"}
+ID = re.compile("[0-9a-f]{64}")
+SECRET = re.compile(
+    r"(?i)(?:postgres(?:ql)?|mysql)://|://[^/\s@]*@|"
+    r"\b(?:password|passwd|pwd|client_secret|access_token|api_key|aws_secret_access_key|x-amz-signature|sig)['\"]?\s*[:=]\s*\S"
+)
+PRIVATE = {
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "secrets",
+    "token",
+    "apikey",
+    "accesstoken",
+    "clientsecret",
+    "secretaccesskey",
+    "credentials",
+    "connections",
+}
+OUTPUT = {"results", "samples", "sample", "preview", "history", "runs"}
+
+
+class Error(ValueError):
+    def __init__(self, code="draft_unavailable", **fields):
+        super().__init__(code)
+        self.result = dict(error=code, **fields)
+
+
+def require(ok):
+    if not ok:
+        raise Error(reason="Invalid draft data.")
+
+
+def location(root, path):
+    path = path.resolve()
+    try:
+        return path.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return "external/" + digest(os.fsencode(path)) + ".yaml"
+
+
+def path_id(path):
+    require(
+        isinstance(path, str)
+        and path
+        and not Path(path).is_absolute()
+        and ".." not in Path(path).parts
+        and "\x00" not in path
+        and Path(path).as_posix() == path
+    )
+    return digest(path.encode())
+
+
+def inspect(value, field="state", step=None, depth=1, *, identifiers=False):
+    require(depth <= 64)
+    if isinstance(value, dict):
+        for key, item in value.items():
+            # User names are not fields. Only exempt keys in the graph's
+            # identifier maps, never keys in nested connection options.
+            normalized = (
+                "" if identifiers else key.lower().replace("_", "").replace("-", "")
+            )
+            if (
+                SECRET.search(key)
+                or normalized in PRIVATE
+                or (
+                    normalized == "connection"
+                    and item
+                    and (not isinstance(item, str) or re.search(r"[:/@=]", item))
+                )
+            ):
+                raise Error(
+                    "draft_secret",
+                    step=step,
+                    field="connection" if SECRET.search(key) else key,
+                )
+            if normalized in OUTPUT:
+                raise Error(reason="Only editor inputs can be kept in a draft.")
+            inspect(
+                item,
+                key,
+                key if identifiers and depth == 2 else step,
+                depth + 1,
+                identifiers=(depth == 1 and key in ("steps", "nodes", "N"))
+                or (
+                    depth == 3
+                    and step is not None
+                    and key
+                    in (
+                        "types",
+                        "values",
+                        "range",
+                        "exists_in",
+                        "key",
+                        "metrics",
+                        "columns",
+                        "group_by",
+                    )
+                ),
+            )
+    elif isinstance(value, list):
+        for item in value:
+            inspect(item, field, step, depth + 1)
+    elif isinstance(value, str):
+        if SECRET.search(value):
+            raise Error("draft_secret", step=step, field=field)
+    elif isinstance(value, float):
+        require(math.isfinite(value))
+
+
+def validate(item):
+    require(
+        isinstance(item, dict)
+        and item.keys()
+        == {"version", "id", "path", "token", "saved_at", "revision", "name", "state"}
+    )
+    require(isinstance(item["id"], str) and ID.fullmatch(item["id"]))
+    require(item["path"] is None or path_id(item["path"]) == item["id"])
+    require(isinstance(item["name"], str) and isinstance(item["state"], dict))
+    require(isinstance(item["token"], str) and ID.fullmatch(item["token"]))
+    require(
+        isinstance(item["saved_at"], str)
+        and datetime.fromisoformat(item["saved_at"]).tzinfo is not None
+    )
+    require(item["revision"] is None or isinstance(item["revision"], str))
+    for key in ("name", "path", "revision", "state"):
+        inspect(item[key], key)
+
+
+def file(root, key):
+    require(isinstance(key, str) and ID.fullmatch(key))
+    return state_path(root, "drafts", key + ".json")
+
+
+class Damaged(Error):
+    """Only complete files with invalid content can be moved aside."""
+
+
+def read(root, key):
+    path = file(root, key)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > LIMIT:
+        raise OSError("Cannot read a complete draft.")
+    with path.open("rb") as source:
+        data = source.read(LIMIT + 1)
+    if len(data) != info.st_size:
+        raise OSError("Incomplete draft read.")
+    try:
+        item = json.loads(data.decode())
+        require(isinstance(item, dict) and item.get("id") == key)
+        validate(item)
+        json.dumps(item, ensure_ascii=False).encode()
+    except (ValueError, TypeError, RecursionError, OverflowError) as exc:
+        raise Damaged(reason="A damaged draft was left in place.") from exc
+    if type(item["version"]) is not int or item["version"] != VERSION:
+        raise Damaged(reason="An unsupported draft version was left in place.")
+    return item
+
+
+@contextmanager
+def locked(root):
+    try:
+        folder = state_path(root, "drafts")
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (ValueError, OSError) as exc:
+        raise Error(reason=reason(exc)) from exc
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError as exc:
+            raise Error(reason=reason(exc)) from exc
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def discover(root, key, aside):
+    """Only user-visible reads may retire an incompatible draft."""
+    try:
+        return read(root, key)
+    except Damaged:
+        pass
+
+    # A writer may have installed a valid draft since the first read.
+    with locked(root) as fd:
+        path = file(root, key)
+        try:
+            return read(root, key)
+        except Damaged:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                raise
+
+        # Publish without replacement. A crash before unlink leaves two
+        # names for the same inode, so a retry can finish the same move.
+        name = f"{key}-{info.st_ino:x}.aside"
+        while True:
+            dest = state_path(root, "drafts", name)
+            try:
+                os.link(path, dest, follow_symlinks=False)
+                break
+            except FileExistsError:
+                if os.path.samestat(info, dest.lstat()):
+                    break
+                name = f"{key}-{secrets.token_hex(16)}.aside"
+        os.fsync(fd)
+        remove(root, key, fd)
+        aside.append(dest.relative_to(root).as_posix())
+        return None
+
+
+def compare(root, key, token, *, missing_ok=False):
+    old = read(root, key)
+    if old is None and missing_ok:
+        return None
+    if token != (old["token"] if old else None):
+        raise Error("draft_changed", saved_at=old["saved_at"] if old else None)
+    return old
+
+
+def put(root, body):
+    path = body.get("path")
+    key = path_id(path) if path is not None else body.get("id") or secrets.token_hex(32)
+    require(body.get("id") in (None, key))
+    with locked(root) as fd:
+        old = compare(root, key, body.get("token"))
+        if old is None and body.get("id") is not None:
+            raise Error("draft_changed", saved_at=None)
+        if old:
+            require(old["path"] == path)
+        saved = dict(
+            id=key,
+            token=secrets.token_hex(32),
+            saved_at=datetime.now(timezone.utc).isoformat(),
+        )
+        item = dict(
+            **saved,
+            version=VERSION,
+            path=path,
+            revision=old["revision"] if old else body.get("revision"),
+            name=body.get("name"),
+            state=body.get("state"),
+        )
+        validate(item)
+        data = json.dumps(
+            item, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+        ).encode()
+        if len(data) > LIMIT:
+            raise Error(reason="The draft exceeds 4 MiB.")
+        dest = file(root, key)
+        with NamedTemporaryFile(dir=dest.parent, prefix=".write-", delete=False) as out:
+            tmp = Path(out.name)
+            try:
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+                out.close()
+                if old is None:
+                    # Even a transient missing-file result cannot authorize
+                    # replacement of a draft whose token was never checked.
+                    os.link(tmp, dest)
+                else:
+                    os.replace(tmp, dest)
+                os.fsync(fd)
+            finally:
+                tmp.unlink(missing_ok=True)
+        return saved
+
+
+def remove(root, key, fd):
+    file(root, key).unlink()
+    os.fsync(fd)
+
+
+@contextmanager
+def saving(root, reference, path, revision, replace, *, fresh=False):
+    require(isinstance(reference, dict) and reference.get("token"))
+    key = reference.get("id")
+    result = {}
+    with locked(root) as fd:
+        try:
+            item = compare(root, key, reference["token"])
+        except OSError as exc:
+            raise Error(reason=reason(exc)) from exc
+        if item["path"] != location(root, path) and path.exists():
+            # A detached draft may be recovered under a new filename.
+            # It cannot remove another existing job's draft during Save.
+            raise Changed()
+        if not fresh and not replace and item["revision"] not in (None, revision):
+            raise Changed()
+        yield result
+        try:
+            # Retire the draft only after the saved file and directory entry
+            # are durable. A failed sync leaves a recoverable draft.
+            with path.open("rb") as saved:
+                os.fsync(saved.fileno())
+            parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+            remove(root, key, fd)
+        except (OSError, ValueError):
+            result["draft_warning"] = "Saved the job but could not remove the draft."
+
+
+def reason(exc):
+    if isinstance(exc, Error) and "reason" in exc.result:
+        return exc.result["reason"]
+    if isinstance(exc, OSError) and exc.strerror:
+        return "Cannot access drafts. " + exc.strerror
+    return "Cannot access drafts. Check the project folder and permissions."
+
+
+def tables(state):
+    """Target tables typed into a draft so far."""
+    steps = state.get("steps")
+    if not isinstance(steps, dict):
+        return []
+    return list(
+        dict.fromkeys(
+            step["table"]
+            for step in steps.values()
+            if isinstance(step, dict)
+            and step.get("type") == "load"
+            and isinstance(step.get("table"), str)
+            and step["table"]
+        )
+    )
+
+
+def listing(root):
+    items = []
+    ignored = []
+    aside = []
+    try:
+        folder = state_path(root, "drafts")
+        for path in folder.iterdir():
+            if path.suffix != ".json":
+                continue
+            try:
+                item = discover(root, path.stem, aside)
+                if item:
+                    items.append(
+                        dict(
+                            {k: item[k] for k in ("id", "path", "name", "saved_at")},
+                            tables=tables(item["state"]),
+                        )
+                    )
+            except (ValueError, OSError) as exc:
+                ignored.append(reason(exc))
+    except FileNotFoundError:
+        pass
+    except (ValueError, OSError) as exc:
+        ignored.append(reason(exc))
+    items.sort(key=lambda item: item["saved_at"], reverse=True)
+    return dict(drafts=items, ignored=ignored, aside=aside)
+
+
+def request(root, action, body):
+    try:
+        key = body.get("id")
+        if action == "draft_list":
+            return listing(root)
+        if action == "draft_put":
+            return put(root, body)
+        if action == "draft_get":
+            try:
+                if body.get("path") is not None:
+                    target = path_id(body["path"])
+                    require(key is None or target == key)
+                    key = target
+                aside = []
+                item = discover(root, key, aside) if key is not None else None
+                if item:
+                    item.pop("version")
+                return dict(draft=item, ignored=None, aside=aside[0] if aside else None)
+            except (ValueError, OSError) as exc:
+                return dict(
+                    draft=None, ignored=reason(exc), unreadable=isinstance(exc, OSError)
+                )
+        if action == "draft_drop":
+            with locked(root) as fd:
+                if compare(root, key, body.get("token"), missing_ok=True):
+                    remove(root, key, fd)
+            return {"ok": True}
+        raise Error(reason="Unknown draft action.")
+    except Error as exc:
+        return exc.result
+    except (ValueError, OSError, RecursionError, TypeError) as exc:
+        return dict(error="draft_unavailable", reason=reason(exc))

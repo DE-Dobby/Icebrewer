@@ -1,0 +1,42 @@
+name: Daily orders
+
+collect:
+  orders:
+    title: Orders CSV
+    path: daily_orders.csv
+
+  customers:
+    title: Customers CSV
+    path: customers.csv
+
+transform:
+  paid:
+    title: Positive amounts
+    from: orders
+    filter: amount > 0
+
+  enriched:
+    title: Customer grades
+    join: [paid, customers]
+    by: customer_id
+    how: left
+
+  totals:
+    title: Totals by grade
+    from: enriched
+    group_by: grade
+    metrics:
+      total: CAST(sum(amount) AS BIGINT)
+
+serve:
+  sales.daily_orders:
+    from: enriched
+    mode: append
+    check:
+      title: Check order IDs
+      unique: order_id
+      min_rows: 1
+
+  sales.by_grade:
+    from: totals
+    mode: overwrite

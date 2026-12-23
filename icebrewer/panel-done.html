@@ -1,0 +1,578 @@
+<style>
+/* One frame around every step editor. It loads after the page script and wraps
+   its functions, so step editors only declare their required fields. */
+.app{overflow:clip}
+#ins.framed{display:flex;flex-direction:column;padding-bottom:0;scroll-padding-bottom:74px}
+#ins.framed>*{flex-shrink:0}
+/* A run puts its progress in this place, so the framed panel must hide too. */
+#ins.framed[hidden]{display:none}
+#stepBar{position:sticky;bottom:0;z-index:3;margin:auto -14px 0;height:60px;padding:8px 16px;display:flex;gap:8px;align-items:center;border-top:1px solid var(--ln);background:#faf7f5}
+#stepBar p{margin:0;margin-right:auto;min-width:0;font-size:13px;line-height:18px;color:var(--mu);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+#stepBar.need p{color:var(--red);font-weight:600}
+#stepBar p small{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#stepBar button{flex:none;border-radius:8px;padding:6px 14px;font-weight:600;border:1px solid #d5cbc5;background:#fff;white-space:nowrap}
+#stepBar #stepFinish{background:#3b302b;border-color:#3b302b;color:#fff}
+#stepBar.need #stepFinish{background:#efe9e6;border-color:#efe9e6;color:#6d625c}
+#ins .req,#ins .opt{font-style:normal;font-size:12px;margin-left:6px;white-space:nowrap}
+#ins .req{font-weight:600;color:#a53404;background:#ffece1;border-radius:5px;padding:1px 6px}
+#ins .opt{font-weight:400;color:var(--mu)}
+#ins .reqHead{grid-column:1/-1;margin:0 0 -6px;font-weight:600}
+#ins .fieldError.need{display:block;min-height:1.5em;margin:0;font-size:13px;line-height:1.5;color:var(--red);overflow-wrap:anywhere}
+#ins .fieldError.need:not(:empty)::before{content:"! "}
+/* Colour and shadow only: a wider border would move the fields below. */
+#ins :is(input,select,textarea,button)[aria-invalid="true"]{border-color:var(--red);box-shadow:0 0 0 2px var(--red);background:#fff6f8}
+#ins :is(input,select,textarea){scroll-margin-bottom:104px}
+#cv .n small span.unfinished,#cv:not(.previewing) .n small span.unfinished{color:var(--red)!important;font-weight:700}
+/* Above the icon, in the column the title and row count never enter. */
+#cv .n .changed{position:absolute;right:2px;top:13px;font-size:10px;line-height:12px;font-weight:600;color:#8a4b00;white-space:nowrap;pointer-events:none}
+#cv:not(.live) .n:has(.changed) .station.written{height:48px;top:62%}
+#cv.live .n .changed{display:none}
+.top #save{box-shadow:inset 0 0 0 2px #d9450a;color:#b43805}
+#saveState{font-size:13px;font-weight:600;border-radius:99px;padding:2px 10px;background:#fff3dc;color:#8a4b00;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#saveState.clean{background:#edf6f0;color:#1f6b40}
+/* The top bar has one status. This keeps its place as the spacer. */
+#draftKept{visibility:hidden}
+#applied{display:flex;align-items:center;gap:8px;padding:8px 16px;background:#edf6f0;font-size:13px}
+#applied[hidden]{display:none}
+#cardMessages:has(#applied:not([hidden])) #receipt{display:none}
+#stepLeave{width:min(360px,92vw);overflow-wrap:anywhere}
+#stepLeave h3{margin:0 0 6px;font-size:16px}
+#stepLeave button{display:block;width:100%;margin-top:7px;text-align:center;border-radius:99px;padding:7px 14px}
+#leaveWhy{color:var(--red);font-size:13px}
+#leaveWhy:empty{display:none}
+@media(max-width:1079px){#ins.framed{overflow:visible}}
+</style>
+<script>
+// Editors declare their own fields in stepFields (step-fields.html).
+const frameText=(text,values)=>text.replace(/\{(\w+)\}/g,(_,key)=>values[key]);
+const frameCount=(one,many,n,values={})=>frameText(n===1?one:many,{n:num(n),...values});
+const frameOptional={file:[1,2,3,4],db:[3],ice:[1],split:[1],agg:[0],chk:[0,1]};
+
+function frameDefault(key,n){
+  const at=i=>`[data-c="${i}"]`;
+  const field=(i,extra)=>({at:at(i),label:n.c[i][0],empty:!String(n.c[i][1]).trim(),...extra});
+  const problem=stepProblems[n.t]?.(key,n);
+  const required=n.t==="db" ? [0] : requiredFields(n);
+  const list=required.map(i=>field(i,problem?{empty:false}:{}));
+  for(const i of frameOptional[n.t]||[])list.push(field(i,{optional:true}));
+  if(problem)list.unshift({at:problem.selector,label:n.t==="filt"?"@@condition@@":T[n.t][1],empty:true,message:problem.message,
+    head:n.t==="filt"?"#conditions":undefined});
+  if(n.t==="filt"&&!problem)list.push({at:'[data-cond="0"]',label:"@@condition@@",empty:false,head:"#conditions"});
+  if(n.t==="db"){
+    const empty=!n.c[1][1].trim()&&!n.c[2][1].trim(), message="@@chooseDbInput@@";
+    list.push({at:at(1),label:n.c[1][0]+" / "+n.c[2][0],empty,message,also:[at(2)]},
+      {at:at(2),label:n.c[2][0],empty:false,message});
+  }
+  (n.rules||[]).forEach((rule,i)=>{
+    for(const part of rule.kind==="not_null"?["col"]:["col","arg"])
+      list.push({at:`[data-rule="${i}"][data-field="${part}"]`,label:ruleLabels[rule.kind],empty:!rule[part].trim()});
+  });
+  return list;
+}
+
+// What keeps a step unfinished: empty required values, else a value to fix.
+function frameCheck(key){
+  const n=N[key];
+  const fields=[...(stepFields[n.t]||frameDefault)(key,n)];
+  const needed=["join","union"].includes(n.t)?2:Number(!!T[n.t][3]);
+  for(let i=E.filter(e=>e[1]===key).length;i<needed;i++)
+    fields.unshift({at:"#parentStep",label:"@@input@@",empty:true,message:"@@chooseParent@@"});
+  if(n.raw!=null)fields.push({at:"#rawTable",label:"@@rawTable@@",empty:!n.raw.trim()});
+  const missing=fields.filter(f=>!f.optional&&f.empty);
+  let bad;
+  if(!missing.length){
+    const invalid=invalidDraft(n), duplicate=duplicateRule(n);
+    if(invalid)bad={at:invalid[0],message:invalid[1]};
+    else if(duplicate>=0)bad={at:`[data-rule="${duplicate}"]`,message:"@@duplicateRule@@"};
+  }
+  return {fields,missing,bad,count:new Set(missing).size||(bad?1:0)};
+}
+incomplete=key=>frameCheck(key).missing.length>0;
+const frameLeft=check=>check.missing.length
+  ? frameCount("@@requiredLeftOne@@","@@requiredLeft@@",check.count)
+  : frameCount("@@fixLeftOne@@","@@fixLeft@@",check.count);
+
+// The open settings panel, from opening it to Finish step, Cancel or leaving.
+let frame=null, frameTried=false, frameQuiet=false, frameReopening=false;
+const frameNew=new WeakSet();
+function frameState(key){
+  const [nodes,edges]=parseData(configuration());
+  return {node:nodes.find(([k])=>k===key)?.[1],inputs:edges.filter(e=>e[1]===key).map(e=>e[0])};
+}
+const frameComparable=({node,inputs})=>{
+  const {x,y,s,read,autoTitle,...rest}=node;
+  if(rest.rules&&!rest.rules.length)delete rest.rules;
+  // A name taken from the file is not something the user typed.
+  if(rest.n===autoTitle&&autoTitle!==undefined)rest.n=T[rest.t][1];
+  return JSON.stringify([rest,inputs]);
+};
+const frameAlive=s=>{
+  const found=Object.keys(N).find(k=>N[k]===s.node);
+  if(found)s.key=found;
+  else if(N[s.key])s.node=N[s.key];
+  else return false;
+  return true;
+};
+const frameChanged=s=>frameAlive(s)&&frameComparable(frameState(s.key))!==frameComparable(s.before);
+
+function frameStart(){
+  // Only the panel opened by adding a step is new. Reopening it is not.
+  const node=N[sel], check=frameCheck(sel), isNew=frameNew.delete(node);
+  return {key:sel,node,isNew,before:frameState(sel),attempted:frameTried,
+    // Reopened unfinished: what is missing shows at once.
+    shown:new Set(isNew?[]:check.missing.map(f=>f.at))};
+}
+
+// Put a step back to how the panel found it. draw() records one undo step.
+function frameRestore(s){
+  if(!frameAlive(s))return;
+  const key=s.key;
+  if(s.isNew){
+    const parent=s.before.inputs[0];
+    E=E.filter(e=>!e.includes(key));
+    delete N[key];
+    delete S[key];
+    if(sel===key)sel=N[parent]?parent:null;
+  }else{
+    const node=N[key], now=frameState(key);
+    for(const name of Object.keys(node))delete node[name];
+    Object.assign(node,parseData(JSON.stringify(s.before.node)));
+    if(JSON.stringify(now.inputs)!==JSON.stringify(s.before.inputs))
+      E=[...E.filter(e=>e[1]!==key),...s.before.inputs.filter(k=>N[k]).map(k=>[k,key])];
+  }
+  typing=null;
+}
+
+function frameFocusCard(key){
+  const card=cv.querySelector(`.n[data-k="${CSS.escape(key||"")}"]`);
+  const target=$("overview").hidden?card:$("overview").querySelector(`[data-step="${CSS.escape(key||"")}"]`);
+  (target||document.querySelector(".lb"))?.focus({preventScroll:true});
+}
+
+const applied=document.createElement("div");
+applied.id="applied";
+applied.setAttribute("role","status");
+applied.hidden=true;
+applied.innerHTML='<span>@@stepApplied@@</span><button class="bt" type="button">@@stepUndo@@</button>';
+$("removedEdit").after(applied);
+// It goes after 6 seconds, but not from under the pointer or the focus.
+let appliedTimer;
+function frameNoteLater(){
+  clearTimeout(appliedTimer);
+  appliedTimer=setTimeout(()=>{if(!applied.matches(":hover,:focus-within"))applied.hidden=true},6000);
+}
+for(const type of ["pointerenter","focusin"])applied.addEventListener(type,()=>clearTimeout(appliedTimer));
+for(const type of ["pointerleave","focusout"])applied.addEventListener(type,frameNoteLater);
+function frameNote(s){
+  applied.hidden=false;
+  frameNoteLater();
+  applied.querySelector("button").onclick=()=>{
+    applied.hidden=true;
+    if(busy||liveRun)return;
+    if(frame?.node===s.node)frame=null;
+    frameRestore(s);
+    draw();
+    frameFocusCard(sel);
+  };
+}
+
+const leaveStep=document.createElement("dialog");
+leaveStep.id="stepLeave";
+leaveStep.setAttribute("aria-labelledby","stepLeaveTitle");
+leaveStep.innerHTML=`<h3 id="stepLeaveTitle"></h3><p></p>
+  <button type="button" class="bt p" data-choice="keep" autofocus>@@stepKeepEditing@@</button>
+  <button type="button" class="bt" data-choice="leave">@@stepLeaveUnfinished@@</button>
+  <button type="button" class="bt" data-choice="drop">@@stepDiscard@@</button>`;
+document.querySelector(".app").append(leaveStep);
+// Escape keeps editing.
+function frameAsk(s,choose){
+  const check=frameCheck(s.key);
+  leaveStep.querySelector("h3").textContent=frameText("@@stepNotFinished@@",{step:N[s.key].n});
+  leaveStep.querySelector("p").textContent=check.missing.length
+    ? frameCount("@@leaveEmptyOne@@","@@leaveEmpty@@",check.count,{fields:[...new Set(check.missing.map(f=>f.label))].join(", ")})
+    : check.bad.message;
+  let choice="keep";
+  leaveStep.querySelectorAll("button").forEach(b=>b.onclick=()=>{choice=b.dataset.choice;leaveStep.close()});
+  leaveStep.onclose=()=>choose(choice);
+  leaveStep.showModal();
+}
+
+// The view moved off the open step. Apply it, or ask about an unfinished one.
+function frameLeave(s){
+  if(!frameChanged(s))return;
+  if(!frameCheck(s.key).count){
+    if(!frameQuiet)frameNote(s);
+    return;
+  }
+  if(frameQuiet)return;
+  // Stay on the step while asking. Only the answer moves the selection.
+  const to={sel,es,tab,pick};
+  sel=s.key; es=null; tab="cfg"; pick=null;
+  frame=s;
+  draw();
+  show(sel);
+  frameAsk(s,choice=>{
+    if(choice==="keep")return frameShowMissing(false);
+    frame=null;
+    if(choice==="drop")frameRestore(s);
+    ({es,tab,pick}=to);
+    sel=N[to.sel]?to.sel:null;
+    draw();
+    frameFocusCard(sel);
+  });
+}
+// Ask before an action that adds a step or closes the panel.
+function frameGuard(proceed,needs){
+  const s=frame;
+  if(!s||busy||liveRun||!frameChanged(s)||!frameCheck(s.key).count)return proceed();
+  frameAsk(s,choice=>{
+    if(choice==="keep")return frameShowMissing(false);
+    frame=null;
+    // The selection stays: a step added from a band connects to it.
+    if(choice==="drop"){frameRestore(s);draw()}
+    if(!needs||needs())proceed();
+  });
+}
+
+function frameSync(){
+  const panel=$("ins");
+  if(liveRun||frameReopening){panel.classList.remove("framed");return}
+  const node=es===null?N[sel]:undefined;
+  let left;
+  if(frame){
+    if(!frameAlive(frame))frame=null;
+    else if(frame.node!==node||!["cfg","main"].includes(tab)){left=frame;frame=null}
+  }
+  const settings=!!node&&tab==="cfg";
+  if(settings&&!frame)frame=frameStart();
+  if(frame&&frameTried)frame.attempted=true;
+  panel.classList.toggle("framed",settings);
+  panel.frameNode=settings?node:null;
+  if(settings){
+    const bar=document.createElement("div");
+    bar.id="stepBar";
+    bar.innerHTML=`<p role="status"></p><button type="button" id="stepCancel">@@connCancel@@</button>
+      <button type="button" id="stepFinish">@@stepFinish@@</button>`;
+    bar.querySelector("#stepCancel").onclick=frameCancel;
+    bar.querySelector("#stepFinish").onclick=frameFinish;
+    panel.append(bar);
+    framePaint();
+  }
+  if(left)frameLeave(left);
+}
+
+function frameTag(label,optional){
+  const kind=optional?"opt":"req";
+  if(label.querySelector(":scope>.req,:scope>.opt"))return;
+  const tag=document.createElement(optional?"span":"i");
+  tag.className=kind;
+  tag.setAttribute("aria-hidden","true");
+  tag.textContent=optional?"@@optionalMark@@":"@@requiredMark@@";
+  const control=label.querySelector("input,select,textarea,button");
+  // Beside the words, also when the control sits in a row with a button.
+  let row=control;
+  while(row&&row.parentNode!==label)row=row.parentNode;
+  if(row)row.before(tag);
+  else label.append(tag);
+}
+function frameHint(element){
+  const described=element.getAttribute("aria-describedby");
+  let hint=described&&$(described);
+  if(!hint){
+    const card=element.closest(".sfCard");
+    hint=(card||element.parentNode).querySelector(":scope>.fieldError.frameHint");
+    if(!hint){
+      hint=document.createElement("small");
+      hint.className="fieldError frameHint";
+      if(card)card.append(hint);
+      else element.after(hint);
+    }
+    hint.id||=`frameHint${++frameHints}`;
+    element.setAttribute("aria-describedby",hint.id);
+  }
+  hint.classList.add("need");
+  return hint;
+}
+let frameHints=0;
+
+function framePaint(){
+  const panel=$("ins"), bar=$("stepBar");
+  if(!frame||!bar||tab!=="cfg"||panel.frameNode!==frame.node||N[sel]!==frame.node)return;
+  const check=frameCheck(sel), mixed=check.fields.some(f=>!f.optional), painted=new Set();
+  for(const f of check.fields){
+    const element=panel.querySelector(f.at);
+    if(!element||painted.has(element))continue;
+    painted.add(element);
+    const label=element.closest("label");
+    if(f.optional){
+      if(label&&mixed)frameTag(label,true);
+      continue;
+    }
+    element.setAttribute("aria-required","true");
+    if(label&&!label.hidden){
+      frameTag(label,false);
+      if(f.head)panel.querySelector(".reqHead")?.remove();
+    }else if(f.head&&panel.querySelector(f.head)&&!panel.querySelector(".reqHead")){
+      const head=document.createElement("p");
+      head.className="reqHead";
+      head.textContent=N[sel].c[0]?.[0]||f.label;
+      frameTag(head,false);
+      panel.querySelector(f.head).before(head);
+    }else if(f.tag){
+      // A button has no label: the heading above it carries the mark.
+      const title=panel.querySelector(f.tag);
+      if(title)frameTag(title,false);
+    }
+    const bad=f.empty&&(frame.attempted||[f.at,...(f.also||[])].some(at=>frame.shown.has(at)));
+    const hint=frameHint(element);
+    const text=bad?f.message||"@@requiredValue@@":"";
+    if(hint.textContent!==text)hint.textContent=text;
+    if(bad){
+      element.setAttribute("aria-invalid","true");
+      element.dataset.frameBad="1";
+    }else if(element.dataset.frameBad||element.matches("[data-c],#rawTable,[data-rule]")){
+      element.setAttribute("aria-invalid","false");
+      delete element.dataset.frameBad;
+    }
+    element.closest(".sfCard")?.classList.toggle("bad",bad);
+  }
+  const need=check.count>0;
+  bar.classList.toggle("need",need);
+  const line=bar.querySelector("p");
+  const first=need&&frame.attempted?check.missing[0]:null;
+  // A message about one row already starts with the field's name.
+  const said=first?.message||"@@requiredValue@@";
+  const what=need&&frame.attempted ? first
+    ? said.startsWith(first.label+" ")?said:first.label+": "+said : check.bad.message : "";
+  const html=need ? esc(frameLeft(check))+(what?`<small>${esc(what)}</small>`:"") : "@@stepOnly@@";
+  if(line.dataset.html!==html){line.innerHTML=html;line.dataset.html=html;line.title=what}
+  if(panel.lastElementChild!==bar)panel.append(bar);
+}
+
+function frameShowMissing(tried=true){
+  if(!frame)return;
+  if(tried)frame.attempted=true;
+  framePaint();
+  const check=frameCheck(sel), target=check.missing[0]||check.bad;
+  const element=target&&($("ins").querySelector(target.at)||$("ins").querySelector("[data-c],[data-rule],#parentStep"));
+  if(!element)return;
+  const details=element.closest("details");
+  if(details)details.open=true;
+  element.focus({preventScroll:true});
+  element.scrollIntoView({block:"nearest"});
+}
+
+async function frameFinish(){
+  const s=frame;
+  if(!s||busy||liveRun)return;
+  if(frameCheck(sel).count)return frameShowMissing();
+  if(N[sel].insert){
+    await finishInsert(sel);
+    if(frame!==s||s.node.insert)return;
+  }
+  const key=sel;
+  frame=null;
+  tab="main";
+  applied.hidden=true;
+  draw();
+  frameFocusCard(key);
+}
+function frameCancel(){
+  const s=frame;
+  if(!s||busy||liveRun)return;
+  frame=null;
+  frameRestore(s);
+  tab="main";
+  shut();
+  draw();
+  frameFocusCard(s.isNew?sel:s.key);
+}
+
+// Card marks: unfinished first, else changed since the last job save.
+let frameBase=null, frameBaseText="";
+function frameChangedSteps(){
+  if(!baseline||baseline==="changed")return null;
+  if(baseline!==frameBaseText){frameBaseText=baseline;frameBase=parseData(baseline)}
+  const plain=step=>{if(!step)return "";const {x,y,...rest}=step;return JSON.stringify(rest)};
+  const now=serialize(true);
+  return new Set(Object.keys({...frameBase,...now}).filter(k=>k!=="$run_date"&&plain(now[k])!==plain(frameBase[k])));
+}
+function frameMarks(changed=frameChangedSteps()){
+  for(const card of cv.querySelectorAll(".n")){
+    const key=card.dataset.k, n=N[key];
+    if(!n)continue;
+    const check=frameCheck(key);
+    const status=card.querySelector("small span:last-child");
+    const unfinished=check.count&&!liveRun&&!localRun&&S[key]!=="failed";
+    const text=unfinished?"! "+frameLeft(check):"";
+    if(status){
+      if(unfinished&&status.textContent!==text)status.textContent=text;
+      else if(!unfinished&&status.classList.contains("unfinished"))status.textContent="";
+      status.classList.toggle("unfinished",!!unfinished);
+    }
+    const mark=!unfinished&&!!changed?.has(key);
+    const badge=card.querySelector(".changed");
+    if(mark&&!badge)card.insertAdjacentHTML("beforeend",'<span class="changed">● @@changedMark@@</span>');
+    else if(!mark)badge?.remove();
+    const base=card.dataset.label??=card.getAttribute("aria-label");
+    card.setAttribute("aria-label",[base,unfinished?frameLeft(check):"",mark?"@@changedMark@@":""].filter(Boolean).join(" · "));
+  }
+}
+
+const saveState=document.createElement("span");
+saveState.id="saveState";
+saveState.setAttribute("role","status");
+saveState.hidden=true;
+saveState.title="@@draftTip@@";
+document.querySelector(".wf").after(saveState);
+$("save").textContent="@@saveJob@@";
+$("save").title="@@saveJobTip@@";
+function frameStatus(){
+  const changed=frameChangedSteps();
+  frameMarks(changed);
+  const steps=Object.keys(N).length, clean=!!baseline&&!dirty();
+  saveState.hidden=!baseline||!!job?.fresh&&clean&&!steps;
+  if(saveState.hidden)return;
+  saveState.classList.toggle("clean",clean);
+  let text=clean?"@@savedToFile@@":changed?.size
+    ? frameCount("@@stepChangedOne@@","@@stepsChanged@@",changed.size) : "@@notSavedToFile@@";
+  // With no file yet, the draft is the only copy.
+  if(!clean&&job?.fresh&&draftRef&&keptGraph===graphKey())text+=" · @@draftKept@@";
+  if(saveState.textContent!==text)saveState.textContent=text;
+}
+
+// A later edit ends the offer to undo, so it cannot take that edit with it.
+const frameCheckpoint=checkpoint;
+checkpoint=field=>{
+  const changed=frameCheckpoint(field);
+  if(changed)applied.hidden=true;
+  return changed;
+};
+const frameUpdateSave=updateSave;
+updateSave=()=>{frameUpdateSave();frameStatus();framePaint()};
+const frameDraftNotice=draftNotice;
+draftNotice=()=>{frameDraftNotice();frameStatus()};
+const frameCards=renderCards;
+renderCards=()=>{frameCards();frameMarks()};
+const frameInspector=renderInspector;
+renderInspector=()=>{frameInspector();frameSync()};
+const frameAdd=add;
+add=(t,x,y,from,inserting)=>{
+  const before=new Set(Object.values(N));
+  frameAdd(t,x,y,from,inserting);
+  const node=N[sel];
+  if(!node||before.has(node))return;
+  if(frame?.node!==node)return void frameNew.add(node);
+  frame.isNew=true;
+  frame.shown.clear();
+  framePaint();
+};
+const frameMenu=menu;
+menu=(cx,cy,groups,chosen,opener)=>frameMenu(cx,cy,groups,t=>{
+  const from=opener?.dataset?.k;
+  frameGuard(()=>{
+    chosen(t);
+    $("ins").querySelector("[data-c],select")?.focus({preventScroll:true});
+  },()=>!from||!!N[from]);
+},opener);
+for(const button of [$("addLoad"),document.querySelector('.lb[data-g="@@serve@@"]')]){
+  const click=button?.onclick;
+  if(click)button.onclick=e=>frameGuard(()=>click.call(button,e));
+}
+vw.addEventListener("click",e=>{
+  if(![vw,$("sz"),cv,$("sv")].includes(e.target)||!frame||busy||liveRun||!frameChanged(frame))return;
+  frameGuard(()=>{sel=es=null;draw()});
+});
+
+const frameMissing=focusMissing;
+focusMissing=()=>{
+  // Preview, Run and Save job go to the first unfinished step without asking.
+  frameTried=frameQuiet=true;
+  let found;
+  try{found=frameMissing()}
+  finally{frameTried=frameQuiet=false}
+  if(found&&frame){frame.attempted=true;framePaint()}
+  return found;
+};
+const frameAction=action;
+action=async(op,payload)=>{
+  const reopens=!busy&&["open","run","save"].includes(op);
+  let blocked=false;
+  if(!busy&&["run","save"].includes(op)){
+    blocked=Object.keys(N).some(k=>N[k].insert||frameCheck(k).count||duplicateRule(N[k])>=0);
+    // A finished step is applied first. The panel stays open.
+    if(!blocked)frame=null;
+  }
+  if(reopens&&!blocked){frame=null;frameReopening=true;applied.hidden=true}
+  const running=frameAction(op,payload);
+  if(blocked&&op==="save")$("alert").append(" @@cannotSaveJob@@");
+  try{return await running}
+  finally{
+    if(reopens&&!blocked){
+      frameReopening=false;
+      if(!frame&&tab==="cfg")insp();
+      frameStatus();
+    }
+  }
+};
+
+// Red appears after a required field was left, not while it is first filled.
+let frameAt=null;
+function frameCurrent(){
+  if(!frame||tab!=="cfg"||!$("stepBar"))return null;
+  const active=document.activeElement;
+  const found=frameCheck(sel).fields.find(f=>{
+    const element=!f.optional&&$("ins").querySelector(f.at);
+    return element&&(element===active||element.closest(".sfCard")?.contains(active));
+  });
+  return found?{session:frame,at:found.at}:null;
+}
+function frameMoved(){
+  const now=frameCurrent();
+  if(frameAt&&frameAt.session===frame&&frameAt.at!==now?.at){
+    frame.shown.add(frameAt.at);
+    framePaint();
+  }
+  frameAt=now;
+}
+// Entering is noted at once, so a quick Tab is seen. Leaving settles first.
+$("ins").addEventListener("focusin",frameMoved);
+$("ins").addEventListener("focusout",()=>setTimeout(frameMoved));
+// Opening the file chooser is filling the path, not leaving it empty.
+$("ins").addEventListener("click",e=>{
+  if(!frame||!e.target.closest("#browseFiles"))return;
+  frame.shown.delete('[data-c="0"]');
+  frameAt=null;
+  framePaint();
+});
+const frameObserver=new MutationObserver(()=>{framePaint();frameObserver.takeRecords()});
+frameObserver.observe($("ins"),{childList:true,subtree:true,attributes:true,attributeFilter:["hidden"]});
+
+document.addEventListener("keydown",e=>{
+  if(e.key!=="Enter"||!(e.metaKey||e.ctrlKey)||e.defaultPrevented||e.isComposing)return;
+  // In the SQL step this key runs the query.
+  if(!frame||tab!=="cfg"||N[sel]?.t==="sql"||document.querySelector("dialog[open]"))return;
+  e.preventDefault();
+  if(!e.repeat)frameFinish();
+});
+
+// Leaving the editor: the Jobs link and the logo ask the same way.
+const frameGoHome=async e=>{
+  if(e.metaKey||e.ctrlKey||e.shiftKey||!dirty()&&!unconfirmed())return;
+  e.preventDefault();
+  await flushDraft();
+  if(!dirty()&&!unconfirmed()){location.assign(jobsLink.href);return}
+  const unfinished=Object.keys(N).find(k=>N[k].insert||frameCheck(k).count);
+  $("discard").textContent=!unconfirmed()?"@@leaveAsDraft@@":draftRef?"@@leaveDraft@@":"@@discardChanges@@";
+  $("saveLeave").hidden=!Object.keys(N).length;
+  $("saveLeave").disabled=!!unfinished;
+  $("leaveWhy").textContent=unfinished&&!$("saveLeave").hidden
+    ? frameText("@@saveLeaveBlocked@@",{step:N[unfinished].n}):"";
+  $("leave").showModal();
+};
+for(const link of document.querySelectorAll('.top a[href="/jobs"]'))link.onclick=frameGoHome;
+$("stay").textContent="@@leaveStay@@";
+$("saveLeave").textContent="@@saveLeave@@";
+$("saveLeave").setAttribute("aria-describedby","leaveWhy");
+$("leave").insertAdjacentHTML("beforeend",'<p id="leaveWhy"></p>');
+</script>

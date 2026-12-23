@@ -1,0 +1,344 @@
+# Icebrewer CLI and YAML reference
+
+[Walkthrough](guide.md) · [Korean guide](guide.ko.md) · [한국어 실행 옵션](reference.ko.md)
+
+## Resume a failed run
+
+Each table publishes as soon as its checks pass. A failure blocks only dependent steps.
+If another table loaded, the run ends as `partial` with a nonzero exit code and downstream jobs stay idle.
+Fix the failed step and run `icebrewer run daily --resume` to finish the remaining tables under the same run ID.
+
+Resume keeps the failed run's [run date](#run-date) and refuses a different `--date`.
+
+Starting a new run or editing an input to an already loaded table prevents resume.
+Resume requires the same job file and source directory. For files inside the project, the path relative to the project must match. Local input fingerprints use the relative path and file contents. Mounting the same project elsewhere preserves these checks, but registrations and Iceberg metadata may still refer to absolute paths. Repeating the same Iceberg read or raw collection on Resume uses its pinned snapshot. An Iceberg table read before its first snapshot stays empty on resume. Dropping and recreating an input table changes its UUID. Even if you change the snapshot, check which targets loaded and run from the start.
+
+Each step reads independently on the first attempt. For unfinished tables, you can correct a file path, delimiter or column type, rename a step or add a step such as SQL. If a file selection overlaps an earlier read, Icebrewer rechecks the entire original list in order, including names, resolved paths and contents. This applies even when narrowing a glob to one file. A new request can read new data.
+
+For `sales/*/orders.csv`, Icebrewer checks which directory `sales` points to.
+It compares `*/orders.csv` exactly, including case. Changing the pattern can select a different input.
+After a symbolic link, `..` means the parent of the linked directory. A literal `~` stays part of the path.
+If Icebrewer cannot identify the folder, it refuses a direct reread.
+If you archived the source folder after using `save_raw`, Resume can still use the recorded raw snapshot when the path spelling and settings match.
+
+The same database connection, query and row limit reuse the retained rows. A current Iceberg read and an explicit snapshot are separate requests. A repeated raw collection uses its pinned raw snapshot without checking the original file or database again. Reading the raw table directly is a separate request. If identical requests returned different results, keep the original step names so each step can use its own result. If an input was lost, check which tables loaded before starting a new run.
+
+Database results and new embeddings can occupy up to 4 GiB per project under `.icebrewer/resume`.
+Set `ICEBREWER_KEEP_BYTES` to change this limit. Insufficient space disables resume while execution continues.
+Successful runs release their copies. New runs clean up old copies, including expired data after seven days.
+Rollback does not clear a run receipt. Start a fresh run to reload a rolled-back table.
+
+Independent steps can run together. Use `icebrewer run daily --parallel 1` to run one step at a time.
+The command line overrides the saved editor setting. The default `auto` uses the smallest of four,
+the logical CPU count and the memory limit in whole GiB, with a minimum of one.
+All steps share one process memory budget. Joins and unions wait for every input.
+The engine releases each input after its last consumer, reduces concurrency as memory runs low
+and retries steps that hit the limit during parallel execution one at a time.
+Native allocations can still exceed the limit between samples.
+
+## Command line
+
+Prefix each command with `icebrewer`. Brackets mark optional arguments.
+Run `icebrewer --version` for the release or add `--help` to a command.
+Use `--root DIR` to choose the project directory (default is the current
+directory), `--lang en` or `--lang ko` to choose the language, and
+`--json` for commands that return data. The UI starts a local HTTP server.
+
+English is the default regardless of system or browser language. The CLI
+uses `--lang` before `ICEBREWER_LANG`. The editor and job list use this same
+order on first visit. A language selected in the browser takes precedence
+on subsequent visits for one year.
+
+| Command | Purpose |
+| --- | --- |
+| `init [--elt] [DIRECTORY]` | Create the orders example. |
+| `lineage TARGET [COLUMN]` | Trace column sources without running the pipeline. |
+| `notify test NAME` | Send a test notification. |
+| `run [--memory MEMORY] TARGET [--date DATE] [--transform-only] [--resume] [--parallel PARALLEL] [--run-id RUN_ID] [--only]` | Run a file or registered job. |
+| `verify [--memory MEMORY] TARGET [--date DATE] [--against AGAINST] [--key KEY] [--tolerance TOLERANCE] [--sample SAMPLE]` | Preview a job or file without loading data. |
+| `search TABLE QUERY [--limit LIMIT]` | Search an Iceberg vector table. |
+| `connections {list,add,test,remove} [NAME] [--stdin] [--yes]` | List, add, test or remove a connection. |
+| `test-connection NAME` | Test a named database connection. |
+| `ui [--memory MEMORY] [FILE] [--publish-port PUBLISH_PORT] [--port PORT]` | Open the job list or edit a YAML file locally. |
+| `apply [--memory MEMORY] FILE [--name NAME] [--date DATE]` | Register a YAML file or update its applied version. |
+| `list` | Show jobs, recent results and changed files. |
+| `logs JOB [RUN_ID]` | Show past runs or the steps in one run. |
+| `delete JOB` | Unregister a job and keep its tables. |
+| `history TABLE` | List published snapshots. |
+| `export [--memory MEMORY] TABLE FILE [--snapshot SNAPSHOT] [--overwrite] [--excel]` | Export a table snapshot to a file. |
+| `rollback TABLE SNAPSHOT` | Restore a published snapshot. |
+
+- [Connections](connections.md) requires a name for every action except
+  `list`. Use `add NAME --stdin` for protected input or `remove NAME --yes`
+  to confirm removal in automation.
+- For containers, see [publishing the editor](docker.md) before using `ui --publish-port PORT`. The default listener is loopback only.
+- [Export a table](export.md) to a local `.parquet`, `.csv`, `.csv.gz` or
+  `.jsonl` file. Use a snapshot ID from `history` to copy an earlier version.
+  `--overwrite` replaces an existing file. `--excel` adds a UTF-8 BOM to CSV.
+- `--memory` accepts `auto` or a positive size such as `8GB`, `512MB`, `1.5GiB`
+  or `512MiB`. It overrides `ICEBREWER_MEMORY` and the saved project
+  [memory limit](guide.md#memory-limit).
+- `TARGET` is a YAML path ending in `.yaml` or `.yml`, or a registered job
+  ID. Relative YAML paths start in the current working directory even with
+  `--root`. After `icebrewer --root sub init`, run
+  `icebrewer --root sub run sub/orders.yaml` from the parent directory.
+  `TABLE` is `namespace.table`. To trace one target column, pass
+  `namespace.table.column`. See [column lineage](lineage.md).
+- `init` uses the current directory by default. A relative directory is resolved
+  under `--root`. It creates `orders.csv` and `orders.yaml` without replacing files.
+  Until a job is registered, `ui` opens this example in an initialized
+  directory. The default port is 8765. Use `--port 0` for a free port.
+- `apply` and editor **Save job** register a validated file. Running a YAML path
+  from the CLI leaves registration unchanged. An editor run replaces an
+  existing registration only after the entire job chain succeeds.
+  `run --only` skips downstream jobs. Reuse a run ID only for a retry of
+  the same input. For rollback, copy a snapshot ID from `history`.
+- `--date YYYY-MM-DD` replaces the job's own [run date](#run-date) for that command.
+  A job without `run_date` refuses it.
+- `verify` exits with status 1 on a failed check. `--sample` limits rows
+  per source. `--against` accepts a baseline file or registered ID.
+  `--key` accepts comma-separated names. `--tolerance` sets the absolute
+  float tolerance for [comparisons](guide.md#compare-before-loading).
+- See [database sources](database.md), [notifications](notify.md) and
+  [vector search](vectors.md) for configuration and optional dependencies.
+
+## YAML
+
+- Sections `collect`, `transform`, `serve`, `version`, `name`, `after`, `notify`, `run_date`.
+- CSV options `delimiter`, `encoding`, `header`, `types`.
+- Transforms `dedupe`, `embed`, `filter`, `group_by`, `join`, `split`, `sql`, `union`.
+- Write modes `append`, `create`, `overwrite`, `upsert`, `replace_date`.
+- Checks `unique`, `min_rows`, `not_null`, `values`, `range`, `exists_in`.
+- A step can [change columns](#rename-retype-and-add-columns) with `columns` or `skip`.
+
+```yaml
+version: 1
+name: Paid orders
+collect:
+  orders: orders.csv
+transform:
+  paid:
+    from: orders
+    filter: amount > 0
+serve:
+  sales.orders:
+    from: paid
+    mode: upsert
+    key: id
+    check:
+      unique: id
+      min_rows: 2
+```
+
+The only supported version is integer `1`, also the default. Use `name` for
+the workflow label and `title` for a step label. Give sources and transforms
+unique IDs matching `[a-z_][a-z_0-9]*`. List upstream job IDs in `after`.
+For `notify`, specify `to` and an `on` list of events. See the
+[security notes](../SECURITY.md) for input limits.
+
+### Collect
+
+Use a file path relative to the YAML file, or a mapping with `path`, CSV
+options and optional [`only_new`](only-new.md). See [formats](formats.md).
+File, document and database sources accept `save_raw: raw.orders`. To replace
+a compatible table owned by another source, set `overwrite_raw: true` with
+`only_new: false` for that run, then remove `overwrite_raw`. Transforms
+read the entire published table (`read: all`). Use `init --elt` for an example
+and `run orders.yaml --transform-only` to use saved snapshots.
+See [ETL and ELT](elt.md) for append, retry and overwrite behavior.
+For Iceberg use `table` with an optional `snapshot`. A database source
+needs `connection` and either `table` or `query`, with optional `row_limit`.
+With `table`, `date_column` reads only the [run date](#run-date).
+
+### Transform
+
+Choose one operation per step. Supply an input ID in `from` for `filter`
+(predicate), `dedupe` (column or list), `split` (size and optional `overlap`) or
+`embed` (column). For `sql`, use one ID or a list of IDs as relation names.
+For `group_by`, give a grouping expression and a `metrics` mapping of
+names to SQL expressions. Use an empty string for an overall total.
+
+[`union` and `join`](combine.md) take their input lists directly.
+`missing: null` fills absent union columns. A join needs `by` and accepts
+`how` with `inner` (default), `left`, `right` or `full`.
+
+#### Rename, retype and add columns
+
+A step with `columns` changes the columns of one input and never its row count.
+
+```yaml
+collect:
+  orders: orders.csv
+transform:
+  tidy:
+    from: orders
+    columns:
+      order_id: {from: id}
+      amount: {type: "decimal(18,2)"}
+      net: {sql: amount - fee, type: "decimal(18,2)"}
+    skip: [memo]
+```
+
+Supply `from` and `columns`, `skip` or both. `columns` lists only what differs,
+and may be empty when `skip` is given. A column takes `from`, `type` or both,
+or `sql` with an optional `type`. `from` and `sql` cannot be combined. Columns
+keep their incoming order, new columns come last in the order written, and
+unlisted columns pass through. Unknown names are errors, and so is a rename or
+new column whose name matches another column, also by case. Incoming columns
+which already differ only by case pass. `type` takes the types and strict
+conversion of [target columns](#columns-and-table-options).
+A CSV column made `string` keeps its spelling, such as `1.50`, when no earlier
+step calculates with it and no other step, finished or not, reads the same data. Otherwise set `types` in `collect`.
+
+`sql` is one expression calculated row by row over the incoming columns. Quote
+names which need it, as in `"Order ID"`. Aggregates, windows, subqueries,
+`unnest`, `random()` and `uuid()` are not allowed. The
+[overflow checks](#local-sql-and-project-paths) apply. A nanosecond time, such
+as the result of `date_trunc`, is stored as microseconds when nothing is lost.
+
+DataFusion calculates `date_trunc` in nanoseconds, which only reach 1677 to
+2262. In `filter`, `group_by` and column `sql`, truncation to `day`, `week`,
+`month`, `quarter` or `year` also works for dates and UTC or zoneless timestamps
+outside that range, such as `9999-12-31`. A step which fails for range is run
+again with date arithmetic, and your text is not changed. A date result is then
+a microsecond timestamp. Other calculations which cannot reach a value, among
+them `sql` steps and comparing a timestamp with a literal outside the range, stop
+and name it.
+
+#### Join columns, latest rows and group names
+
+A join accepts `take`, the columns wanted from the second input. Without it all
+of them are kept, and `take: []` keeps none. Do not list its join keys.
+Columns keep the input's order, and a name found on both sides is renamed as in
+[union and join rules](combine.md).
+
+`dedupe` takes one column or a list, with NULL keys counted as equal. Without
+`keep` any one row of a key remains. `keep: {latest: updated_at}` or
+`keep: {oldest: updated_at}` keeps the row with the greatest or least value.
+NULL loses to any value and NaN is above every number. When several rows tie,
+their other values decide, so the same rows give the same choice with any
+thread count or input order, and preview and run report how many keys tied.
+The remaining rows keep their incoming order. `keep` sorts the keys in memory
+and counts toward the [memory limit](guide.md#memory-limit).
+
+`group_by` is SQL text as before, or a mapping of output name to expression,
+such as `{Sales month: "date_trunc('month', sold_at)"}`. Metric and group names
+can be any text apart from blank text and control characters, and no name can
+be used twice.
+
+### Serve
+
+Use a table name as the key and supply `from` and `mode`. Append adds rows,
+create requires a new table, and overwrite replaces the contents.
+`replace_date` takes a `date_column` and replaces only the [run date](#run-date).
+For duplicate keys across pending files, [choose the latest revision with SQL](upsert.md#keep-the-latest-correction-in-a-batch).
+[Upsert](upsert.md) uses `key` (one column or a list) and optionally
+`replace_by` for replacement groups. Nest [quality rules](guide.md#row-counts-and-checks)
+under `check`. The staged result must pass before publication.
+
+### Columns and table options
+
+A target may also list `columns`, `skip` and `table`. All three are optional.
+
+```yaml
+collect:
+  daily: orders.csv
+serve:
+  shop.daily_orders:
+    from: daily
+    mode: upsert
+    key: order_id
+    columns:
+      amount: {from: amt, type: "decimal(18,2)"}
+      order_id: {required: true}
+    skip: [memo]
+    table:
+      partition: [day(order_date)]
+      sort: [order_id, amount desc]
+      compression: zstd
+```
+
+`columns` lists only what differs from the incoming columns. Each key is a
+column name in the table. `from` names the incoming column and defaults to the
+same name, `type` defaults to the incoming type and `required` to false.
+Other columns pass through and `skip` leaves incoming columns out. Unknown,
+duplicate and colliding names, also by case, are errors. Skipping every column
+is an error. `key`, `replace_by`,
+`partition` and `sort` use table names. A `check` keeps using the incoming
+names. A check on a skipped column sees only the incoming rows.
+
+Types are `boolean`, `int`, `long`, `float`, `double`, `decimal(p,s)`, `date`,
+`timestamp`, `timestamptz`, `string` and `binary`. Conversion never turns a
+value into NULL, rounds, truncates or wraps it. Text must be a plain number,
+`true` or `false`, or an ISO date or time. Text for `timestamptz` needs `Z` or
+an offset, and text for `timestamp` must not have one. A float becomes a
+decimal through its shortest decimal text. The error names the column, the type
+and one value. Run history and notifications keep only the category. A time
+zone other than UTC needs `type: timestamptz`. `required: true` creates a
+required field, and a NULL stops the load before publication.
+
+An existing table keeps its columns, types and required flags. A different
+`type` is an error, and no schema change is made. In a target with `columns`,
+`skip` or `table`, values convert to the table's types by the same strict rules,
+also where `type` is omitted.
+
+`table` applies only when the table is created. An existing table with other
+settings stays as it is, and preview and run say so.
+
+- `partition` takes a column, `year(c)`, `month(c)`, `day(c)` or `hour(c)`,
+  once per column. A plain `float`, `double` or `binary` column cannot be a
+  partition. `timestamptz` values are partitioned by UTC time and `timestamp`
+  values as written. A load that writes more than 500 partitions gets a note.
+- `sort` takes `column` or `column desc`. Rows in every written file follow it.
+  NULL comes first ascending and last descending. NaN is above every number and
+  -0 below 0. A table with a sort order set by another tool is written sorted
+  too, unless that order uses a transform or a nested column.
+- `compression` is `zstd` (default), `snappy`, `gzip`, `lz4` or `none`.
+
+Every job creates a new table together with its first snapshot in one commit,
+with or without these keys. A first load that fails leaves no table, so you can
+change the options and run again. It can leave an empty namespace. A REST
+catalog without staged table creation (`stage-create`) creates the table before
+the load instead: there a failed first load leaves an empty table, and options
+added later are not applied to it. Sorting copies
+the rows being written and counts toward the [memory limit](guide.md#memory-limit).
+
+## Run date
+
+```yaml
+run_date: {days_ago: 1, timezone: Asia/Seoul}
+collect:
+  orders: orders/{run_date}.csv
+transform:
+  day:
+    from: orders
+    sql: SELECT * FROM orders WHERE order_date = $run_date
+serve:
+  shop.daily:
+    from: day
+    mode: replace_date
+    date_column: order_date
+```
+
+`days_ago` is a whole number from 0 to 366 and is required. `timezone` is an IANA
+name and defaults to UTC. A run fixes its date when it starts: `--date`, or today
+in that time zone minus `days_ago`.
+
+`{run_date}` and `{run_date:%Y%m%d}` work in file paths. `$run_date` is a bound
+date value in the SQL of `filter`, `sql`, `group_by`, `metrics`, column `sql`
+`values` and `range` checks of a date column and a database `query`. Text inside quotes and comments is not replaced. A
+database source with `table` accepts `date_column`. database source with `table` accepts `date_column`. See [database sources](database.md#run-date).
+
+`replace_date` replaces the rows of that day in one commit. It refuses an empty
+batch, a row from another day or without a date, a missing column and a column
+that is not a date or timestamp. See the [guide](guide.md#run-date).
+
+## Local SQL and project paths
+
+Compare a text key with `id = '1'`. Use `CAST(id AS BIGINT)` only when different spellings should match. Icebrewer sends your SQL unchanged to DataFusion. It compares native plans before and after type coercion to detect implicit text/number conversions in comparisons, joins, `IN`, `BETWEEN`, `CASE`, `NULLIF` and set operations. A cast you write follows DataFusion rules, including rounding and errors. Use `TRY_CAST` when a failed conversion should return NULL.
+
+For supported integer and decimal expressions, Icebrewer uses column minima, maxima and input row counts to bound `SUM`, addition, subtraction and multiplication. It can stop a safe query when filters, groups or cancellations would have narrowed the range. For a large integer total try `SUM(CAST(amount AS DECIMAL(38,0)))`. For fractional amounts choose a scale that preserves the fractions.
+
+An unrecognized expression runs under native rules and can overflow. The checks do not cover all scalar subqueries (for example `(SELECT MAX(v) FROM a) + 1`), deeply nested aliases, functions, array or struct accesses, casts that change type, complex windows, row expansion, division, powers or bit operations. DataFusion 56 exposes only part of some subquery and aggregate plans, so casts inside them can escape detection. Floating-point arithmetic and averages can be approximate. External database SQL is outside these checks.
+
+Glob patterns apply inside a literal project directory. Namespace and table names may each use up to 255 UTF-8 bytes.

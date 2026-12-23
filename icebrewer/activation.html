@@ -1,0 +1,113 @@
+<style>
+/* Title and actions of a scrolling dialog or panel stay above its content.
+   The bar takes over the container's top padding, so nothing shows above it. */
+dialog:has(>[data-bar]), .ins:has(>[data-bar]) {padding-top:0}
+dialog>[data-bar] {--pad:1em;position:sticky;top:0;z-index:5;margin:0 calc(-1*var(--pad));padding:var(--pad) var(--pad) 8px;background:white;border-bottom:1px solid transparent}
+.ins>[data-bar] {position:sticky;top:0;z-index:5;margin:0 -14px 8px;padding:10px 14px 0;background:white;border-bottom:1px solid transparent}
+.ins>[data-bar] .tabs {margin-bottom:0}
+dialog>[data-bar] h3 {margin-bottom:0}
+dialog>[data-bar][data-scrolled], .ins>[data-bar][data-scrolled] {border-bottom-color:#eee6e1}
+.ins>[data-bar][data-scrolled] .tabs {border-bottom-color:transparent}
+@media(max-width:1079px) {.ins>[data-bar] {position:static}}
+</style>
+<script>
+// JSON dictionaries and locally built maps can contain any user name.
+function nameMap(entries) {
+  const map=Object.create(null);
+  for(const [name,value] of entries)map[name]=value;
+  return map;
+}
+function parseData(text) {
+  return JSON.parse(text,(_,value)=>
+    value && typeof value==="object" && !Array.isArray(value)
+      ? Object.setPrototypeOf(value,null) : value);
+}
+// Engine errors name steps by key and line, and the duplicate-key one shows SQL.
+// The screen says the same in its own words. duplicated: message -> key columns.
+const duplicated=new Map();
+function screenError(text) {
+  if(typeof text!=="string" || typeof N==="undefined")return text;
+  text=text.replace(/\b(?:collect|transform|serve)\.([^:\n]+?) \(line \d+\)/g,(_,name)=>
+    N[name]?.n ?? Object.values(N).find(n=>n.c?.[0]?.[1]===name)?.n ?? name);
+  const [head,tail]="@@upsertBatch@@".split("{keys}");
+  const at=text.indexOf(head), end=text.indexOf(tail.slice(0,12),at+head.length);
+  if(at<0 || end<0)return text;
+  const rows=text.slice(at+head.length,end);
+  const found=[...rows.matchAll(/'([^']+)': ('[^']*'|[^,}]+)/g)];
+  if(!found.length)return text;
+  const columns=[...new Set(found.map(m=>m[1]))];
+  const examples=[...rows.matchAll(/\{([^}]*)\}/g)].map(row=>
+    [...row[1].matchAll(/'[^']+': ('[^']*'|[^,}]+)/g)].map(m=>m[1]).join(" · "));
+  const said="@@dupScreen@@".replace("{columns}",()=>columns.join(", "))
+    .replace("{examples}",()=>examples.join(", "));
+  duplicated.set(said,columns);
+  return text.slice(0,at)+said;
+}
+// The key columns of the duplicate-key sentence inside this message, if any.
+const repeatedKey=text=>[...duplicated].find(([said])=>String(text??"").includes(said))?.[1];
+async function readData(response) {
+  const data=parseData(await response.text());
+  for(const part of [data, ...Object.values(data?.results||{})]) {
+    for(const key of ["error","short_error"])
+      if(typeof part?.[key]==="string")part[key]=screenError(part[key]);
+  }
+  return data;
+}
+// The one way to print a number Icebrewer computed: thousands separators,
+// including digit strings too large or too precise for a JavaScript number.
+function num(n, options) {
+  if(typeof n==="string") {
+    const digits=/^(-?\d+)(\.\d+)?$/.exec(n);
+    return digits ? BigInt(digits[1]).toLocaleString("@@lang@@")+(digits[2]||"") : n;
+  }
+  return n?.toLocaleString("@@lang@@",options) ?? "—";
+}
+
+(() => {
+  // A fast load may finish, move a control or open a dialog between taps.
+  const actions = "#go,#transformOnly,#verify,#resumeRun,#restartRun,#preferResume,#confirmRestart,#loadNow,#repair,#rb,#exportTable,#del,#reviewed,#items button,#items .fix,#items .primary";
+  let last;
+  function guard(e) {
+    const control = e.target.closest("button,a");
+    if (e.type === "keydown") {
+      if (!control || !e.repeat || !["Enter", " "].includes(e.key)) return;
+    } else {
+      if (e.type === "click" && !e.detail) return; // keyboard or scripted
+      // Touch clicks can both have detail 1. A moved target also resets the
+      // browser's count. Only guard the spot of the preceding action.
+      const sameSpot = last && e.timeStamp-last.time < 450 &&
+        Math.hypot(e.clientX-last.x, e.clientY-last.y) < 10;
+      const displaced = sameSpot && (control !== last.control || e.pointerType === "touch");
+      if (!displaced && !(e.type === "click" && e.detail > 1 && control?.matches(actions+",a"))) {
+        if (e.type === "click") {
+          last = control?.matches(actions) ?
+            {control, time:e.timeStamp, x:e.clientX, y:e.clientY} : null;
+        }
+        return;
+      }
+    }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+  for (const type of ["pointerdown", "click", "keydown"])
+    document.addEventListener(type, guard, true);
+})();
+
+// Mark a stuck bar, and keep focused controls from scrolling in underneath it.
+const watchBar=(()=>{
+  function fit(bar) {
+    const page=bar.dataset.bar==="page", box=page?document.documentElement:bar.parentElement;
+    if(!box)return;
+    const sticky=getComputedStyle(bar).position==="sticky";
+    box.style.scrollPaddingTop=sticky?bar.offsetHeight+"px":"";
+    bar.toggleAttribute("data-scrolled",sticky && box.scrollTop>0 && (!page||bar.getBoundingClientRect().top<=0));
+  }
+  const all=()=>document.querySelectorAll("[data-bar]").forEach(fit);
+  const sizes=new ResizeObserver(entries=>entries.forEach(entry=>fit(entry.target)));
+  const watch=bar=>sizes.observe(bar);
+  addEventListener("DOMContentLoaded",()=>document.querySelectorAll("[data-bar]").forEach(watch));
+  document.addEventListener("scroll",all,true);
+  addEventListener("resize",all);
+  return watch;
+})();
+</script>

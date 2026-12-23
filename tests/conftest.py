@@ -1,0 +1,196 @@
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import ExitStack
+from uuid import uuid4
+
+import pytest
+
+SERVICES = ("polaris", "mysql")
+
+
+def pytest_addoption(parser):
+    for service in SERVICES:
+        parser.addoption(
+            "--" + service,
+            action="store_true",
+            help="Run local Docker tests for " + service,
+        )
+
+
+def isolate_profiles():
+    """No test, and no process it starts, reads the profiles of whoever runs it.
+
+    Set before collection so that fixtures of every scope inherit it.
+    """
+    real = os.path.expanduser("~")
+    # Tools that keep what tests need under the real home are told where.
+    os.environ.setdefault("DOCKER_CONFIG", os.path.join(real, ".docker"))
+    cache = "Library/Caches" if sys.platform == "darwin" else ".cache"
+    os.environ.setdefault(
+        "PLAYWRIGHT_BROWSERS_PATH", os.path.join(real, cache, "ms-playwright")
+    )
+    home = tempfile.mkdtemp(prefix="icebrewer-test-home-")
+    # PyIceberg passes over an empty file and looks in the next place.
+    with open(os.path.join(home, ".pyiceberg.yaml"), "w") as profile:
+        profile.write("icebrewer-tests: isolated\n")
+    for variable, name in (
+        ("AWS_SHARED_CREDENTIALS_FILE", "aws-credentials"),
+        ("AWS_CONFIG_FILE", "aws-config"),
+    ):
+        path = os.path.join(home, name)
+        open(path, "w").close()
+        os.environ[variable] = path
+    os.environ.pop("AWS_PROFILE", None)
+    os.environ.update(HOME=home, PYICEBERG_HOME=home, ICEBREWER_TEST_HOME=home)
+
+
+def pytest_unconfigure(config):
+    if home := os.environ.pop("ICEBREWER_TEST_HOME", None):
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def pytest_configure(config):
+    isolate_profiles()
+    for service in SERVICES:
+        config.addinivalue_line(
+            "markers", f"{service}: requires local Docker and --{service}"
+        )
+
+
+def pytest_collection_modifyitems(config, items):
+    for service in SERVICES:
+        if not config.getoption("--" + service):
+            for item in items:
+                if item.get_closest_marker(service):
+                    item.add_marker(pytest.mark.skip(reason=f"requires --{service}"))
+
+
+@pytest.fixture(autouse=True)
+def local_catalog(monkeypatch):
+    monkeypatch.delenv("ICEBREWER_CATALOG", raising=False)
+
+
+def docker(*args, **kwargs):
+    return subprocess.check_output(["docker", *args], text=True, **kwargs).strip()
+
+
+@pytest.fixture(scope="session")
+def containers():
+    host = os.getenv("DOCKER_HOST") or docker(
+        "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"
+    )
+    if not host.startswith("unix://") or os.getenv("DOCKER_CONTEXT"):
+        pytest.fail(
+            "Use a local Docker Unix socket via DOCKER_HOST and unset DOCKER_CONTEXT"
+        )
+    prefix = "icebrewer-test-" + uuid4().hex
+    with ExitStack() as stack:
+        network = docker("network", "create", prefix)
+        stack.callback(docker, "network", "rm", network)
+
+        def start(service, memory, env, *args, share=None, copy=()):
+            flags = [arg for key in env for arg in ("-e", key)]
+            cid = docker(
+                "create",
+                "--name",
+                prefix + "-" + service,
+                "--memory",
+                memory,
+                "--network",
+                "container:" + share if share else network,
+                *flags,
+                *args,
+                env={**os.environ, **env},
+            )
+            stack.callback(docker, "rm", "-fv", cid)
+            for path in copy:
+                docker("cp", str(path), cid + ":/tmp/" + path.name)
+            docker("start", cid)
+            return cid
+
+        yield start
+
+
+@pytest.fixture(scope="session")
+def mysql_server(containers, tmp_path_factory):
+    import pymysql
+
+    directory = tmp_path_factory.mktemp("tls")
+    key, cert = directory / "test.key", directory / "test.crt"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+            "-keyout",
+            key,
+            "-out",
+            cert,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    key.chmod(0o644)  # private temp directory, readable by mysql inside the container
+    password = secrets.token_hex(24)
+    cid = containers(
+        "mysql",
+        "768m",
+        {
+            "MYSQL_DATABASE": "shop",
+            "MYSQL_USER": "reader",
+            "MYSQL_PASSWORD": password,
+            "MYSQL_ROOT_PASSWORD": secrets.token_hex(24),
+        },
+        "-p",
+        "127.0.0.1::3306",
+        "mysql:8.4",
+        "--ssl-key=/tmp/test.key",
+        "--ssl-cert=/tmp/test.crt",
+        "--ssl-ca=/tmp/test.crt",
+        "--innodb-buffer-pool-size=64M",
+        copy=[key, cert],
+    )
+    port = int(docker("port", cid, "3306/tcp").split(":")[1])
+    for _ in range(90):
+        try:
+            db = pymysql.connect(
+                host="127.0.0.1",
+                port=port,
+                user="reader",
+                password=password,
+                database="shop",
+                autocommit=True,
+                ssl_disabled=True,
+                connect_timeout=2,
+            )
+            break
+        except pymysql.OperationalError:
+            time.sleep(1)
+    else:
+        pytest.fail("MySQL did not start")
+    try:
+        yield db, f"mysql://reader:{password}@127.0.0.1:{port}/shop", cert
+    finally:
+        db.close()
+
+
+@pytest.fixture
+def mysql(mysql_server, monkeypatch):
+    db, url, cert = mysql_server
+    monkeypatch.setenv("ICEBREWER_CONNECTION_LIVE", url)
+    monkeypatch.setenv("SSL_CERT_FILE", str(cert))
+    return db

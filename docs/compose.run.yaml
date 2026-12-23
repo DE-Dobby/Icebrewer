@@ -1,0 +1,12 @@
+services:
+  daily:
+    image: ${ICEBREWER_IMAGE:-icebrewer:local}
+    pull_policy: never
+    user: "${RUN_AS:?Set RUN_AS to uid:gid}"
+    working_dir: ${PROJECT:?Set PROJECT to an absolute path}
+    volumes:
+      - "${PROJECT}:${PROJECT}"
+    mem_limit: 3g
+    environment:
+      - ICEBREWER_MEMORY
+    command: ["run", "daily.yaml"]

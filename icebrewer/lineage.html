@@ -1,0 +1,115 @@
+<style>
+  .n.influences {outline: 2px dashed var(--o3); outline-offset: 2px}
+  .eg.traced .e {stroke: var(--o); stroke-width: 3px !important}
+  .eg.influences .e {stroke: var(--o3); stroke-dasharray: 5 5}
+  .n.faded, .eg.faded {opacity: .35}
+  #lineage {margin: 10px 0; font-size: 13px; overflow-wrap: anywhere}
+  #lineage select {min-height: 38px; margin-bottom: 8px}
+  #lineage strong {display: block; font-size: 14px}
+  #lineage small {color: var(--mu)}
+  #lineage summary {color: var(--od); cursor: pointer; padding: 7px 0}
+  #lineage code {display: block; font-size: 12px; white-space: pre-wrap}
+  #lineage p {margin: 4px 0; line-height: 1.5}
+  #lineage .origin, #lineage .effect {padding-left: 8px; border-left: 3px solid var(--o)}
+  #lineage .effect {border-left: 2px dashed var(--o3); margin: 9px 0}
+  .app th .trace {appearance:none; border:0; background:transparent; border-radius:5px; padding:3px 5px; margin-left:-5px; color:var(--od); font-weight:600}
+  .app th .trace:hover, .app th .trace:focus-visible {background:var(--o2);text-decoration:underline;text-underline-offset:3px}
+</style>
+<script>
+  function markLineage(info) {
+    function mark(element, value, active) {
+      element.classList.toggle("traced", !!value);
+      element.classList.toggle("influences", !!active && !value);
+      element.classList.toggle("faded", !!info && !active && !value);
+    }
+    cv.querySelectorAll(".n").forEach(card => {
+      const k = card.dataset.k;
+      const value = info?.value_path.includes(k), active = info?.path.includes(k);
+      mark(card, value, active);
+      const role = value ? "@@lineValue@@" : active ? "@@lineInfluence@@" : "";
+      if (role) card.setAttribute("aria-description", role);
+      else card.removeAttribute("aria-description");
+    });
+    cv.querySelectorAll(".eg").forEach((edge,i) => {
+      const [a,b] = E[i];
+      const value = info?.value_edges.some(([x,y]) => x === a && y === b);
+      mark(edge, value, info?.path.includes(a) && info.path.includes(b));
+    });
+  }
+
+  function setupLineage(panel) {
+    const box = document.createElement("section");
+    box.id = "lineage";
+    box.innerHTML = '<button class="bt" type="button">@@lineTitle@@</button>';
+    panel.querySelector("[data-bar]").after(box);
+    box.firstChild.onclick = () => loadLineage(box);
+    panel.querySelectorAll("th .trace").forEach(button => {
+      button.onclick = () => loadLineage(box, button.textContent);
+    });
+  }
+
+  async function loadLineage(box, column) {
+    const key = sel;
+    const ticket = document.createElement("span");
+    ticket.textContent = "@@lineTitle@@ …";
+    box.replaceChildren(ticket);
+    try {
+      const response = await fetch("/lineage", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({steps: savedSteps, run_date: savedRunDate, job, revision}),
+      });
+      const data = await readData(response);
+      if (!ticket.isConnected || key !== sel) return;
+      if (data.error) throw Error(data.error);
+      const cols = data.steps[key];
+      function name(step, source = false) {
+        const spec = data.labels[step];
+        const title = (source && spec.source) || N[step]?.n || spec.title;
+        return esc(spec.job ? spec.job + " / " + title : title);
+      }
+      function reference(ref, source = false) {
+        const i = ref.indexOf(".");
+        const step = ref.slice(0,i), col = esc(ref.slice(i+1));
+        return source ? name(step,true) + "@@lineOf@@" + col : name(step) + "." + col;
+      }
+      box.innerHTML = '<label>@@lineTitle@@<select></select></label><div aria-live="polite"></div>';
+      const picker = box.querySelector("select"), detail = box.lastChild;
+      picker.add(new Option("@@lineChoose@@", ""));
+      for (const c of Object.keys(cols)) picker.add(new Option(c === "*" ? "@@lineUnknown@@" : c, c));
+      picker.onchange = () => {
+        const info = cols[picker.value];
+        markLineage(info);
+        detail.innerHTML = "";
+        if (!info) return;
+        const answer = info.value.map(ref => reference(ref,true)).join(", ");
+        detail.innerHTML = '<strong class="origin">' +
+          (info.unknown.length ? "@@lineUnknown@@" : answer || "@@lineEmpty@@") + '</strong>';
+        if (info.influence.length)
+          detail.innerHTML += '<p class="effect"><b>@@lineInfluence@@</b><br>' +
+            info.influence.map(ref => reference(ref)).join(", ") + '</p>';
+        if (data.missing.some(k => info.path.includes(k)))
+          detail.innerHTML += "<p>@@lineMissing@@</p>";
+        if (info.unknown.length)
+          detail.innerHTML += "<p>" + esc(info.unknown.join(", ")) + "</p>";
+        if (info.candidates.length)
+          detail.innerHTML += "<p>@@lineCandidates@@ · " +
+            info.candidates.map(ref => reference(ref)).join(", ") + "</p>";
+        if (info.changes.length)
+          detail.innerHTML += "<details><summary>@@lineCalc@@</summary>" +
+            info.changes.map(step =>
+              `<p><b>${name(step)}</b> ${name(step) === esc(step) ? "" : "<small>" + esc(step) + "</small>"}<code>${esc(info.calculations[step])}</code></p>`
+            ).join("") + "</details>";
+        const stamps = new Set(info.path.filter(k => Object.hasOwn(data.recorded,k)).map(k => data.recorded[k]));
+        for (const stamp of stamps)
+          detail.innerHTML += `<p><small>${stamp ? "@@lineRun@@ " + new Date(stamp).toLocaleString(document.documentElement.lang) : "@@linePreview@@"}</small></p>`;
+        if (data.headers.some(k => info.path.includes(k)))
+          detail.innerHTML += "<small>@@lineHeaders@@</small>";
+      };
+      picker.value = column && Object.hasOwn(cols, column) ? column : Object.hasOwn(cols, "*") ? "*" : "";
+      picker.onchange();
+      picker.focus();
+    } catch (e) {
+      ticket.textContent = e.message;
+    }
+  }
+</script>

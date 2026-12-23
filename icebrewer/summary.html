@@ -1,0 +1,812 @@
+<script>
+// Aggregate and Remove duplicates from lists. Needs step-fields.html.
+// Finished rows go to the step's own settings. Unfinished ones stay in n.build.
+// A group is {col,type,unit,name} or {sql,expr,name}; a calculation is
+// {fn,col,type,name} or {sql,expr,name}. "was" keeps the text a row was read from.
+const sumFns=["sum","avg","count","distinct","min","max"];
+const sumNumbers=["int","float","decimal"];
+const sumFits=(fn,kind)=>fn==="sum"||fn==="avg" ? sumNumbers.includes(kind)
+  : fn==="min"||fn==="max"||fn==="distinct" ? kind!=="other" : false;
+const sumUnits=["day","week","month","year"];
+const sumPlain=name=>/^[A-Za-z_]\w*$/.test(name);
+const sumWords=new Set("all and any as asc between by case cast cross date desc distinct else end exists false filter from full group having in inner interval is join left like limit not null offset on or order outer over right select table then time timestamp to true union user using when where window with".split(" "));
+// Unquoted SQL names are read in lower case.
+const sumRef=name=>/^[a-z_][a-z0-9_]*$/.test(name)&&!sumWords.has(name)?name:sqlName(name);
+function sumColumn(text,columns){
+  const quoted=/^"((?:[^"]|"")*)"$/.exec(text);
+  const name=quoted?quoted[1].replaceAll('""','"'):/^[A-Za-z_]\w*$/.test(text)?text.toLowerCase():null;
+  return name===null?undefined:columns.find(c=>c.name===name);
+}
+const sumRefPattern='("(?:[^"]|"")*"|[A-Za-z_]\\w*)';
+const sumCalcPattern=new RegExp(`^(sum|avg|min|max)\\(\\s*${sumRefPattern}\\s*\\)$`,"i");
+const sumDistinctPattern=new RegExp(`^count\\(\\s*distinct\\s+${sumRefPattern}\\s*\\)$`,"i");
+const sumTruncPattern=new RegExp(`^date_trunc\\(\\s*'(day|week|month|year)'\\s*,\\s*${sumRefPattern}\\s*\\)$`,"i");
+const sumDayPattern=new RegExp(`^cast\\(\\s*date_trunc\\(\\s*'(week|month|year)'\\s*,\\s*${sumRefPattern}\\s*\\)\\s+as\\s+date\\s*\\)$`,"i");
+function sumReadCalc(name,expr,columns){
+  const was=key=>({key,expr});
+  if(/^count\(\s*\*\s*\)$/i.test(expr))return {fn:"count",col:"",type:"",name,was:was("count:")};
+  let match=sumDistinctPattern.exec(expr), fn="distinct", ref=match?.[1];
+  if(!match){match=sumCalcPattern.exec(expr);fn=match?.[1].toLowerCase();ref=match?.[2]}
+  const column=match&&sumColumn(ref,columns);
+  if(column&&sumFits(fn,columnKind(column.type)))
+    return {fn,col:column.name,type:column.type,name,was:was(fn+":"+column.name)};
+  return {sql:true,expr,name};
+}
+function sumReadGroup(name,expr,columns){
+  const made=(column,unit)=>({col:column.name,type:column.type,unit,name,was:{key:unit+":"+column.name,expr}});
+  let column=sumColumn(expr,columns);
+  if(column)return made(column,"");
+  const plain=sumTruncPattern.exec(expr), day=sumDayPattern.exec(expr), match=plain||day;
+  column=match&&sumColumn(match[2],columns);
+  // date_trunc turns a date into a time, so a date is only exact when cast back.
+  if(column&&columnKind(column.type)===(plain?"time":"date"))return made(column,match[1].toLowerCase());
+  return {sql:true,expr,name};
+}
+function sumSplit(text){
+  const parts=[];
+  let start=0, quote="";
+  for(let i=0;i<text.length;i++){
+    const c=text[i];
+    if(quote){if(c===quote)quote=""}
+    else if(c==='"'||c==="'")quote=c;
+    else if(c==="("||c===")")return null;
+    else if(c===","){parts.push(text.slice(start,i).trim());start=i+1}
+  }
+  parts.push(text.slice(start).trim());
+  return parts;
+}
+// The settings as rows, or null when the rows cannot say the text exactly.
+function sumRead(n,columns){
+  const state={mapped:!!n.groupMap,groups:[],calcs:[]};
+  if(n.groupMap)state.groups=n.groupMap.map(([name,expr])=>sumReadGroup(name,expr,columns));
+  else if(n.c[0][1].trim()){
+    const parts=sumSplit(n.c[0][1]), found=parts?.map(p=>sumColumn(p,columns));
+    if(found&&found.every(Boolean))state.groups=found.map(c=>({col:c.name,type:c.type,unit:"",name:c.name}));
+    else state.text=n.c[0][1];
+  }
+  let metrics=n.metricMap;
+  if(!metrics){
+    metrics=[];
+    for(const line of n.c[1][1].split("\n")){
+      if(!line.trim())continue;
+      if(line.startsWith("  ")&&metrics.length){metrics.at(-1)[1]+="\n"+line.slice(2);continue}
+      const at=line.indexOf(":");
+      if(at<1)return null;
+      metrics.push([line.slice(0,at).trim(),line.slice(at+1).replace(/^ /,"")]);
+    }
+  }
+  state.calcs=metrics.map(([name,expr])=>sumReadCalc(name,expr,columns));
+  return state;
+}
+const sumGroupKey=g=>g.unit+":"+g.col;
+function sumGroupExpr(g){
+  if(g.sql)return g.expr;
+  if(g.was?.key===sumGroupKey(g))return g.was.expr;
+  if(!g.unit)return sumRef(g.col);
+  const cut=`date_trunc('${g.unit}', ${sumRef(g.col)})`;
+  return columnKind(g.type)==="date"?`CAST(${cut} AS DATE)`:cut;
+}
+function sumCalcExpr(c){
+  if(c.sql)return c.expr;
+  if(c.was?.key===c.fn+":"+c.col)return c.was.expr;
+  if(c.fn==="count")return "count(*)";
+  return c.fn==="distinct"?`count(DISTINCT ${sumRef(c.col)})`:`${c.fn}(${sumRef(c.col)})`;
+}
+function sumRowProblem(row,group){
+  if(row.sql){if(!row.expr.trim())return "expression"}
+  else if(group||row.fn!=="count"){if(!row.col)return "column"}
+  return row.name.trim()?null:"name";
+}
+// The first thing that keeps a row out of the settings, groups first.
+function sumProblem(state,columns){
+  const names=new Set();
+  const rows=[...state.groups.map((row,i)=>["g",row,i]),...state.calcs.map((row,i)=>["c",row,i])];
+  for(const [part,row,index] of rows){
+    let code=sumRowProblem(row,part==="g");
+    if(!code&&columns&&!row.sql&&row.col){
+      const column=columns.find(c=>c.name===row.col);
+      if(!column)code="missing";
+      else if(part==="c"&&!sumFits(row.fn,columnKind(column.type)))code="type";
+    }
+    if(!code&&names.has(row.name))code="twice";
+    if(code)return {part,index,code,row};
+    names.add(row.name);
+  }
+  if(!state.calcs.length)return {part:"add",index:0,code:"none",row:{}};
+}
+// What the rows write. Unfinished rows are left out.
+function sumSettings(state){
+  const groups=state.groups.filter(g=>!sumRowProblem(g,true));
+  const calcs=state.calcs.filter(c=>!sumRowProblem(c));
+  const mapped=state.mapped||groups.some(g=>g.sql||g.unit||g.name!==g.col);
+  const groupMap=mapped&&groups.length?groups.map(g=>[g.name,sumGroupExpr(g)]):undefined;
+  const group=groupMap?groups.map(g=>g.name).join(", ")
+    :state.text??groups.map(g=>sumRef(g.col)).join(", ");
+  const pairs=calcs.map(c=>[c.name,sumCalcExpr(c)]);
+  const metricMap=pairs.every(([name])=>sumPlain(name))?undefined:pairs;
+  const metrics=pairs.map(([name,expr])=>name+": "+expr.replaceAll("\n","\n  ")).join("\n");
+  return {group,groupMap,metrics,metricMap};
+}
+function sumFreeName(state,row,base){
+  const taken=new Set([...state.groups,...state.calcs].filter(r=>r!==row).map(r=>r.name));
+  let name=base;
+  for(let i=2;taken.has(name);i++)name=`${base}_${i}`;
+  return name;
+}
+// Proposed names follow the choice until the user types one.
+function sumPropose(state,row,group){
+  if(!row.auto||!group&&row.fn!=="count"&&!row.col)return;
+  const base=group?(row.unit?row.col+"_"+row.unit:row.col)
+    :row.fn==="count"?"row_count":{sum:"total",avg:"avg",distinct:"distinct",min:"min",max:"max"}[row.fn]+"_"+row.col;
+  row.name=sumFreeName(state,row,base);
+}
+</script>
+<style>
+.sumChips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0}
+.sumChip{display:inline-flex;align-items:center;max-width:100%;min-width:0;background:var(--o2,#ffe8da);border-radius:7px;font-weight:600}
+.sumChip.bad{box-shadow:0 0 0 1px var(--o)}
+.sumChip button{border:0;background:none;padding:4px 9px;color:var(--tx);min-width:0;min-height:30px}
+.sumChip button:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.sumChip button+button{padding-left:4px;color:var(--mu);flex:none}
+.sumColumns,.sumCalc{display:grid;grid-template-columns:minmax(0,7em) minmax(0,1fr) minmax(0,1fr) auto;gap:6px;align-items:center}
+.sumColumns{color:var(--mu);font-size:12px;padding-top:4px;border-top:1px solid var(--ln)}
+/* A required hint goes under the row, not into the next column. */
+.sumCalc>.fieldError{grid-column:1/-1;order:1}
+#ins .sumCalc>.fieldError:empty{display:none}
+.sumColumns span:last-child{width:28px}
+.sumRow{display:grid;gap:4px;min-width:0}
+.sf .sumCalc .sfCombo small{display:none}
+/* Three fields share a narrow panel, so each gives up some padding. */
+.sf .sumCalc select{padding:5px 2px}
+.sf .sumCalc :is(input,.sfCombo){padding:5px 7px;gap:4px}
+.sf .sumCalc button.sfDel{width:28px;padding:5px 0}
+.sumAll{grid-column:span 1;border:1px dashed var(--ln);border-radius:8px;padding:5px 9px;color:var(--mu);min-height:32px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.sumWritten{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+.sf .sumRow textarea{width:100%;min-width:0;min-height:52px;margin:0;border:1px solid #d9d2cd;border-radius:8px;padding:6px 9px;resize:vertical;font:12.5px/1.6 var(--font-mono,ui-monospace,monospace)}
+.sumFoot{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.sumFoot .sfNote{padding:0;min-width:0}
+.sumFoot .sfNote.warn{color:var(--od)}
+.sumFoot .sfLink{flex:none;font-size:12px}
+.sumKeep{border:1px solid var(--ln);border-radius:10px;padding:8px 10px;display:grid;gap:8px;min-width:0}
+.sumKeep.on{border-color:var(--o);background:var(--o1)}
+#ins .sumKeep>label{display:flex;gap:8px;align-items:center;margin:0;color:var(--tx);font-weight:600}
+#ins .sumKeep input{accent-color:var(--o);width:14px;height:14px;min-height:0;margin:0;padding:0;flex:none;box-shadow:none}
+.sumBy{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:center;margin-left:22px}
+.sumBy+.sfPop{margin-left:22px}
+#stepEffect{min-height:60px;margin-top:10px;padding:9px 12px;border-radius:9px;background:#faf8f6;color:var(--mu);overflow-wrap:anywhere}
+#stepEffect.done{background:#edf6f0}
+#stepEffect>b{display:block;color:#1f7a46}
+#stepEffect small{display:block;font-size:12px}
+.sumExample{margin-top:8px;background:#fff;border:1px solid var(--ln);border-radius:8px;overflow:auto;max-height:230px}
+.sumExample table{border-collapse:collapse;font-size:12px;color:var(--tx);width:100%}
+.sumExample :is(th,td){text-align:left;padding:5px 7px;border-bottom:1px solid var(--ln);white-space:nowrap;max-width:14em;overflow:hidden;text-overflow:ellipsis}
+.sumExample th{color:var(--mu)}
+.sumExample tr.kept td{background:var(--o2,#ffe8da);font-weight:600}
+#ins.sumRows #columnPicker{display:none}
+</style>
+<script>
+const sumFnText={sum:"@@summarySum@@",avg:"@@summaryAvg@@",count:"@@summaryCount@@",distinct:"@@summaryDistinct@@",min:"@@summaryMin@@",max:"@@summaryMax@@"};
+const sumUnitText={day:"@@summaryDay@@",week:"@@summaryWeek@@",month:"@@summaryMonth@@",year:"@@summaryYear@@"};
+const sumProblems={column:"@@summaryNeedColumn@@",name:"@@summaryNeedName@@",expression:"@@summaryNeedExpression@@",
+  missing:"@@summaryMissing@@",type:"@@summaryWrongType@@",twice:"@@summaryTwice@@",none:"@@summaryNeedCalc@@"};
+const sumUnitLabel=g=>g.unit?sumUnitText[g.unit]
+  :columnKind(g.type)==="date"?"@@summaryDay@@":columnKind(g.type)==="time"?"@@summaryAsIs@@":"";
+const sumCopy=value=>value===undefined?value:JSON.parse(JSON.stringify(value));
+let sumOpen=null, sumRefused=null;
+const sumOpened=new WeakMap();
+function sumMessage(found){
+  const text=fill(sumProblems[found.code],{column:found.row.col,name:found.row.name});
+  return found.part==="add"?text:fill(found.part==="g"?"@@summaryGroupProblem@@":"@@summaryCalcProblem@@",{n:found.index+1,problem:text});
+}
+const sumColumnsOf=key=>stepInfos.get(stepSignature(key))?.columns;
+stepProblems.agg=(key,n)=>{
+  if(!stepParent(key))return;
+  const state=n.build||(sumColumnsOf(key)&&sumRead(n,sumColumnsOf(key)));
+  if(!state)return;
+  // Settings that were never edited stay as they are.
+  if(!n.build)return state.calcs.length?undefined:{selector:'[data-problem="add0"]',message:sumMessage({part:"add",code:"none",row:{}})};
+  const found=sumProblem(state,sumColumnsOf(key));
+  return found&&{selector:`[data-problem="${found.part}${found.index}"]`,message:sumMessage(found)};
+};
+const sumKeys=n=>n.c[0][1].trim()?columnsFrom(n.c[0][1]).filter(v=>typeof v==="string"&&v):[];
+const sumKeepMode=n=>n.build?.keep||(n.keep?Object.keys(n.keep)[0]:"any");
+const sumKeepColumn=n=>n.keep?Object.values(n.keep)[0]:"";
+stepProblems.dd=(key,n)=>{
+  if(!stepParent(key))return;
+  const columns=sumColumnsOf(key), names=columns?.map(c=>c.name);
+  if(!sumKeys(n).length)return {selector:'[data-problem="key"]',message:"@@summaryNeedKey@@"};
+  const gone=names&&sumKeys(n).find(k=>!names.includes(k));
+  if(gone!==undefined)return {selector:'[data-problem="key"]',message:fill("@@summaryMissing@@",{column:gone})};
+  if(n.build?.keep)return {selector:'[data-problem="by"]',message:"@@summaryNeedBy@@"};
+  if(n.keep&&names&&!names.includes(sumKeepColumn(n)))
+    return {selector:'[data-problem="by"]',message:fill("@@summaryMissing@@",{column:sumKeepColumn(n)})};
+};
+
+// The frame's Required mark goes on the heading above the chips.
+stepFields.dd=(key,n)=>{
+  const found=stepProblems.dd(key,n);
+  return [{at:found?.selector||'[data-problem="key"]',label:n.c[0][0],empty:!!found,message:found?.message,tag:"#summaryStep .sfHead"}];
+};
+stepFields.agg=(key,n)=>{
+  const found=stepProblems.agg(key,n);
+  return [{at:found?.selector||'[data-problem="add0"]',label:n.c[1][0],empty:!!found,message:found?.message,tag:"#sumCalcHead"}];
+};
+function sumEditor(panel,n){
+  const box=document.createElement("div");
+  box.id="summaryStep";
+  box.className="sf";
+  panel.querySelector(".fs").before(box);
+  const effect=document.createElement("div");
+  effect.id="stepEffect";
+  effect.setAttribute("role","status");
+  panel.querySelector(".fs").after(effect);
+  // The old text fields show only while rows cannot say the settings.
+  panel.querySelector(".fs").addEventListener("input",e=>{
+    // Grouping written as SQL is typed here. Unfinished rows are kept.
+    if(n.build?.text!==undefined)n.build.text=e.target.value;
+    else delete n.build;
+    sumEffect(600);
+  });
+  panel.querySelector(".fs").addEventListener("change",()=>sumRender());
+  sumRender();
+}
+stepEditors.agg=sumEditor;
+stepEditors.dd=sumEditor;
+function sumRender(){
+  const box=$("summaryStep"), n=N[sel], key=sel;
+  if(!box||n?.t!=="agg"&&n?.t!=="dd")return;
+  const focused=box.contains(document.activeElement)?document.activeElement.dataset.f:null;
+  const fields=[...$("ins").querySelectorAll(".fs [data-c]")].map(f=>f.closest("label"));
+  const info=stepParent(key)?stepInfo(key,()=>{if(sel===key&&tab==="cfg")sumRender()}):null;
+  const columns=info?.columns;
+  const parts=[];
+  if(info?.error)parts.push(stepFailure(key,info.error));
+  // Named groups and calculations have no text of their own to type in.
+  let written=!info&&!n.groupMap&&!n.metricMap;
+  if(info&&!columns&&!n.build){
+    if(info.unknown&&!info.loading){
+      parts.push(stepNote("@@fieldColumnsUnknown@@"));
+      parts.push(stepButton("@@fieldLoadColumns@@","bt","load",()=>{
+        stepInfo(key,()=>{if(sel===key)sumRender()},0,true);
+        sumRender();
+      }));
+      // Without columns the text is still editable.
+      written=n.t==="agg"&&!n.groupMap&&!n.metricMap;
+    }else{
+      const card=document.createElement("div");
+      card.className="sfCard";
+      card.style.minHeight="130px";
+      card.append(stepNote("@@fieldReading@@"));
+      parts.push(card);
+    }
+  }else if(info&&n.t==="dd")sumDedupe(parts,n,columns||null);
+  else if(info){
+    const state=n.build||sumRead(n,columns);
+    if(state){
+      if(!n.build)sumOpened.set(n,sumCopy({state,group:n.c[0][1],groupMap:n.groupMap,metrics:n.c[1][1],metricMap:n.metricMap}));
+      sumAggregate(parts,n,state,columns||null);
+    }else written=true;
+    if(!state)parts.push(stepNote("@@summaryNotRows@@"));
+  }
+  fields.forEach((label,i)=>label.hidden=!(written||i===0&&n.t==="agg"&&(n.build||sumOpened.get(n)?.state)?.text!==undefined));
+  $("ins").classList.toggle("sumRows",!written);
+  box.replaceChildren(...parts);
+  if(focused)stepFocus(box,focused);
+  sumEffect();
+}
+// Call before changing a row. Returning to what was opened restores its text.
+function sumEdit(n,state){
+  if(!n.build){
+    n.build=sumCopy(state);
+    n.build.from=sumCopy(sumOpened.get(n));
+  }
+  return n.build;
+}
+function sumCommit(n){
+  const build=n.build, from=build.from;
+  const same=state=>JSON.stringify([state.text,state.groups,state.calcs],(k,v)=>k==="auto"||k==="was"?undefined:v);
+  if(from&&same(build)===same(from.state)){
+    n.c[0][1]=from.group;
+    n.c[1][1]=from.metrics;
+    n.groupMap=from.groupMap;
+    n.metricMap=from.metricMap;
+    sumOpened.set(n,from);
+    delete n.build;
+  }else{
+    const made=sumSettings(build);
+    n.c[0][1]=made.group;
+    n.c[1][1]=made.metrics;
+    n.groupMap=made.groupMap;
+    n.metricMap=made.metricMap;
+  }
+  const fields=$("ins").querySelectorAll(".fs [data-c]");
+  fields.forEach((field,i)=>field.value=n.c[i][1]);
+}
+const sumLink=(text,id,action,quiet)=>stepButton(text,quiet?"sfLink quiet":"sfLink",id,action);
+const sumHead=text=>{
+  const head=document.createElement("p");
+  head.className="sfHead";
+  head.textContent=text;
+  return head;
+};
+// A popup column list behind any button.
+function sumPicker({columns,value,id,what,label,open}){
+  const shown=sumOpen?.id===id&&sumOpen.node===sel;
+  const picker=columnPicker({
+    columns,value,id,label,open:shown,search:shown?sumOpen.search:"",
+    onOpen:show=>{
+      sumOpen=show?{id,node:sel,search:""}:null;
+      sumRender();
+      stepFocus($("summaryStep"),show?id+":search":id);
+    },
+    onSearch:text=>sumOpen.search=text,
+    onPick:column=>{sumOpen=null;what(column)},
+  });
+  return picker;
+}
+function sumChip(text,title,id,onRemove,onOpen){
+  const chip=document.createElement("span");
+  chip.className="sumChip";
+  const main=stepButton(text,"",id,onOpen||(()=>{}));
+  main.title=title;
+  if(!onOpen)main.tabIndex=-1;
+  const remove=stepButton("✕","",id+":remove",onRemove);
+  remove.setAttribute("aria-label",fill("@@summaryRemove@@",{name:title}));
+  chip.append(main,remove);
+  return chip;
+}
+function sumEscape(element,focus){
+  element.addEventListener("keydown",e=>{
+    if(e.key!=="Escape"||!sumOpen)return;
+    e.preventDefault();
+    e.stopPropagation();
+    sumOpen=null;
+    sumRender();
+    stepFocus($("summaryStep"),focus);
+  });
+}
+function sumAggregate(parts,n,state,columns){
+  const change=(mutate,focus)=>{
+    const build=sumEdit(n,state);
+    mutate(build);
+    sumCommit(n);
+    stale();
+    sumRender();
+    if(focus)stepFocus($("summaryStep"),focus);
+  };
+  // Typing keeps the field, so only the settings and the effect change.
+  const type=(mutate)=>{
+    const build=sumEdit(n,state);
+    mutate(build);
+    state=build;
+    sumCommit(n);
+    state=n.build||sumOpened.get(n).state;
+    sumGroupLine(state);
+    sumEffect(600);
+  };
+  const problem=validating&&n.build?sumProblem(state,columns):null;
+  parts.push(sumHead("@@summaryGroupHead@@"));
+  if(state.text!==undefined){
+    parts.push(stepNote("@@summaryGroupText@@"));
+    parts.push(sumLink("@@summaryGroupRows@@","groupRows",()=>change(s=>{delete s.text;s.groups=[]},"addGroup"),true));
+  }else{
+    const chips=document.createElement("div");
+    chips.className="sumChips";
+    state.groups.forEach((group,i)=>{
+      const unit=group.sql?"SQL":sumUnitLabel(group);
+      const base=group.sql?group.name||"SQL":group.col+(unit?" · "+unit:"");
+      const text=!group.sql&&group.name!==group.col?base+" → "+group.name:base;
+      const chip=sumChip(text,text,"g"+i,()=>{
+        sumOpen=null;
+        change(s=>s.groups.splice(i,1),"addGroup");
+      },()=>{
+        sumOpen=sumOpen?.id==="group"+i?null:{id:"group"+i,node:sel};
+        sumRender();
+        stepFocus($("summaryStep"),sumOpen?(group.sql?`gexpr${i}`:["date","time"].includes(columnKind(group.type))?`gunit${i}`:`gname${i}`):"g"+i);
+      });
+      chip.firstChild.dataset.problem="g"+i;
+      chip.firstChild.setAttribute("aria-expanded",sumOpen?.id==="group"+i);
+      if(problem?.part==="g"&&problem.index===i)chip.classList.add("bad");
+      chips.append(chip);
+    });
+    const taken=new Set(state.groups.filter(g=>!g.sql&&!g.unit).map(g=>g.col));
+    const add=sumPicker({
+      columns:columns&&columns.filter(c=>!taken.has(c.name)),value:"",id:"addGroup",label:"@@summaryAddGroup@@",
+      what:column=>change(s=>{
+        const group={col:column.name,type:column.type,unit:columnKind(column.type)==="time"?"day":"",name:"",auto:true};
+        s.groups.push(group);
+        sumPropose(s,group,true);
+      },"addGroup"),
+    });
+    add.button.className="sfLink";
+    add.button.textContent="+ @@summaryColumn@@";
+    add.button.setAttribute("aria-label","@@summaryAddGroup@@");
+    add.button.dataset.problem="g-add";
+    chips.append(add.button,sumLink("+ SQL","addGroupSql",()=>{
+      sumOpen={id:"group"+state.groups.length,node:sel};
+      change(s=>s.groups.push({sql:true,expr:"",name:""}),`gexpr${state.groups.length}`);
+    },true));
+    sumEscape(chips,"addGroup");
+    parts.push(chips);
+    if(add.pop){sumEscape(add.pop,"addGroup");parts.push(add.pop)}
+    state.groups.forEach((group,i)=>{
+      if(sumOpen?.id!=="group"+i||sumOpen.node!==sel)return;
+      const card=document.createElement("div");
+      card.className="sfCard";
+      const name=sumInput(group.name,"@@summaryResultName@@",`gname${i}`,value=>type(s=>{
+        Object.assign(s.groups[i],{name:value,auto:false});
+      }));
+      if(group.sql){
+        card.append(sumArea(group.expr,`gexpr${i}`,value=>type(s=>s.groups[i].expr=value)),name);
+      }else if(["date","time"].includes(columnKind(group.type))){
+        const select=document.createElement("select");
+        select.setAttribute("aria-label",fill("@@summaryUnitOf@@",{column:group.col}));
+        select.dataset.f=`gunit${i}`;
+        const date=columnKind(group.type)==="date";
+        for(const unit of date?["","week","month","year"]:["",...sumUnits])
+          select.add(new Option(unit?sumUnitText[unit]:date?"@@summaryDay@@":"@@summaryAsIs@@",unit,false,unit===group.unit));
+        select.oninput=()=>change(s=>{
+          s.groups[i].unit=select.value;
+          sumPropose(s,s.groups[i],true);
+        },`gunit${i}`);
+        card.append(select,name,stepNote("@@summaryWeekNote@@"));
+      }else card.append(name);
+      sumEscape(card,"g"+i);
+      parts.push(card);
+    });
+    const line=stepNote("");
+    line.id="sumGroupLine";
+    parts.push(line);
+  }
+  const calculations=sumHead("@@summaryCalcHead@@");
+  calculations.id="sumCalcHead";
+  parts.push(calculations);
+  const head=document.createElement("div");
+  head.className="sumColumns";
+  for(const text of ["@@summaryFunction@@","@@summaryColumn@@","@@summaryResultName@@",""]){
+    const cell=document.createElement("span");
+    cell.textContent=text;
+    head.append(cell);
+  }
+  parts.push(head);
+  state.calcs.forEach((calc,i)=>{
+    const row=document.createElement("div");
+    row.className="sumRow";
+    const bad=problem?.part==="c"&&problem.index===i;
+    const remove=stepButton("✕","sfDel",`c${i}:remove`,()=>{
+      sumOpen=null;
+      change(s=>s.calcs.splice(i,1),i?`c${i-1}:name`:"addCalc");
+    });
+    remove.setAttribute("aria-label",fill("@@summaryRemove@@",{name:calc.name||i+1}));
+    const name=sumInput(calc.name,"@@summaryResultName@@",`c${i}:name`,value=>type(s=>{
+      Object.assign(s.calcs[i],{name:value,auto:false});
+    }));
+    name.dataset.cname=i;
+    let pop=null;
+    if(calc.sql){
+      const top=document.createElement("div");
+      top.className="sumWritten";
+      top.append(name,remove);
+      const area=sumArea(calc.expr,`c${i}:expr`,value=>type(s=>s.calcs[i].expr=value));
+      area.dataset.problem="c"+i;
+      row.append(top,area);
+    }else{
+      const line=document.createElement("div");
+      line.className="sumCalc";
+      const fn=document.createElement("select");
+      fn.setAttribute("aria-label","@@summaryFunction@@");
+      fn.dataset.f=`c${i}:fn`;
+      for(const value of sumFns)fn.add(new Option(sumFnText[value],value,false,value===calc.fn));
+      fn.oninput=()=>change(s=>{
+        const target=s.calcs[i];
+        target.fn=fn.value;
+        if(target.fn==="count"||target.col&&!sumFits(target.fn,columnKind(target.type)))
+          Object.assign(target,{col:"",type:""});
+        sumPropose(s,target);
+      },`c${i}:fn`);
+      let column;
+      if(calc.fn==="count"){
+        column=document.createElement("div");
+        column.className="sumAll";
+        column.textContent="@@summaryAllRows@@";
+      }else{
+        const picker=sumPicker({
+          columns:columns&&columns.filter(c=>sumFits(calc.fn,columnKind(c.type))),value:calc.col,
+          id:`c${i}:col`,label:"@@summaryColumn@@",
+          what:picked=>change(s=>{
+            Object.assign(s.calcs[i],{col:picked.name,type:picked.type});
+            sumPropose(s,s.calcs[i]);
+          },`c${i}:col`),
+        });
+        column=picker.button;
+        column.dataset.problem="c"+i;
+        if(bad)column.setAttribute("aria-invalid","true");
+        pop=picker.pop;
+      }
+      if(calc.fn==="count")fn.dataset.problem="c"+i;
+      line.append(fn,column,name,remove);
+      row.append(line);
+      if(pop){sumEscape(pop,`c${i}:col`);row.append(pop)}
+    }
+    const foot=document.createElement("div");
+    foot.className="sumFoot";
+    const refused=()=>JSON.stringify([sel,i,(n.build||state).calcs[i].expr]);
+    const note=stepNote(calc.sql&&sumRefused===refused()?"@@summaryNotList@@":calc.sql?"@@summarySqlNote@@":calc.fn==="count"?"@@summaryCountsEmpty@@":"@@summarySkipsEmpty@@");
+    if(bad){
+      note.textContent=sumMessage(problem);
+      note.classList.add("warn");
+    }
+    foot.append(note,sumLink(calc.sql?"@@summaryUseList@@":"@@summaryWriteSql@@",`c${i}:mode`,()=>{
+      sumOpen=null;
+      const now=(n.build||state).calcs[i];
+      if(now.sql&&now.expr.trim()){
+        const read=sumReadCalc(now.name,now.expr.trim(),columns||[]);
+        // A formula the lists cannot say stays, and says why.
+        if(read.sql){
+          sumRefused=refused();
+          sumRender();
+          stepFocus($("summaryStep"),`c${i}:mode`);
+          return;
+        }
+        change(s=>s.calcs[i]=read,`c${i}:mode`);
+        return;
+      }
+      change(s=>{
+        const target=s.calcs[i];
+        if(target.sql)s.calcs[i]={fn:"sum",col:"",type:"",name:target.name,auto:false};
+        else s.calcs[i]={sql:true,name:target.name,expr:sumRowProblem({...target,name:"x"})?"":sumCalcExpr(target)};
+      },`c${i}:mode`);
+    },true));
+    row.append(foot);
+    parts.push(row);
+  });
+  const add=sumLink("+ @@summaryAddCalc@@","addCalc",()=>{
+    sumOpen=null;
+    change(s=>s.calcs.push({fn:"sum",col:"",type:"",name:"",auto:true}),`c${state.calcs.length}:fn`);
+  });
+  add.dataset.problem="add0";
+  parts.push(add);
+  queueMicrotask(()=>sumGroupLine(state));
+}
+// Says what the groups give, including the one-row case.
+function sumGroupLine(state){
+  const line=$("sumGroupLine");
+  if(!line)return;
+  const names=state.groups.map(g=>g.name).filter(Boolean);
+  line.textContent=state.groups.length?fill("@@summaryResultColumns@@",{names:names.join(", ")||"—"}):"@@summaryOneRow@@";
+}
+function sumInput(value,label,id,oninput){
+  const input=document.createElement("input");
+  input.type="text";
+  input.value=value;
+  input.title=value;
+  input.placeholder=label;
+  input.setAttribute("aria-label",label);
+  input.dataset.f=id;
+  input.oninput=()=>{input.title=input.value;oninput(input.value)};
+  return input;
+}
+function sumArea(value,id,oninput){
+  const area=document.createElement("textarea");
+  area.value=value;
+  area.setAttribute("aria-label","@@summaryExpression@@");
+  area.placeholder="sum(price * quantity)";
+  area.spellcheck=false;
+  area.dataset.f=id;
+  area.oninput=()=>oninput(area.value);
+  return area;
+}
+function sumDedupe(parts,n,columns){
+  const keys=sumKeys(n);
+  const commit=focus=>{
+    stale();
+    sumRender();
+    if(focus)stepFocus($("summaryStep"),focus);
+  };
+  const setKeys=(next,focus)=>{
+    n.c[0][1]=columnText(next);
+    if(next.length>1)n.listKey=true;
+    const field=$("ins").querySelector('.fs [data-c="0"]');
+    if(field)field.value=n.c[0][1];
+    commit(focus);
+  };
+  parts.push(sumHead("@@summaryKeyHead@@"));
+  const chips=document.createElement("div");
+  chips.className="sumChips";
+  keys.forEach((name,i)=>{
+    const chip=sumChip(name,name,"k"+i,()=>setKeys(keys.filter((_,j)=>j!==i),"addKey"));
+    if(columns&&!columns.some(c=>c.name===name)){
+      chip.classList.add("bad");
+      chip.firstChild.textContent=name+" · @@summaryNotInInput@@";
+    }
+    chips.append(chip);
+  });
+  const add=sumPicker({
+    columns:columns&&columns.filter(c=>!keys.includes(c.name)),value:"",id:"addKey",label:"@@summaryAddKey@@",
+    what:column=>setKeys([...keys,column.name],"addKey"),
+  });
+  add.button.className="sfLink";
+  add.button.textContent="+ @@summaryColumn@@";
+  add.button.setAttribute("aria-label","@@summaryAddKey@@");
+  add.button.dataset.problem="key";
+  chips.append(add.button);
+  parts.push(chips);
+  if(add.pop){sumEscape(add.pop,"addKey");parts.push(add.pop)}
+  if(!keys.length){
+    // Required, and never guessed: a likely column is only offered.
+    parts.push(stepNote("@@summaryNeedKey@@"));
+    const likely=(columns||[]).filter(c=>/^id$|_id$/i.test(c.name)&&["int","text"].includes(columnKind(c.type)));
+    const found=likely.find(c=>c.name.toLowerCase()==="id")||likely[0];
+    if(found){
+      const use=sumLink(fill("@@summarySuggestKey@@",{column:found.name}),"suggestKey",()=>setKeys([found.name],"addKey"));
+      use.title=found.name;
+      parts.push(use);
+    }
+  }
+  parts.push(sumHead("@@summaryKeepHead@@"));
+  const mode=sumKeepMode(n);
+  const orderable=columns?.filter(c=>columnKind(c.type)!=="other");
+  const choose=next=>{
+    sumOpen=null;
+    delete n.build;
+    if(next==="any")delete n.keep;
+    else{
+      const dated=(columns||[]).filter(c=>["date","time"].includes(columnKind(c.type)));
+      const column=sumKeepColumn(n)||(dated.length===1?dated[0].name:"");
+      if(column)n.keep={[next]:column};
+      else{
+        delete n.keep;
+        n.build={keep:next};
+      }
+    }
+    commit("keep:"+next);
+  };
+  const group=document.createElement("div");
+  group.className="sf";
+  group.setAttribute("role","radiogroup");
+  group.setAttribute("aria-label","@@summaryKeepHead@@");
+  for(const [value,text] of [["latest","@@summaryLatest@@"],["oldest","@@summaryOldest@@"],["any","@@summaryAnyRow@@"]]){
+    const card=document.createElement("div");
+    card.className="sumKeep";
+    card.classList.toggle("on",mode===value);
+    const label=document.createElement("label");
+    const radio=document.createElement("input");
+    radio.type="radio";
+    radio.name="summaryKeep";
+    radio.checked=mode===value;
+    radio.dataset.f="keep:"+value;
+    radio.onchange=()=>choose(value);
+    // The page leaves Cmd/Ctrl+Z to inputs, but a radio has no text to undo.
+    radio.onkeydown=e=>{
+      if(!(e.metaKey||e.ctrlKey)||e.key.toLowerCase()!=="z")return;
+      e.preventDefault();
+      undoEdit(e.shiftKey);
+      stepFocus($("summaryStep"),"keep:"+sumKeepMode(N[sel]));
+    };
+    label.append(radio,document.createTextNode(text));
+    card.append(label);
+    const dated=(columns||[]).filter(c=>["date","time"].includes(columnKind(c.type)));
+    // Offered before it is chosen, so one click keeps the latest row.
+    if(value==="latest"&&mode!=="latest"&&keys.length&&dated.length===1)
+      card.append(stepNote(fill("@@summaryWouldBy@@",{column:dated[0].name})));
+    if(mode===value&&value!=="any"){
+      const picker=sumPicker({
+        columns:orderable,value:sumKeepColumn(n),id:"by",label:"@@summaryBy@@",
+        what:column=>{
+          delete n.build;
+          n.keep={[value]:column.name};
+          commit("by");
+        },
+      });
+      picker.button.dataset.problem="by";
+      const by=document.createElement("div");
+      by.className="sumBy";
+      const caption=document.createElement("span");
+      caption.textContent="@@summaryBy@@";
+      by.append(caption,picker.button);
+      card.append(by);
+      if(picker.pop){sumEscape(picker.pop,"by");card.append(picker.pop)}
+      card.append(stepNote("@@summaryEmptyLoses@@"));
+    }
+    group.append(card);
+  }
+  parts.push(group);
+}
+
+// Answers for the current input and settings. Never a number for anything else.
+const sumEffects=new Map();
+let sumTimer;
+window.addEventListener("stepstale",()=>{
+  sumEffects.clear();
+  if(tab==="cfg"&&$("summaryStep"))sumRender();
+});
+function sumSignature(key){
+  const {x,y,name,build,...step}=serialize()[key];
+  return JSON.stringify([stepSignature(key),step]);
+}
+function sumEffect(delay=0){
+  const box=$("stepEffect"), key=sel, n=N[key];
+  if(!box||n?.t!=="agg"&&n?.t!=="dd")return;
+  clearTimeout(sumTimer);
+  box.hidden=!stepParent(key);
+  if(box.hidden)return;
+  const say=(nodes,done)=>{
+    box.classList.toggle("done",!!done);
+    box.replaceChildren(...[].concat(nodes));
+  };
+  const text=(tag,value,className)=>{
+    const element=document.createElement(tag);
+    element.textContent=value;
+    if(className)element.className=className;
+    return element;
+  };
+  if(incomplete(key,n)||stepProblems[n.t](key,n))return say(text("span",n.t==="agg"?"@@summaryFinishAgg@@":"@@summaryFinishDd@@"));
+  const signature=sumSignature(key);
+  const show=data=>{
+    if(data.deferred)say(stepButton("@@summaryCountNow@@","bt","count",()=>ask(true)));
+    else if(data.error)say(stepFailure(key,data.error,message=>text("span",message,"error")));
+    else say(sumResult(n,data,text),true);
+  };
+  const ask=async load=>{
+    say(text("span","@@summaryCounting@@"));
+    const data=await editorRead("step",{job,revision,steps:serialize(),key,want:"effect",load})
+      .catch(e=>({error:e.message}));
+    if(load&&data.rows_out!=null)data.at=new Date().toLocaleTimeString("@@lang@@");
+    if(sel!==key||$("stepEffect")!==box||N[key]!==n||sumSignature(key)!==signature)return;
+    // A failed read is asked again.
+    if(!data.error)sumEffects.set(signature,data);
+    show(data);
+  };
+  if(sumEffects.has(signature))return show(sumEffects.get(signature));
+  say(text("span","@@summaryCounting@@"));
+  sumTimer=setTimeout(()=>ask(false),delay);
+}
+function sumResult(n,data,text){
+  const before=data.rows_in?.[0], after=data.rows_out, account=data.account||{};
+  const extra=[data.partial?"@@summaryPartial@@":"",data.at?fill("@@summaryCountedAt@@",{time:data.at}):""].filter(Boolean);
+  if(n.t==="agg"){
+    const nodes=[text("b",fill(after===1?"@@summaryGivesOne@@":"@@summaryGives@@",{rows:num(after)})),
+      text("small",[fill("@@summaryFrom@@",{rows:num(before)}),...extra].join(" · "))];
+    return nodes;
+  }
+  const removed=account.removed??before-after;
+  const nodes=[text("b",fill(after===1?"@@summaryStayOne@@":"@@summaryStay@@",{rows:num(after)})),
+    text("small",[removed?fill("@@summaryRemoved@@",{rows:num(removed),total:num(before)}):"@@summaryNoDuplicates@@",
+      account.duplicate_keys?fill("@@summaryDuplicated@@",{keys:num(account.duplicate_keys)}):"",...extra].filter(Boolean).join(" · "))];
+  if(account.ties)nodes.push(text("small",fill(account.ties===1?"@@summaryTiesOne@@":"@@summaryTies@@",{keys:num(account.ties)})));
+  const example=account.example;
+  if(example?.rows?.length){
+    const keep=sumKeepMode(n);
+    nodes.push(text("small",keep==="any"?"@@summaryExampleAny@@":example.tie?"@@summaryExampleTie@@":"@@summaryExample@@"));
+    const wrap=text("div","","sumExample");
+    wrap.tabIndex=0;
+    wrap.setAttribute("role","region");
+    wrap.setAttribute("aria-label","@@summaryExampleLabel@@");
+    // The keys and the deciding column come first.
+    const first=[...sumKeys(n),sumKeepColumn(n)];
+    const order=example.columns.map((_,i)=>i).sort((a,b)=>{
+      const rank=i=>first.includes(example.columns[i])?first.indexOf(example.columns[i]):first.length;
+      return rank(a)-rank(b);
+    });
+    const table=document.createElement("table");
+    const row=(cells,tag,mark)=>{
+      const tr=document.createElement("tr");
+      for(const value of [mark,...cells]){
+        const cell=text(tag,value??"@@summaryNull@@");
+        cell.title=value??"";
+        tr.append(cell);
+      }
+      return tr;
+    };
+    table.append(row(order.map(i=>example.columns[i]),"th",""));
+    example.rows.forEach((values,i)=>{
+      const tr=row(order.map(j=>values[j]),"td",i===example.kept?"✓ @@summaryStays@@":"@@summaryGoes@@");
+      if(i===example.kept)tr.className="kept";
+      table.append(tr);
+    });
+    wrap.append(table);
+    nodes.push(wrap);
+  }
+  return nodes;
+}
+</script>

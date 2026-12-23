@@ -1,0 +1,888 @@
+<!doctype html>
+<html lang="@@lang@@">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width"
+  /><title>Icebrewer</title>
+    <link rel="icon" href="/icebrewer.svg" type="image/svg+xml" />
+  <!-- fonts.html -->
+  <link rel="preload" href="/fonts/IBMPlexSansKR-Regular.woff2?v=1.1.0" as="font" type="font/woff2" crossorigin>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; color: #221d1a; font: 14px/1.45 var(--sans); }
+    html { scrollbar-gutter: stable; }
+    a { text-decoration: none; color: inherit; }
+    button, input { font: inherit; color: inherit; }
+    button { cursor: pointer; background: white; border: 1px solid #ded6d1;
+      padding: 6px 12px; border-radius: 30px; }
+    button:disabled { opacity: .55; cursor: default; }
+    [hidden] { display: none !important; }
+    :focus-visible { outline: 2px solid #bf4106; outline-offset: 2px; }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden;
+      clip-path: inset(50%); white-space: nowrap; }
+    #error { color: #c04411; white-space: pre-line; }
+    #error:empty { display: none; }
+  </style>
+  <!-- header -->
+  <style>
+    main { max-width: 1240px; margin: auto; padding: 24px 20px 48px; }
+    .heading, form:not([hidden]) { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    main .heading { position: sticky; top: 0; z-index: 20; background: white;
+      margin: -10px 0 4px; padding: 10px 0; min-height: 56px;
+      border-bottom: 1px solid transparent; }
+    main .heading[data-scrolled] { border-bottom-color: #eee6e1; }
+    h1 { font-size: 22px; margin: 0 4px 0 0; }
+    #count { display: contents; }
+    #count button { padding: 4px 12px; font-weight: 500; color: #4d4540; border-color: #e6deda; }
+    #count button b { font-weight: 600; margin-left: 5px; font-variant-numeric: tabular-nums; }
+    #count #attention { color: #b0123f; border-color: #eab6c5; }
+    #count button[aria-pressed=true] { background: #221d1a; border-color: #221d1a; color: white; }
+    #jobSearch { padding: 6px 12px; width: 200px; max-width: 100%;
+      border: 1px solid #ded6d1; border-radius: 8px; }
+    #newJob { margin-left: auto; }
+    .solid, #newJob, #submitJob { background: #d4470c; border-color: #d4470c; color: white; font-weight: 600; }
+    form { background: #fff6f0; padding: 16px; border-radius: 12px; margin-bottom: 8px; }
+    form label { flex: 1; min-width: 160px; max-width: 360px; font-weight: 600; }
+    form input { display: block; width: 100%; margin-top: 6px; border: 1px solid #d8c9c2;
+      padding: 9px; border-radius: 8px; }
+    #submitJob { align-self: flex-end; margin-bottom: 3px; }
+    output { width: 100%; overflow-wrap: anywhere; }
+    #draftWarning, #skipped, #error { overflow-wrap: anywhere; }
+
+    .wrap { container-type: inline-size; }
+    table { border-collapse: separate; border-spacing: 0; width: 100%; table-layout: fixed; }
+    col.cState { width: 140px; } col.cTables { width: 17%; } col.cRows { width: 172px; }
+    col.cLast { width: 154px; } col.cHistory { width: 112px; } col.cActions { width: 170px; }
+    table.saved col.cActions { width: 208px; }
+    th, td { text-align: left; padding: 9px 8px; vertical-align: middle; overflow-wrap: anywhere; }
+    thead th { position: sticky; top: var(--bar, 56px); z-index: 10; background: white;
+      font-weight: 500; color: #6d645f; font-size: 13px; padding-block: 7px;
+      border-bottom: 1px solid #e6deda; }
+    tbody th, tbody td { border-bottom: 1px solid #f0ebe8; height: 64px; font-weight: 400; }
+    th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tbody tr:is([data-state=failed],[data-state=partial],[data-state=interrupted]) { background: #fff6f8; }
+    tbody tr[data-state=running] { background: #fffaf6; }
+    small, .sub { color: #6d645f; font-size: 12.5px; display: block; line-height: 18px; }
+    .title { font-weight: 600; font-size: 15px; margin-right: 6px; }
+    th.jobCell { position: relative; }
+    a.title::after { content: ""; position: absolute; inset: 0; }
+    .sub.line { position: relative; z-index: 1; }
+    .title:hover { color: #c04411; text-decoration: underline; }
+    .ident { color: #6d645f; font-size: 12px; }
+    .sub.bad { color: #b0123f; }
+    .sub.line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums; }
+    .draftMark { color: #8a4b00; font-weight: 600; }
+    .note { color: #a33b0b; }
+
+    .state { overflow-wrap: normal; font-weight: 600; display: flex; align-items: center; gap: 7px; }
+    .state i { flex: none; font: 700 11px/1 var(--sans); display: grid; place-items: center;
+      width: 18px; height: 18px; border-radius: 50%; color: white; background: #6d645f; }
+    .success { color: #1f7a45; } .success i { background: #1f7a45; }
+    .failed, .partial, .interrupted { color: #b0123f; }
+    .failed i, .partial i, .interrupted i { background: #b0123f; }
+    .running, .waiting { color: #b43805; } .running i, .waiting i { background: #d4470c; }
+    .notsaved { color: #8a4b00; } .notsaved i { background: #a86a12; }
+    .notrun, .differs { color: #6d645f; }
+    .notrun i { background: white; border: 1.5px dashed #8f8580; }
+    .differs i { background: white; border: 1.5px solid #8f8580; color: #6d645f; }
+
+    .pair { min-height: 40px; display: flex; flex-direction: column; justify-content: center; }
+    .pair + .pair { margin-top: 3px; }
+    /* Both cells start at the same line, whatever follows their tables. */
+    tr.multi :is(td.tables, td.rows) { vertical-align: top; }
+    /* A name reads on the line of its count, above the change. */
+    tr.multi .pair { justify-content: flex-start; line-height: 20px; }
+    tr.multi .pair small { line-height: 18px; }
+    .tname { display: none; }
+    .fold { border: 0; background: none; padding: 0; color: #a33b0b; font-size: 12.5px;
+      text-decoration: underline; text-align: left; }
+    td.rows .fold { display: none; }
+    time { cursor: default; }
+    .duration { min-height: 18px; font-variant-numeric: tabular-nums; }
+
+    .history { display: flex; justify-content: flex-start; height: 24px; }
+    .history > * { width: 13px; height: 24px; display: flex; align-items: center; justify-content: center; }
+    .history a:hover { background: #f3ece8; }
+    .history i { display: block; width: 8px; height: 17px; border-radius: 2px; }
+    .history .none i { height: 3px; background: #ddd5d1; }
+    .history [data-run=success] i { background: #4d9e6d; }
+    .history [data-run=partial] i { border: 1.5px solid #9a5b00;
+      background: linear-gradient(#fff 50%, #c98214 50%); }
+    .history [data-run=failed] i { height: 9px; width: 9px; border-radius: 1px; background: #b0123f; }
+    .history [data-run=interrupted] i { height: 9px; width: 9px; border: 2px solid #b0123f;
+      border-radius: 50%; }
+    .history [data-run=running] i { width: 0; height: 0; border-radius: 0;
+      border-left: 9px solid #d4470c; border-block: 5px solid transparent; }
+
+    td.actions { position: relative; white-space: nowrap; text-align: right; padding-inline: 4px; }
+    .actions .primary, .actions .run { display: inline-block; padding: 5px 13px; font-weight: 600;
+      border: 1px solid #ded6d1; border-radius: 30px; line-height: 20px; vertical-align: middle; }
+    .actions .run.saved { font-size: 13px; padding-inline: 8px; }
+    .actions .primary:not([hidden]) + .run { margin-left: 4px; }
+    .actions .fix { background: #b0123f; border-color: #b0123f; color: white; }
+    .actions .fix:hover { text-decoration: underline; }
+    .actions .primary:not(.fix):hover { color: #ab3600; border-color: #c9bdb6; }
+    .more { min-width: 36px; min-height: 32px; padding: 3px 8px; margin-left: 4px; vertical-align: middle; }
+    .more.none { visibility: hidden; }
+    .menu { position: absolute; right: 4px; top: calc(50% + 18px); z-index: 15; background: white;
+      border: 1px solid #e5dfdd; border-radius: 10px; box-shadow: 0 4px 14px #42221224;
+      padding: 5px; min-width: 190px; text-align: left; }
+    .menu > * { display: block; width: 100%; text-align: left; border: 0; border-radius: 6px;
+      padding: 8px 12px; background: white; }
+    .menu > :hover { background: #fff4ee; }
+    .menu .remove { color: #b0123f; }
+
+    tr.empty td { color: #6d645f; text-align: center; padding: 40px 8px; border: 0; }
+    #fileNote { color: #6d645f; margin: 10px 8px; }
+    #tip { position: fixed; z-index: 40; max-width: min(360px, 92vw); background: #221d1a;
+      color: white; font-size: 12.5px; padding: 6px 10px; border-radius: 7px;
+      pointer-events: none; white-space: pre-line; overflow-wrap: anywhere; }
+
+    @container (max-width: 1059px) { .cHistory, .history-col { display: none; } }
+    @container (max-width: 919px) {
+      tr:not([data-state=running]) .duration { display: none; }
+    }
+    @container (max-width: 799px) {
+      .cTables, .tables { display: none; }
+      .tname { display: block; color: #4d4540; font-size: 12.5px; }
+      td.rows .fold { display: inline; }
+      col.cState { width: 134px; } col.cRows { width: 150px; } col.cLast { width: 112px; }
+      col.cActions { width: 132px; } table.saved col.cActions { width: 140px; }
+      .actions .primary, .actions .run { padding-inline: 9px; white-space: normal; max-width: 92px; }
+      .ident { display: block; margin: 0; }
+      /* Two fixed lines, so the step count stays visible and nothing moves. */
+      .sub.line { white-space: normal; height: 36px; display: -webkit-box;
+        -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+    }
+    @container (max-width: 639px) {
+      table, tbody, tbody th, tbody td { display: block; }
+      colgroup { display: none; }
+      thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+      tbody tr { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,auto);
+        grid-template-areas: "state actions" "job job" "rows last";
+        gap: 2px 10px; padding: 10px 4px; border-bottom: 1px solid #eee6e1; }
+      tbody th, tbody td { border: 0; height: auto; padding: 2px 4px; }
+      td.stateCell { grid-area: state; align-self: center; }
+      th.jobCell { grid-area: job; }
+      td.rows { grid-area: rows; text-align: left; }
+      td.last { grid-area: last; text-align: right; }
+      td.actions { grid-area: actions; }
+      td.tables, td.history-col { display: none; }
+      .pair { min-height: 0; }
+      tr:not([data-state=running]) .duration { display: block; }
+      .ident { display: inline; }
+      .actions .primary, .actions .run { max-width: none; }
+      tr.empty { display: block; }
+      #jobSearch { flex: 1; min-width: 120px; }
+    }
+    @media (max-width: 850px) {
+      main .heading { gap: 6px; }
+      #count button { padding: 3px 9px; font-size: 13px; }
+      #jobSearch { flex: 1 1 110px; width: auto; min-width: 110px; }
+    }
+    @media (max-width: 700px) {
+      main { padding: 18px 12px 40px; }
+      main .heading { gap: 6px; }
+      h1 { font-size: 20px; }
+    }
+    @media (max-height: 560px) {
+      main .heading, thead th { position: static; }
+    }
+  </style>
+  <main>
+    <div class="heading" data-bar="page">
+      <h1 id="pageTitle">@@jobs@@</h1>
+      <div id="count" role="group" aria-label="@@filterLabel@@">
+        <button type="button" data-filter="all" aria-pressed="true" hidden>@@filterAll@@<b></b></button>
+        <button type="button" data-filter="attention" id="attention" aria-pressed="false" hidden>@@filterAttention@@<b></b></button>
+        <button type="button" data-filter="running" aria-pressed="false" hidden>@@running@@<b></b></button>
+        <button type="button" data-filter="ok" aria-pressed="false" hidden>@@filterOk@@<b></b></button>
+      </div>
+      <input type="search" id="jobSearch" aria-label="@@jobSearch@@" placeholder="@@jobSearch@@"><button id="newJob" aria-label="@@newJob@@" aria-controls="create" aria-expanded="false">+ @@newJob@@</button>
+    </div>
+    <form id="create" hidden>
+      <label>@@jobNameInput@@<input id="jobName" required autocomplete="off" aria-describedby="filename"></label>
+      <button id="submitJob" disabled>@@openJob@@</button>
+      <output id="filename" for="jobName"></output>
+    </form>
+    <div id="draftWarning" role="status"></div><p id="error" role="alert"></p><div id="skipped" role="status"></div>
+    <div id="versionHint" hidden>@@registeredRun@@</div>
+    <div class="wrap">
+      <table id="jobs" role="table" aria-labelledby="pageTitle">
+        <colgroup><col class="cState"><col><col class="cTables"><col class="cRows"><col class="cLast"><col class="cHistory"><col class="cActions"></colgroup>
+        <thead role="rowgroup"><tr role="row">
+          <th scope="col" role="columnheader">@@status@@</th>
+          <th scope="col" role="columnheader">@@job@@</th>
+          <th scope="col" role="columnheader" class="tables">@@targetTables@@</th>
+          <th scope="col" role="columnheader" class="num">@@tableRowsColumn@@</th>
+          <th scope="col" role="columnheader">@@lastRun@@</th>
+          <th scope="col" role="columnheader" class="history-col">@@lastSeven@@</th>
+          <th scope="col" role="columnheader"><span class="sr">@@actions@@</span></th>
+        </tr></thead>
+        <tbody id="items" role="rowgroup"></tbody>
+      </table>
+    </div>
+    <p id="fileNote" role="status" hidden></p>
+    <div id="tip" role="tooltip" hidden></div>
+  </main>
+  <!-- activation.html -->
+  <!-- run-date-dialog.html -->
+  <script>
+    const $ = (id) => document.getElementById(id),
+      esc = (s) =>
+        String(s)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll('"', "&quot;");
+    const fill = (text, values) =>
+      text.replace(/\{(\w+)\}/g, (all, key) => key in values ? values[key] : all);
+    async function project(op, body = {}) {
+      const response = await fetch("/" + op, {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body),
+      });
+      const data = await readData(response);
+      if (data.error) throw Error(data.error);
+      return data;
+    }
+    $("newJob").onclick = () => {
+      const hidden = $("create").hidden = !$("create").hidden;
+      $("newJob").setAttribute("aria-expanded", String(!hidden));
+      $(hidden ? "newJob" : "jobName").focus();
+    };
+    $("create").onkeydown = e => {
+      if (e.key === "Escape") $("newJob").click();
+      if (e.key === "Enter" && !e.isComposing && e.target === $("jobName")) {
+        e.preventDefault();
+        const pending = suggestion;
+        pending?.then(() => {
+          if (suggestion === pending && !$("create").hidden && !$("submitJob").disabled)
+            $("create").requestSubmit();
+        }, () => {});
+      }
+    };
+    let suggestion;
+    $("jobName").oninput = async () => {
+      const name = $("jobName").value.trim();
+      $("submitJob").disabled = true;
+      $("filename").textContent = "";
+      suggestion = null;
+      if (!name) return;
+      const pending = suggestion = project("suggest", {name});
+      try {
+        const {filename} = await pending;
+        if (pending !== suggestion || !$("jobName").value.trim()) return;
+        $("filename").textContent = filename;
+        $("submitJob").disabled = false;
+      } catch (e) {
+        if (pending === suggestion) $("filename").textContent = e.message;
+      }
+    };
+    $("create").onsubmit = e => {
+      e.preventDefault();
+      if (!$("submitJob").disabled)
+        location.href = "/?file=" + encodeURIComponent($("filename").textContent) + "&new";
+    };
+    $("lang").onclick = () => {
+      document.cookie = "lang=@@nextLang@@; Path=/; Max-Age=31536000; SameSite=Strict";
+      location.reload();
+    };
+
+    let latestJobs = null, fileData = null, everyFile = null, fileRequest = 0;
+    let busy = false, running = false, acting = null, timer, poll;
+    let draftArchives = [];
+    let actionError = "", listError = "", following = null;
+    let filter = "all", menuKey = null;
+    const rows = new Map(), unfolded = new Set();
+
+    async function listFiles() {
+      const request = ++fileRequest;
+      try {
+        const query = $("jobSearch").value;
+        const data = await project("files", {query});
+        if (request !== fileRequest) return;
+        fileData = data;
+        if (!query.trim()) everyFile = data;
+      } catch (e) {
+        if (request !== fileRequest) return;
+        fileData = {files: [], fileInfo: {}, total: 0};
+        actionError = e.message;
+        showErrors();
+      }
+      paint();
+    }
+
+    const labels = {
+      success: "@@success@@", failed: "@@failed@@", partial: "@@partialRun@@",
+      running: "@@running@@", interrupted: "@@interrupted@@", waiting: "@@waiting@@",
+      notrun: "@@notRunYet@@", notsaved: "@@notSaved@@", differs: "@@fileDiffers@@",
+    };
+    const icons = {success: "✓", failed: "×", partial: "!", running: "▶",
+      interrupted: "‖", waiting: "…", notrun: "", notsaved: "✎", differs: "≠"};
+    const needsAttention = state => ["failed", "partial", "interrupted"].includes(state);
+    const groups = {
+      attention: m => needsAttention(m.state),
+      running: m => m.state === "running" || m.state === "waiting",
+      ok: m => m.state === "success",
+    };
+
+    // One row per job, draft or project file.
+    function models(listing = fileData) {
+      const result = [];
+      const known = new Set();
+      for (const j of latestJobs) {
+        if (j.draft_only) {
+          result.push({key: "draft:" + j.id, kind: "draft", id: j.id, name: j.name || j.path || j.id.slice(0, 8),
+            file: j.path || j.id.slice(0, 8), state: "notsaved", targets: (j.tables || []).map(table => ({table})),
+            history: [], draft: j, href: "/?draft=" + encodeURIComponent(j.id)});
+          continue;
+        }
+        known.add(j.id);
+        result.push({key: j.id, kind: "job", id: j.id, name: String(j.name), file: j.file || "",
+          state: j.waiting ? "waiting" : j.last?.status || "notrun",
+          targets: j.targets || [], history: j.history || [], last: j.last, job: j,
+          draft: j.draft, revision: j.revision, href: "/?job=" + encodeURIComponent(j.id)});
+      }
+      for (const file of listing.files) {
+        const info = listing.fileInfo[file];
+        // A file registered after this answer is already a job row.
+        if (!info.update && known.has(info.job)) continue;
+        const update = !!info.update;
+        result.push({key: update ? "file:" + file : info.job, kind: update ? "update" : "file",
+          id: info.job, name: info.name == null ? file : String(info.name), file,
+          state: update ? "differs" : info.last?.status || "notrun",
+          targets: info.targets || [], history: info.history || [], last: info.last,
+          job: info, info, href: update ? null : "/?file=" + encodeURIComponent(file)});
+      }
+      const drafts = result.filter(m => m.kind === "draft");
+      for (const m of drafts) m.twin = drafts.some(other => other !== m && other.name === m.name);
+      return result;
+    }
+    const collator = new Intl.Collator("@@lang@@", {numeric: true});
+    const rank = m => needsAttention(m.state) ? 0 : groups.running(m) ? 1 : 2;
+    // Failures and running jobs are newest first; the rest stay findable by name.
+    const newest = m => rank(m) < 2 && m.last ? Date.parse(m.last.started) : 0;
+    const order = (a, b) => rank(a) - rank(b) || newest(b) - newest(a) ||
+      collator.compare(a.name, b.name) || collator.compare(a.key, b.key);
+
+    const relative = new Intl.RelativeTimeFormat("@@lang@@", {numeric: "auto"});
+    // Building a date formatter is slow, and 200 rows of history need 1,400 dates.
+    const exactDate = new Intl.DateTimeFormat("@@lang@@", {dateStyle: "medium", timeStyle: "medium"});
+    const clockTime = new Intl.DateTimeFormat("@@lang@@", {hour: "numeric", minute: "2-digit"});
+    const exact = date => exactDate.format(date);
+    // A time that stands alone starts with a capital; one inside a sentence does not.
+    function ago(date, inside = false) {
+      const now = new Date(), seconds = (now - date) / 1000;
+      if (seconds < 60) return inside ? "@@justNow@@".toLocaleLowerCase("@@lang@@") : "@@justNow@@";
+      if (seconds < 3600) return relative.format(-Math.floor(seconds / 60), "minute");
+      const clock = clockTime.format(date);
+      const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+      const days = Math.round((day(now) - day(date)) / 86400000);
+      if (days < 2) {
+        const word = relative.format(-days, "day");
+        const first = inside ? word[0] : word[0].toLocaleUpperCase("@@lang@@");
+        return first + word.slice(1) + " " + clock;
+      }
+      return date.toLocaleDateString("@@lang@@", {month: "short", day: "numeric",
+        year: date.getFullYear() === now.getFullYear() ? undefined : "numeric"});
+    }
+    const length = seconds => num(seconds, {maximumFractionDigits: 2}) + "@@sec@@";
+    const elapsed = r => Math.max(0, Math.floor((Date.now() - new Date(r.started)) / 1000));
+
+    function progress(r) {
+      const active = Object.entries(r.steps || {}).filter(([, s]) => s.status === "running");
+      const step = active[0]?.[1] || r.steps?.[r.current];
+      const title = step?.title || active[0]?.[0] || r.current;
+      const parts = title ? [title] : [];
+      if (active.length > 1) parts.push(fill("@@otherActive@@", {count: num(active.length - 1)}));
+      if (step?.raw) parts.push((step.raw_status === "rawUsed" ? "@@rawUsed@@ " : "↓ ") + step.raw);
+      if (r.completed != null && r.total != null)
+        parts.push(fill("@@stepsOf@@", {done: num(r.completed), total: num(r.total)}));
+      return parts.join(" · ");
+    }
+    function draftTime(draft) {
+      const saved = new Date(draft.saved_at);
+      return saved.toLocaleString("@@lang@@", saved.toDateString() === new Date().toDateString()
+        ? {timeStyle: "short"} : {dateStyle: "medium", timeStyle: "short"});
+    }
+    function jobCell(m) {
+      const title = m.href ? `<a class="title" data-f="title" href="${m.href}">${esc(m.name)}</a>`
+        : `<span class="title">${esc(m.name)}</span>`;
+      // The same words before and after the first run: the file name without .yaml.
+      // A file name that cannot be a job ID gets a made-up one, which nobody should have to read.
+      const registered = m.kind === "job" || m.kind === "file";
+      const made = registered && m.file && /^job_[0-9a-f]{16}$/.test(m.id);
+      const short = registered && !made ? m.id
+        : m.kind === "draft" && !m.draft.path ? (m.twin ? m.file : m.name) : m.file.replace(/\.ya?ml$/i, "");
+      const ident = short !== m.name ? `<span class="ident">${esc(short)}</span>` : "";
+      let subs = "";
+      const line = (text, cls = "") => subs += `<span class="sub ${cls}">${esc(text)}</span>`;
+      const r = m.last;
+      if (m.state === "waiting") line("@@waitOperation@@");
+      else if (m.state === "running" && r) {
+        const text = progress(r);
+        subs += `<span class="sub line" data-tip="${esc(text)}">${esc(text)}</span>`;
+      } else if (needsAttention(m.state)) {
+        line(m.job.failure_reason || (m.state === "interrupted" ? "@@interruptedReason@@" : "@@listReasonStepFailed@@"), "bad");
+      }
+      if (r?.needs_reconciliation?.length && m.kind !== "update")
+        line(fill("@@reconcileTables@@", {tables: r.needs_reconciliation.join(", ")}), "bad");
+      if (m.kind === "update") line(fill("@@differentJob@@", {job: m.info.update}));
+      if (m.kind === "draft")
+        line(fill("@@draftSavedAt@@", {time: draftTime(m.draft)}), "draftMark");
+      else if (m.draft) line("@@draftLabel@@ · " + draftTime(m.draft), "draftMark");
+      if (m.job?.changed) line("@@changed@@", "note");
+      if (m.job?.next?.length) line(fill("@@runsNext@@", {jobs: m.job.next.join(", ")}));
+      return title + ident + subs;
+    }
+    function shownTargets(m) {
+      return m.targets.length > 3 && !unfolded.has(m.key) ? m.targets.slice(0, 3) : m.targets;
+    }
+    function foldButton(m) {
+      if (m.targets.length <= 3) return "";
+      const open = unfolded.has(m.key);
+      return `<button type="button" class="fold" data-f="fold" aria-expanded="${open}">${esc(open ? "@@fewerTables@@" : fill("@@moreTables@@", {count: num(m.targets.length - 3)}))}</button>`;
+    }
+    function tableCell(m) {
+      if (!m.targets.length) return "–";
+      return shownTargets(m).map(t => `<div class="pair">${esc(t.table)}</div>`).join("") + foldButton(m);
+    }
+    const rowsText = n => fill(n === 1 ? "@@rowsCountOne@@" : "@@rowsCount@@", {count: num(n)});
+    function changeText(t) {
+      const {added, updated, deleted} = t;
+      if (added == null && updated == null && deleted == null) return "";
+      const net = Number(added || 0) - Number(deleted || 0);
+      if (net) return fill(net > 0 ? "@@rowsAdded@@" : "@@rowsRemoved@@", {count: rowsText(Math.abs(net))});
+      return Number(updated) ? fill("@@rowsChanged@@", {count: num(updated)}) : "@@sameRowCount@@";
+    }
+    function rowsCell(m) {
+      const r = m.last;
+      let content = shownTargets(m).map(t => {
+        const count = t.rows == null ? "–" : rowsText(t.rows);
+        // A change belongs to the run that made it. Otherwise say how old the count is.
+        const change = t.rows == null ? "" : t.run_id === r?.run_id ? changeText(t)
+          : t.started ? fill("@@countFrom@@", {time: ago(new Date(t.started), true)}) : "";
+        return `<div class="pair"><span class="tname">${esc(t.table)}</span><span>${esc(count)}</span>${change ? `<small>${esc(change)}</small>` : ""}</div>`;
+      }).join("") || "–";
+      if (m.kind !== "update" && r && (r.tables_total > 1 || r.tables_loaded > 0) &&
+          (r.status === "partial" || r.status === "running" || r.tables_loaded < r.tables_total) && r.status !== "success")
+        content += `<small class="loaded">${esc(fill("@@loadedSummary@@", {loaded: num(r.tables_loaded), total: num(r.tables_total)}))}</small>`;
+      return content + foldButton(m);
+    }
+    function lastCell(m) {
+      const r = m.last;
+      if (!r) return "@@notYet@@";
+      const started = new Date(r.started), live = r.status === "running";
+      const text = live ? "@@lastNow@@" : ago(started);
+      const time = live ? fill("@@soFar@@", {time: length(elapsed(r))})
+        : r.duration == null ? "" : length(r.duration);
+      const day = r.run_date ? `<small>@@rdName@@ ${esc(rdShort(r.run_date))}</small>` : "";
+      return `<time tabindex="0" data-f="time" datetime="${esc(r.started)}" data-tip="${esc(exact(started))}">${esc(text)}<span class="sr">, ${esc(exact(started))}</span></time>${day}<small class="duration">${esc(time)}</small>`;
+    }
+    function historyCell(m) {
+      const base = m.kind === "file" ? "/?file=" + encodeURIComponent(m.file) : "/?job=" + encodeURIComponent(m.id);
+      const empty = `<span class="none" aria-hidden="true"><i></i></span>`.repeat(Math.max(0, 7 - m.history.length));
+      const marks = m.history.map((r, i) => {
+        const text = [r.run_date ? "@@rdName@@ " + r.run_date : "", labels[r.status], exact(new Date(r.started)),
+          r.status === "running" ? "" : length(r.duration)].filter(Boolean).join(" · ");
+        return `<a data-run="${esc(r.status)}" data-f="run-${esc(r.run_id)}" tabindex="${i === m.history.length - 1 ? 0 : -1}" href="${base}&run=${encodeURIComponent(r.run_id)}" aria-label="${esc(text)}" data-tip="${esc(text)}"><i></i></a>`;
+      }).join("");
+      const group = m.history.length ? fill("@@historyOf@@", {job: esc(m.name)}) : "@@never@@";
+      return `<div class="history" role="group" aria-label="${group}">${empty}${marks}</div>`;
+    }
+    function setCell(cell, html) {
+      if (cell.html === html) return;
+      const key = cell.contains(document.activeElement) && document.activeElement.dataset.f;
+      cell.innerHTML = cell.html = html;
+      if (key) cell.querySelector(`[data-f="${CSS.escape(key)}"]`)?.focus({preventScroll: true});
+    }
+    function createRow(key) {
+      const row = document.createElement("tr");
+      row.dataset.id = key;
+      row.setAttribute("role", "row");
+      row.innerHTML = `<td role="cell" class="stateCell"></td><th scope="row" role="rowheader" class="jobCell"></th>
+        <td role="cell" class="tables"></td><td role="cell" class="rows num"></td><td role="cell" class="last"></td>
+        <td role="cell" class="history-col"></td>
+        <td role="cell" class="actions"><a class="primary" hidden></a><button type="button" class="run" hidden></button>
+          <button type="button" class="more" aria-expanded="false">⋯</button><div class="menu" hidden></div></td>`;
+      return row;
+    }
+    // The action controls stay in place so a focused one survives an update.
+    function actions(row, m) {
+      const cell = row.querySelector(".actions");
+      const link = cell.querySelector(".primary"), button = cell.querySelector(":scope > .run");
+      const more = cell.querySelector(".more"), menu = cell.querySelector(".menu");
+      const focused = [link, button].includes(document.activeElement);
+      const attention = needsAttention(m.state), live = groups.running(m);
+      let target = null, text = "", op = null;
+      if (m.kind === "update") [op, text] = ["register", "@@updateRegistration@@"];
+      else if (m.kind === "draft") [target, text] = [m.href, "@@continueDraft@@"];
+      else if (live) [target, text] = [m.href, "@@view@@"];
+      else if (attention) [target, text] = [m.href + "&fix", "@@fixStep@@"];
+      else [op, text] = [m.kind === "file" ? "run-file" : "start", m.draft ? "@@draftRunSaved@@" : "@@run@@"];
+      link.hidden = !target;
+      // A dated job which failed on one day must still be able to run another.
+      const dated = !!(m.job?.run_date ?? m.info?.run_date) && (m.kind === "job" || m.kind === "file");
+      if (dated && attention && !live)
+        [op, text] = [m.kind === "file" ? "run-file" : "start", m.draft ? "@@draftRunSaved@@" : "@@run@@"];
+      button.hidden = !op;
+      link.classList.toggle("fix", !!target && attention && !live);
+      button.classList.toggle("saved", !!m.draft);
+      const linkText = dated && target && op ? "@@fixStep@@" : text;
+      if (target) {
+        if (link.getAttribute("href") !== target) link.setAttribute("href", target);
+        if (link.textContent !== linkText) link.textContent = linkText;
+        link.setAttribute("aria-label", linkText + " · " + m.name);
+      }
+      if (op) {
+        button.dataset.op = op;
+        button.dataset.id = m.id;
+        if (button.textContent !== text) button.textContent = text;
+        button.setAttribute("aria-label", text + " · " + m.name);
+      }
+      if (focused) (target ? link : button).focus({preventScroll: true});
+      let items = "";
+      const item = (href, label, f) => items += `<a data-f="${f}" href="${href}">${label}</a>`;
+      if (m.kind === "job" || m.kind === "file") {
+        item(m.href, "@@openEditor@@", "open");
+        if (m.history.length) item(`${m.href}&run=${encodeURIComponent(m.history.at(-1).run_id)}`, "@@runHistory@@", "history");
+      }
+      if (dated && attention && !live && m.last?.run_date)
+        items += `<button type="button" data-op="restart" data-f="restart">@@startOver@@</button>`;
+      if (m.kind === "file")
+        items += `<button type="button" data-op="register" data-f="register">@@registerOnly@@</button>`;
+      if (m.kind === "job")
+        items += `<button type="button" class="remove" data-op="delete" data-id="${esc(m.id)}" data-f="delete">@@remove@@</button>`;
+      setCell(menu, items);
+      more.setAttribute("aria-label", fill("@@jobActions@@", {job: m.name}));
+      more.classList.toggle("none", !items);
+      menu.hidden = menuKey !== m.key || !items;
+      more.setAttribute("aria-expanded", String(!menu.hidden));
+    }
+    function fillRow(row, m) {
+      row.model = m;
+      if (m.info) row.dataset.file = m.file;
+      else delete row.dataset.file;
+      row.dataset.state = m.state;
+      row.classList.toggle("multi", m.targets.length > 1);
+      row.dataset.running = groups.running(m);
+      const [state, job, tables, count, last, history] = row.children;
+      setCell(state, `<span class="state result ${m.state}"><i aria-hidden="true">${icons[m.state]}</i>${labels[m.state]}</span>`);
+      setCell(job, jobCell(m));
+      setCell(tables, tableCell(m));
+      setCell(count, rowsCell(m));
+      setCell(last, lastCell(m));
+      setCell(history, historyCell(m));
+      actions(row, m);
+    }
+    function alignTables() {
+      const pairs = [...document.querySelectorAll("#items tr.multi")].flatMap(row => {
+        const names = row.querySelectorAll(".tables .pair"), counts = row.querySelectorAll(".rows .pair");
+        return [...names].map((name, i) => [name, counts[i]]);
+      });
+      for (const pair of pairs) for (const cell of pair) cell.style.height = "";
+      const heights = pairs.map(pair => Math.max(...pair.map(cell => cell.offsetHeight)));
+      pairs.forEach((pair, i) => {
+        if (heights[i]) for (const cell of pair) cell.style.height = heights[i] + "px";
+      });
+    }
+    function heldRow() {
+      const hover = matchMedia("(hover: hover)").matches && document.querySelector("#items tr:hover");
+      return hover || document.activeElement?.closest("#items tr") || acting || menuKey;
+    }
+    function paint(force = false) {
+      // Wait for both lists so rows never push each other down on load.
+      if (!latestJobs || !fileData) return;
+      const all = models();
+      // The search narrows the rows, not the counts on the filters. The server
+      // searches the files, so count the last list it sent without a search.
+      const listing = everyFile || fileData, whole = listing === fileData ? all : models(listing);
+      const count = {all: whole.length + Math.max(0, listing.total - listing.files.length)};
+      for (const name in groups) count[name] = whole.filter(groups[name]).length;
+      if (filter !== "all" && !count[filter] && !heldRow()) filter = "all";
+      for (const button of $("count").children) {
+        const name = button.dataset.filter;
+        button.hidden = name !== "all" && !count[name];
+        button.querySelector("b").textContent = num(count[name]);
+        button.setAttribute("aria-pressed", String(filter === name));
+      }
+      const query = $("jobSearch").value.trim().toLowerCase();
+      const matches = m => (filter === "all" || groups[filter](m)) &&
+        (!query || [m.name, m.kind === "job" || m.kind === "file" ? m.id : "", m.file,
+          ...m.targets.map(t => t.table)].join("\n").toLowerCase().includes(query));
+      const visible = all.filter(matches).sort(order);
+      const byKey = new Map(all.map(m => [m.key, m]));
+      const body = $("items");
+      body.querySelector("tr.empty")?.remove();
+      let keys = visible.map(m => m.key);
+      // A row must not move away from the pointer or the keyboard.
+      if (!force && heldRow()) {
+        const current = [...body.children].map(row => row.dataset.id).filter(key => byKey.has(key));
+        keys = [...current, ...keys.filter(key => !current.includes(key))];
+      }
+      const wanted = new Set(keys);
+      for (const [key, row] of rows) {
+        if (!wanted.has(key)) {
+          row.remove();
+          rows.delete(key);
+          if (menuKey === key) menuKey = null;
+        }
+      }
+      keys.forEach((key, index) => {
+        let row = rows.get(key);
+        if (!row) rows.set(key, row = createRow(key));
+        fillRow(row, byKey.get(key));
+        if (body.children[index] !== row) body.insertBefore(row, body.children[index] || null);
+      });
+      if (!keys.length)
+        body.innerHTML = `<tr class="empty" role="row"><td role="cell" colspan="7"><p>${all.length || query ? "@@noMatchJob@@" : "@@noJobs@@"}</p></td></tr>`;
+      $("jobs").classList.toggle("saved", all.some(m => m.kind === "job" && m.draft));
+      const more = fileData.total > fileData.files.length;
+      $("fileNote").hidden = !more;
+      $("fileNote").textContent = more ? "@@projectFiles@@ · " + fill("@@fileCount@@",
+        {shown: num(fileData.files.length), total: num(fileData.total)}) : "";
+      alignTables();
+      updateButtons();
+      if (tipFor && !tipFor.isConnected) hideTip();
+    }
+    function render(jobs) {
+      latestJobs = jobs;
+      $("versionHint").hidden = !jobs.some(j => j.changed);
+      const active = j => j.waiting || j.last?.status === "running";
+      running = jobs.some(active);
+      if (following && !jobs.some(j => j.id === following && active(j))) {
+        following = null;
+        actionError = "";
+      }
+      paint();
+    }
+    function showErrors() {
+      const message = [actionError, listError].filter(Boolean).join("\n");
+      if ($("error").textContent !== message) $("error").textContent = message;
+    }
+    function updateButtons() {
+      document.querySelectorAll("#items [data-op]").forEach(b => {
+        b.disabled = busy || b.closest("tr").dataset.running === "true";
+      });
+    }
+
+    async function request(op, job, signal, revision, date) {
+      const response = await fetch("/" + op, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ job, revision, registered:op==="append-risk", date,
+          run_id: op === "start" ? crypto.randomUUID().replaceAll("-", "") : undefined,
+        }),
+        signal,
+      });
+      const data = await readData(response);
+      if (data.error) throw Error(data.error);
+      if(op==="start")$("skipped").textContent=(data.skip_notes||[]).join(" ");
+      if(data.draft_ignored){
+        if(data.draft_aside?.length)draftArchives=data.draft_aside.map(path=>"@@draftAside@@ "+path);
+        const message=[...draftArchives, data.draft_ignored.length ? "@@draftIgnored@@" : ""].join(" ").trim();
+        if($("draftWarning").textContent!==message)$("draftWarning").textContent=message;
+      }
+      return op==="append-risk"?data:data.jobs;
+    }
+    function schedule(delay) {
+      clearTimeout(timer);
+      poll?.abort();
+      if (!document.hidden) timer = setTimeout(refresh, delay);
+    }
+    async function refresh() {
+      const controller = poll = new AbortController();
+      try {
+        const jobs = await request("list", undefined, controller.signal);
+        if (controller.signal.aborted) return;
+        // A file run outside the editor has its own progress to follow.
+        if (fileData && Object.values(fileData.fileInfo).some(f => f.last?.status === "running")) listFiles();
+        render(jobs);
+        listError = "";
+      } catch (e) {
+        if (controller.signal.aborted) return;
+        listError = e.message;
+      }
+      showErrors();
+      poll = null;
+      schedule(busy || running ? 1000 : 4000);
+    }
+    async function act(op, m) {
+      if (busy || (op === "delete" && !confirm("@@confirm@@"))) return;
+      // Disabling the pressed button drops the keyboard focus, so note it first.
+      const from = document.activeElement?.matches(".actions :focus-visible") ? document.activeElement : null;
+      // A job with a run date says which day it is about to run.
+      const rule = m.job?.run_date ?? m.info?.run_date;
+      let date;
+      // Starting over offers the failed run's date first.
+      const again = op === "restart" ? m.last?.run_date : undefined;
+      if (op === "restart") op = m.kind === "file" ? "run-file" : "start";
+      if (rule && (op === "start" || op === "run-file")) {
+        date = await rdAsk({title: fill("@@rdRunTitle@@", {job: m.name}), job: m.file || rule.file,
+          rule: rdRuleOf(rule), modes: rule.modes, date: again,
+          lookup: day => rdPrevious(m.kind === "file" ? {filename: m.file} : m.id, day)});
+        if (!date || busy) return;
+      }
+      busy = true;
+      acting = m.key;
+      following = null;
+      let job = m.id, revision = m.revision;
+      updateButtons();
+      schedule(100);
+      try {
+        if (op === "register" || op === "run-file") {
+          const {file, info} = m;
+          const done = await project("register",
+            {filename: file, revision: info.revision, applied: info.applied});
+          [job, revision] = [done.job, done.revision];
+          const relisted = listFiles();
+          if (op === "register") {
+            actionError = "";
+            await relisted;
+            return;
+          }
+          op = "start";
+        }
+        if (op==="start") {
+          const check=()=>request("append-risk",job,undefined,revision,date);
+          let risk=await check(), changed=false;
+          while(changed||risk.repeated_appends.length){
+            const tables=risk.repeated_appends.map(t=>`${t} (${risk.repeated_files[t].join(", ")})`);
+            const warning=tables.length?"@@sameContent@@".replace("{tables}",()=>tables.join(", ")):"";
+            if(!confirm((changed?"@@inputChanged@@ ":"")+warning))return;
+            const current=await check();
+            if(current.input_revision===risk.input_revision)break;
+            risk=current;
+            changed=true;
+          }
+        }
+        const jobs = await request(op, job, undefined, revision, date);
+        schedule(0);
+        render(jobs);
+        if (op === "delete") listFiles();
+        actionError = listError = "";
+      } catch (e) {
+        actionError = e.message;
+        if (op === "start" && e.message === "@@jobRunning@@") following = job;
+      } finally {
+        busy = false;
+        acting = null;
+        schedule(0);
+        updateButtons();
+        showErrors();
+        if (from && document.activeElement === document.body) {
+          const cell = rows.get(m.key)?.querySelector(".actions");
+          const back = [from, ...cell?.querySelectorAll(".primary, .run, .more") || []]
+            .find(e => e.isConnected && !e.hidden && !e.disabled);
+          back?.focus({preventScroll: true});
+        }
+      }
+    }
+
+    function closeActions(restore=false){
+      if(!menuKey)return;
+      const row=rows.get(menuKey);
+      menuKey=null;
+      if(!row)return;
+      row.querySelector(".menu").hidden=true;
+      row.querySelector(".more").setAttribute("aria-expanded","false");
+      if(restore)row.querySelector(".more").focus();
+    }
+    const release = () => setTimeout(paint, 0);
+    document.addEventListener("click",e=>{if(!e.target.closest(".actions"))closeActions()});
+    document.addEventListener("keydown",e=>{
+      if(e.key!=="Escape")return;
+      hideTip();
+      closeActions(true);
+    });
+    document.addEventListener("focusin",e=>{
+      if(menuKey && e.target.closest("tr")?.dataset.id!==menuKey)closeActions();
+    });
+    $("items").onclick = e => {
+      const button = e.target.closest("button");
+      if (!button || button.disabled) return;
+      const row = button.closest("tr"), m = row.model;
+      if (button.classList.contains("more")) {
+        const open = menuKey !== m.key;
+        closeActions();
+        if (open) {
+          menuKey = m.key;
+          button.setAttribute("aria-expanded", "true");
+          button.nextElementSibling.hidden = false;
+          button.nextElementSibling.firstElementChild.focus();
+        }
+        return;
+      }
+      if (button.classList.contains("fold")) {
+        unfolded.has(m.key) ? unfolded.delete(m.key) : unfolded.add(m.key);
+        const cell = button.closest("td");
+        fillRow(row, m);
+        alignTables();
+        cell.querySelector(".fold").focus();
+        return;
+      }
+      closeActions(true);
+      if (button.dataset.op) act(button.dataset.op, m);
+    };
+    // Arrow keys walk the run history, which is one stop in the tab order.
+    $("items").onkeydown = e => {
+      const mark = e.target.closest(".history a");
+      if (!mark || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+      e.preventDefault();
+      const marks = [...mark.parentElement.querySelectorAll("a")];
+      const at = marks.indexOf(mark);
+      const next = marks[e.key === "Home" ? 0 : e.key === "End" ? marks.length - 1
+        : Math.max(0, Math.min(marks.length - 1, at + (e.key === "ArrowLeft" ? -1 : 1)))];
+      next.focus();
+    };
+    $("items").onpointerout = e => {
+      const row = e.target.closest("tr");
+      if (row && !row.contains(e.relatedTarget)) release();
+    };
+    $("items").addEventListener("focusout", release);
+
+    let tipFor = null;
+    function hideTip() {
+      tipFor?.removeAttribute("aria-describedby");
+      tipFor = null;
+      $("tip").hidden = true;
+    }
+    function showTip(e) {
+      const el = e.target.closest?.("[data-tip]");
+      if (!el) return;
+      // A clipped progress line needs its full text; a short one does not.
+      if (el.classList.contains("line") && el.scrollWidth <= el.clientWidth) return;
+      hideTip();
+      tipFor = el;
+      const tip = $("tip");
+      tip.textContent = el.dataset.tip;
+      tip.hidden = false;
+      // The accessible name of a history mark already says the same words.
+      if (el.tagName !== "A") el.setAttribute("aria-describedby", "tip");
+      const box = el.getBoundingClientRect(), size = tip.getBoundingClientRect();
+      tip.style.left = Math.max(4, Math.min(innerWidth - size.width - 4, box.left + box.width / 2 - size.width / 2)) + "px";
+      tip.style.top = (box.top - size.height - 6 < 4 ? box.bottom + 6 : box.top - size.height - 6) + "px";
+    }
+    for (const type of ["pointerover", "focusin"]) document.addEventListener(type, showTip);
+    for (const type of ["pointerout", "focusout"])
+      document.addEventListener(type, e => { if (e.target.closest?.("[data-tip]") === tipFor) hideTip(); });
+    addEventListener("scroll", hideTip, true);
+
+    $("count").onclick = e => {
+      const button = e.target.closest("button");
+      if (!button) return;
+      filter = button.dataset.filter;
+      paint(true);
+    };
+    $("jobSearch").oninput = () => { paint(true); listFiles(); };
+    new ResizeObserver(alignTables).observe($("jobs").parentElement);
+    // The column headings stick under the title bar, whatever its height.
+    new ResizeObserver(([entry]) => $("jobs").style.setProperty("--bar",
+      entry.target.offsetHeight + "px")).observe(document.querySelector(".heading"));
+    window.addEventListener("pageshow", e => { if (e.persisted) listFiles(); });
+    document.addEventListener("visibilitychange", () => schedule(0));
+    listFiles();
+    schedule(0);
+  </script>
+</html>

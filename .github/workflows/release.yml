@@ -1,0 +1,158 @@
+name: Release
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions: {}
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      files: ${{ steps.files.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - run: python .github/release.py
+      - run: |
+          python -m pip install build twine pytest
+          python -m build
+          twine check --strict dist/*
+          wheel=$(echo dist/*.whl)
+          python -m pip install "${wheel}[avro,s3,mysql,postgres,pdf,vectors]"
+          python -m pytest -q
+      - name: Smoke test outside the checkout
+        run: |
+          python -m venv "$RUNNER_TEMP/base"
+          source "$RUNNER_TEMP/base/bin/activate"
+          python -m pip install dist/*.whl
+          python -m pip check
+          cd "$(mktemp -d)"
+          icebrewer --version
+          icebrewer init
+          icebrewer verify orders.yaml
+          icebrewer run orders.yaml --run-id first
+      - id: files
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: checked-${{ github.run_attempt }}
+          path: |
+            dist/
+            notes.md
+          if-no-files-found: error
+
+  image:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      archive: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.check.outputs.files }}
+          merge-multiple: true
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Use the Dockerfile runtime with the tested wheel
+        run: |
+          mkdir context
+          cp LICENSE dist/*.whl context/
+          grep -qx 'FROM python AS build' Dockerfile
+          grep -qx 'FROM python AS runtime' Dockerfile
+          sed '/^FROM python AS build$/,/^FROM python AS runtime$/c\
+          FROM scratch AS build\
+          COPY *.whl /wheel/\
+          FROM python AS runtime' Dockerfile > context/Dockerfile
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --label org.opencontainers.image.source=https://github.com/DE-Dobby/Icebrewer \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --output type=oci,dest=image.tar context
+      - name: Check the archive before publishing
+        run: |
+          sudo apt-get update && sudo apt-get install -y skopeo
+          skopeo inspect --raw oci-archive:image.tar > manifest.json
+          jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]' manifest.json
+      - id: archive
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: image-${{ github.run_attempt }}
+          path: image.tar
+          compression-level: 0
+          if-no-files-found: error
+
+  pypi:
+    needs: [check, image]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.check.outputs.files }}
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          skip-existing: true
+      - name: Verify both files, including any skipped on retry
+        run: |
+          curl -fsS --retry 5 --retry-all-errors \
+            "https://pypi.org/pypi/icebrewer/${GITHUB_REF_NAME#v}/json" > published.json
+          for file in dist/*; do
+            hash=$(sha256sum "$file" | cut -d' ' -f1)
+            jq -e --arg name "${file##*/}" --arg hash "$hash" \
+              'any(.urls[]; .filename == $name and .digests.sha256 == $hash)' published.json
+          done
+
+  ghcr:
+    needs: [image, pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.image.outputs.archive }}
+          merge-multiple: true
+      - run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Publish both architectures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          image=docker://ghcr.io/de-dobby/icebrewer
+          skopeo copy --all oci-archive:image.tar "$image:${GITHUB_REF_NAME#v}"
+          skopeo copy --all oci-archive:image.tar "$image:latest"
+
+  release:
+    needs: [check, ghcr]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.check.outputs.files }}
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md

@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "icebrewer"
+version = "0.1.0"
+description = "Local visual pipeline editor and Apache Iceberg runner"
+readme = "docs/package.md"
+authors = [{name = "Daeseong Kim"}]
+license = "Apache-2.0 AND OFL-1.1"
+license-files = ["LICENSE", "icebrewer/fonts/LICENSE.txt"]
+requires-python = ">=3.11,<3.15"
+keywords = ["apache-iceberg", "data-pipeline", "etl", "elt", "datafusion", "pyiceberg", "data-engineering", "yaml"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Database",
+]
+dependencies = ["sqlglot>=30,<31","keyring>=25,<26","psutil>=5.9","datafusion==56.0.0","pyiceberg[sql-sqlite,pyiceberg-core]==0.12.0","pyarrow>=20","pyyaml>=6","ruamel.yaml>=0.19.1","zstandard>=0.22"]
+
+[project.urls]
+Documentation = "https://github.com/DE-Dobby/Icebrewer/blob/main/docs/guide.md"
+Repository = "https://github.com/DE-Dobby/Icebrewer"
+Issues = "https://github.com/DE-Dobby/Icebrewer/issues"
+Changelog = "https://github.com/DE-Dobby/Icebrewer/blob/main/CHANGELOG.md"
+
+[project.scripts]
+icebrewer = "icebrewer.cli:main"
+
+[tool.setuptools]
+packages = ["icebrewer", "icebrewer.examples", "icebrewer.docs"]
+package-dir = {"icebrewer.examples" = "examples", "icebrewer.docs" = "docs"}
+include-package-data = false
+[tool.setuptools.package-data]
+icebrewer = ["*.svg", "*.html", "*.json", "fonts/*.woff2", "fonts/LICENSE.txt"]
+"icebrewer.examples" = ["orders.csv", "orders.yaml", "customers.csv", "daily_orders.csv", "daily.yaml", "raw.yaml", "summaries.yaml"]
+"icebrewer.docs" = ["*.md", "compose.editor.yaml", "compose.run.yaml"]
+[tool.setuptools.exclude-package-data]
+"icebrewer.docs" = ["releasing.md"]
+
+[project.optional-dependencies]
+avro = ["fastavro>=1.10"]
+s3 = ["botocore>=1.35"]
+postgres = ["pg8000>=1.31.5,<2"]
+mysql = ["PyMySQL[rsa]>=1.2.4,<2"]
+pdf = ["pypdf>=5"]
+vectors = ["onnxruntime>=1.20", "tokenizers>=0.21,<1", "numpy>=1.26"]

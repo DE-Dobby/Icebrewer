@@ -1,0 +1,74 @@
+# Contributing
+
+Open an [issue](https://github.com/DE-Dobby/Icebrewer/issues/new/choose) and
+agree on the approach before a large change such as a new source, step type,
+dependency or stored format. Small fixes can go straight to a pull request.
+Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md).
+Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+## Set up and test
+
+Use CPython 3.11–3.14 on Linux or macOS. Windows is unsupported because
+job locking requires fcntl. From the repository root, run
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -e '.[avro,s3,postgres,mysql,pdf,vectors]' pytest ruff build
+ruff check --select E4,E9,F icebrewer tests
+python -m pytest -q
+python -m build
+```
+
+Start the editor on a disposable project with the local catalog.
+
+```sh
+demo=$(mktemp -d)
+icebrewer init "$demo"
+ICEBREWER_CATALOG=local icebrewer ui "$demo/orders.yaml" --root "$demo"
+```
+
+The editor's browser tests are skipped without Playwright and Chromium.
+Run them after changing the pages or the server.
+
+```sh
+python -m pip install pytest-xdist playwright
+python -m playwright install chromium
+python -m pytest -n 2 -q -rs tests/test_editor_menus.py
+```
+
+Docker tests for MySQL and Polaris are [opt-in](docs/live-checks.md).
+
+## Where things are
+
+All modules are in `icebrewer/`.
+
+| Area | Files |
+| --- | --- |
+| Commands and local editor server | `cli.py`, `server.py` |
+| Editor pages and strings | `*.html`, `en.json`, `ko.json` |
+| YAML, transforms and checks | `pipeline.py`, `engine.py`, `safe_sql.py`, `integrity.py`, `upsert.py` |
+| Sources | `formats.py`, `files.py`, `database.py`, `s3.py`, `documents.py` |
+| Runs, history and resume | `jobs.py`, `raw.py`, `resume.py`, `memory.py` |
+| Preview, comparison and lineage | `preview.py`, `compare.py`, `lineage.py`, `lineage_plan.py` |
+| Catalog and connections | `storage.py`, `connections.py`, `secret_store.py` |
+
+## Pull requests
+
+- Include a small regression test.
+- Change both languages together: `en.json` with `ko.json`, and each guide
+  with its `.ko.md` file.
+- Update the docs in the same change as the behaviour.
+- Leave integration services and credentials out of test fixtures.
+
+Keep PyIceberg at 0.12.0 while using private schema checks and snapshot APIs.
+Keep DataFusion at 56.0.0 to reproduce SQL typing and query results.
+Upgrade each separately and test the complete suite, including upserts,
+rollback and preview comparisons, before changing the pins.
+
+The jobs.db format uses SQLite `user_version` 3. Older files are migrated on
+the first writable open. Change the version and supply a migration when
+changing this schema. PyIceberg manages its own catalog.db independently.
+
+By submitting a contribution you agree that it is licensed under
+[Apache-2.0](LICENSE), as described in section 5 of the license.

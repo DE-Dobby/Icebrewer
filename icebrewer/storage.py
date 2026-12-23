@@ -1,0 +1,680 @@
+import fcntl
+import json
+import os
+import re
+from contextlib import contextmanager
+from functools import partial
+from threading import RLock
+from uuid import uuid4
+
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as parquet
+from pydantic import Field
+from sqlalchemy.engine import URL
+from pyiceberg.catalog.rest import RestCatalog
+from pyiceberg.catalog.sql import SqlCatalog
+from pyiceberg.exceptions import (
+    AuthorizationExpiredError,
+    BadRequestError,
+    CommitFailedException,
+    OAuthError,
+    RESTError,
+    TableAlreadyExistsError,
+    UnauthorizedError,
+)
+from pyiceberg.io.pyarrow import ArrowProjectionVisitor
+from pyiceberg.manifest import ManifestEntryStatus
+from pyiceberg.schema import make_compatible_name
+from pyiceberg.table import DOWNCAST_NS_TIMESTAMP_TO_US_ON_WRITE, DataScan
+from pyiceberg.table.update import (
+    AssertCurrentSchemaId,
+    AssertDefaultSpecId,
+    AssertRefSnapshotId,
+    AssertTableUUID,
+    RemoveSnapshotRefUpdate,
+    SetPropertiesUpdate,
+    SetSnapshotRefUpdate,
+)
+from pyiceberg.table.update.snapshot import ManageSnapshots
+from pyiceberg.utils.config import Config
+
+from . import connections, files, memory, replace_day, table_step, upsert
+from .i18n import strings
+from .state import state_path
+
+
+def keep_nulls(rebuild):
+    """PyIceberg 0.12.0 rebuilds a list or map whose values are structs from
+    its offsets alone, so a NULL one is written and read as empty. Put the
+    NULLs back from the array it started from. take() also covers slices."""
+
+    def visit(self, kind, source, *results):
+        result = rebuild(self, kind, source, *results)
+        if result is None or not source.null_count:
+            return result
+        rows = pa.array(range(len(source)), pa.int64())
+        return result.take(pc.if_else(source.is_valid(), rows, None))
+
+    return visit
+
+
+ArrowProjectionVisitor.list = keep_nulls(ArrowProjectionVisitor.list)
+ArrowProjectionVisitor.map = keep_nulls(ArrowProjectionVisitor.map)
+
+
+@contextmanager
+def catalog_lock(folder):
+    """Serialize short catalog operations across workers, including first use.
+
+    The project directory already exists when opening the catalog. Using it
+    as the lock leaves read-only callers free of lock files and avoids locking
+    the SQLite file itself. Staging and all jobs.db writes stay outside.
+    """
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+class LocalCatalog(SqlCatalog):
+    lock_folder = None
+
+    def commit_table(self, table, requirements, updates):
+        # Validate the original snapshot requirements inside the lock. Never
+        # retry or rebase a transaction checked against an older table.
+        if self.lock_folder is None:
+            return super().commit_table(table, requirements, updates)
+        with catalog_lock(self.lock_folder):
+            return super().commit_table(table, requirements, updates)
+
+    def load_table(self, identifier):
+        try:
+            return super().load_table(identifier)
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(strings("en")["missingIceberg"]) from exc
+
+
+def catalog(root):
+    profile = connections.catalog(root)
+    if profile != "local":
+        properties = Config().get_catalog_config(profile) or {}
+        if not properties and (saved := connections.rest(root, profile)):
+            try:
+                return connections.saved_catalog(profile, saved)
+            except Exception:
+                raise connections.message("connFailed") from None
+        if properties.get("type", "rest") != "rest" or not properties.get("uri"):
+            raise ValueError(
+                "ICEBREWER_CATALOG must be local or a PyIceberg REST profile with a URI"
+            )
+        try:
+            return RestCatalog(profile, **properties)
+        except (UnauthorizedError, AuthorizationExpiredError, OAuthError):
+            raise ValueError(
+                "REST authentication failed, check credentials or renew the token"
+            ) from None
+
+    root = state_path(root.resolve(), "catalog.db").parent
+    root.mkdir(exist_ok=True)
+    with catalog_lock(root):
+        cat = LocalCatalog(
+            "local",
+            uri=URL.create(
+                "sqlite", database=str(root / "catalog.db"), query={"timeout": "30"}
+            ),
+            # PyIceberg treats the path portion of file: URLs literally.
+            # Percent-encoding e.g. a space would write into a sibling folder.
+            warehouse=str(root) if "%" in root.as_uri() else root.as_uri(),
+        )
+        cat.lock_folder = root
+        return cat
+
+
+_create_lock = RLock()
+
+
+def name(value):
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[a-zA-Z_]\w*\.[a-zA-Z_]\w*", value
+    ):
+        raise ValueError("Expected namespace.table")
+    for part in value.split("."):
+        if len(part.encode()) > 255:
+            raise ValueError(
+                f"Table name {value} is too long. Use a shorter namespace and table name (255 UTF-8 bytes each)"
+            )
+    return value
+
+
+class MainUnchanged(AssertRefSnapshotId):
+    # SqlCatalog validates requirements on the metadata used for its atomic
+    # pointer swap. Also detect an intervening commit followed by rollback.
+    history: tuple[int, ...] = Field(exclude=True)
+    progress: dict[str, str] = Field(exclude=True)
+
+    @staticmethod
+    def markers(metadata):
+        return {
+            k: v for k, v in metadata.properties.items() if k.startswith("icebrewer.")
+        }
+
+    def validate(self, base_metadata):
+        super().validate(base_metadata)
+        if tuple(h.snapshot_id for h in base_metadata.snapshot_log) != self.history:
+            raise CommitFailedException("main history changed")
+        # A no-op run can advance a file manifest without moving main.
+        if self.markers(base_metadata) != self.progress:
+            raise CommitFailedException("file or run progress changed")
+
+
+def rest_guard(table, snapshot, requirements):
+    # REST cannot assert property equality. A unique tag is a generation
+    # token even for a no-op or rollback. The permanent tag fences clients
+    # which staged before the first generation was installed. Move both
+    # to the destination so old snapshots are not retained by these tags.
+    marker = "icebrewer_guard"
+    refs = table.refs()
+    prior = [k for k in refs if k.startswith(marker + "_")]
+    if (
+        len(prior) != int(marker in refs)
+        or any(not re.fullmatch(marker + "_[0-9a-f]{32}", k) for k in prior)
+        or any(
+            refs[k].snapshot_ref_type != "tag" for k in [marker, *prior] if k in refs
+        )
+    ):
+        raise ValueError("Invalid Icebrewer guard tags")
+    destination = (
+        snapshot if snapshot is not None else table.metadata.current_snapshot_id
+    )
+    if destination is None:
+        raise ValueError("Cannot record REST progress without a snapshot")
+    # Catch intervening external commits during staging as well. Only
+    # cooperative writers can fence a rollback after this last read.
+    if (
+        table.catalog.load_table(table.name()).metadata_location
+        != table.metadata_location
+    ):
+        raise ValueError("Publication conflict: main or table metadata moved")
+    expected = prior[0] if prior else marker
+    requirements.append(
+        AssertRefSnapshotId(
+            ref=expected, snapshot_id=refs[expected].snapshot_id if prior else None
+        )
+    )
+    updates = [RemoveSnapshotRefUpdate(ref_name=k) for k in prior]
+    for tag in (marker, marker + "_" + uuid4().hex):
+        updates.append(
+            SetSnapshotRefUpdate(ref_name=tag, type="tag", snapshot_id=destination)
+        )
+    return tuple(updates)
+
+
+def check_table_paths(folder, identifier):
+    if folder:
+        for leaf in ("data", "metadata"):
+            state_path(folder.parent, *identifier, leaf)
+
+
+def check_warehouse(table):
+    folder = getattr(table.catalog, "lock_folder", None)
+    if not folder:
+        return
+    check_table_paths(folder, table.name())
+    if "%" in folder.as_uri() and table.location().startswith(folder.as_uri() + "/"):
+        raise ValueError(
+            f"Table {'.'.join(table.name())} is stored outside the project. Run export and reload into a new table"
+        )
+
+
+def commit_main(table, snapshot, updates=(), branch=None):
+    check_warehouse(table)
+    main = table.refs().get("main")
+    requirements = [
+        AssertTableUUID(uuid=table.metadata.table_uuid),
+        AssertCurrentSchemaId(current_schema_id=table.metadata.current_schema_id),
+        AssertDefaultSpecId(default_spec_id=table.metadata.default_spec_id),
+        MainUnchanged(
+            ref="main",
+            snapshot_id=table.metadata.current_snapshot_id,
+            history=tuple(h.snapshot_id for h in table.history()),
+            progress=MainUnchanged.markers(table.metadata),
+        ),
+    ]
+    if snapshot is not None:
+        updates += (
+            SetSnapshotRefUpdate(
+                ref_name="main",
+                type="branch",
+                snapshot_id=snapshot,
+                min_snapshots_to_keep=main.min_snapshots_to_keep if main else None,
+                max_snapshot_age_ms=main.max_snapshot_age_ms if main else None,
+                max_ref_age_ms=main.max_ref_age_ms if main else None,
+            ),
+        )
+    if branch:
+        # An empty table has no refs and PyIceberg only permits an assertion
+        # on main there. Otherwise require that the generated name is unused.
+        if main:
+            requirements.append(AssertRefSnapshotId(ref=branch, snapshot_id=None))
+        updates += (RemoveSnapshotRefUpdate(ref_name=branch),)
+    # Only SQL evaluates MainUnchanged.validate during the pointer swap.
+    if not isinstance(table.catalog, SqlCatalog):
+        updates += rest_guard(table, snapshot, requirements)
+    try:
+        table.catalog.commit_table(
+            table, requirements=tuple(requirements), updates=updates
+        )
+    except CommitFailedException as exc:
+        raise ValueError(
+            f"Publication conflict: main or table metadata moved ({exc})"
+        ) from exc
+
+
+def publish(table, tx, branch, staged):
+    if branch is None:  # The table does not exist yet.
+        create_commit(table, tx)
+        return
+    # Submit exactly the checked updates once. PyIceberg 0.12 exposes the
+    # pending updates only via _updates. Its normal commit may retry by
+    # rebasing an append onto data we never checked.
+    commit_main(table, staged, tx._updates, branch)
+
+
+def changes(summary):
+    """Logical rows, independent of how many data files an upsert rewrote."""
+    return {
+        k: int(v)
+        for k in ("added", "updated", "deleted")
+        if (v := summary.get("icebrewer." + k)) is not None and str(v).isdecimal()
+    }
+
+
+def fit_decimals(table):
+    # AVG may use Decimal256 for guard digits even when every result fits
+    # Iceberg. Do not lower the scale to squeeze in an oversized value.
+    for i, field in enumerate(table.schema):
+        if pa.types.is_decimal256(field.type):
+            try:
+                if field.type.scale > 38:
+                    raise ValueError
+                dtype = pa.decimal128(min(38, field.type.precision), field.type.scale)
+                data = table.column(i).cast(dtype, safe=True)
+                if not data.cast(field.type).equals(table.column(i)):
+                    raise ValueError
+            except (ValueError, OverflowError) as exc:
+                raise ValueError(
+                    f"Column {field.name} exceeds decimal range. Use types: text or reduce the precision to 38 digits"
+                ) from exc
+            table = table.set_column(i, field.with_type(dtype), data)
+    return table
+
+
+def concrete_types(data, step):
+    keys = upsert.keys(step) if step["mode"] == "upsert" else ()
+    for field in data.schema:
+        if pa.types.is_null(field.type) and field.name not in keys:
+            raise ValueError(
+                f"No type for column {field.name}. Set CSV types or use CAST in SQL"
+            )
+
+
+def create_commit(table, tx):
+    """Publish a new table together with its first load, or nothing at all."""
+    check_warehouse(table)
+    staged = tx.table_metadata.current_snapshot_id
+    if staged is not None and not isinstance(table.catalog, SqlCatalog):
+        # Same guard tags a later publication expects. See rest_guard.
+        tx._updates += tuple(
+            SetSnapshotRefUpdate(ref_name=tag, type="tag", snapshot_id=staged)
+            for tag in ("icebrewer_guard", "icebrewer_guard_" + uuid4().hex)
+        )
+    try:
+        tx.commit_transaction()
+    except (CommitFailedException, TableAlreadyExistsError) as exc:
+        raise ValueError("Publication conflict: table created during staging") from exc
+
+
+def new_table(cat, target, schema, properties, extra):
+    """Stage a table so it appears together with its first load.
+
+    Return the table and its creation transaction. A catalog which cannot stage
+    creates the table at once, and then there is no creation transaction.
+    """
+    conflict = "Publication conflict: table created during staging"
+    try:
+        try:
+            creation = cat.create_table_transaction(
+                target, schema, properties=properties, **extra
+            )
+        except (NotImplementedError, BadRequestError, RESTError) as exc:
+            # RESTError is also the base of refusals which say nothing about
+            # staging, such as a missing permission.
+            if type(exc) not in (NotImplementedError, BadRequestError, RESTError):
+                raise
+            return cat.create_table(
+                target, schema, properties=properties, **extra
+            ), None
+    except TableAlreadyExistsError as exc:
+        raise ValueError(conflict) from exc
+    staged = creation._table
+    # Some REST catalogs ignore the stage-create flag and create the table.
+    if not isinstance(cat, SqlCatalog) and cat.table_exists(target):
+        table = cat.load_table(target)
+        if table.metadata.table_uuid != staged.metadata.table_uuid:
+            raise ValueError(conflict)
+        return table, None
+    return staged, creation
+
+
+def checked_commit(selection, commit):
+    if selection:
+        for inventory in selection.inventories:
+            inventory.check()
+    commit()
+
+
+def load(cat, step, data, run_id, sources, check, defer=None, report=None):
+    target = name(step["table"])
+    if not data.num_columns:
+        raise ValueError(
+            f"Table {target} has no columns. Include at least one named field"
+        )
+    mode = step["mode"]
+    if mode not in ("append", "create", "overwrite", "upsert", "replace_date"):
+        raise ValueError("Expected create, append, overwrite, upsert or replace_date")
+    report = report if report is not None else {}
+    selection = step.get("_selection")
+    exists = cat.table_exists(target)
+    if "_base" in step and exists != (step["_base"] is not None):
+        raise ValueError("Publication conflict: raw table changed")
+    if selection and exists != (selection.table is not None):
+        raise ValueError("Publication conflict: target changed during file selection")
+    if exists:
+        table = (
+            selection.table
+            if selection
+            else step.get("_base") or cat.load_table(target)
+        )
+        if run_id is not None and (
+            files.noop_key(run_id) in table.properties
+            or any(
+                s and s.summary and s.summary.get("run-id") == run_id
+                for s in published(table)
+            )
+        ):
+            report["status"] = "already_loaded"
+            if mode == "upsert":
+                report.update(
+                    inserted=0,
+                    updated=0,
+                    unchanged=0,
+                    deleted=0,
+                    status="already_loaded",
+                )
+            return table.scan().to_arrow()
+        check_warehouse(table)
+        if mode == "create" and table.current_snapshot():
+            raise ValueError("Table already exists")
+    data = table_step.shape(
+        step, memory.without_column_ids(data), table.schema() if exists else None
+    )
+    step["_shaped"] = data
+    data = fit_decimals(data)
+    concrete_types(data, step)
+    if mode == "replace_date":
+        replace_day.check_column(step, data, table if exists else None)
+        # Validating a definition has no run and no rows to hold to a day.
+        if run_id is not None:
+            replace_day.check_rows(step, data)
+    plan = None
+    if mode == "upsert":
+        plan = upsert.plan(table if exists else None, step, data)
+        report.update(plan.counts)
+        if run_id is None:
+            check(plan.full, True)
+            return plan.full
+    if exists and mode != "upsert":
+        upsert.check_types(
+            table.schema(),
+            data.schema,
+            format_version=table.metadata.format_version,
+            downcast_ns_timestamp_to_us=Config().get_bool(
+                DOWNCAST_NS_TIMESTAMP_TO_US_ON_WRITE
+            )
+            or False,
+        )
+    options = step.get("table_options", {})
+    if run_id is None:
+        if not exists:
+            cat._convert_schema_if_needed(data.schema)
+            if options:
+                table_step.layout(options, data.schema)
+        check(data, True)
+        return data
+    creation = None
+    if not exists:
+        folder = cat.lock_folder if isinstance(cat, LocalCatalog) else None
+        properties = {"icebrewer.raw": step["_owner"]} if "_owner" in step else {}
+        schema, extra = data.schema, {}
+        if options:
+            schema, spec, order, more = table_step.layout(options, data.schema)
+            extra = dict(partition_spec=spec, sort_order=order)
+            properties.update(more)
+        with catalog_lock(folder) if folder else _create_lock:
+            check_table_paths(folder, target.split("."))
+            if folder and cat.table_exists(target):
+                raise ValueError("Publication conflict: table created during staging")
+            # Staging needs the namespace. The table appears only at commit.
+            cat.create_namespace_if_not_exists(target.split(".")[0])
+            table, creation = new_table(cat, target, schema, properties, extra)
+    memory.check()
+    memory.track_outputs(table, target)
+    base = table.current_snapshot()
+    replaced = None
+    if mode == "replace_date" and base:
+        replaced = replace_day.plan(table, step, data)
+    if mode == "replace_date":
+        removed = replaced.counts["deleted"] if replaced else 0
+        report["day"] = dict(
+            column=step["date_column"],
+            date=replace_day.day().date.isoformat(),
+            before=removed,
+            after=len(data),
+        )
+    branch = "stage_" + uuid4().hex
+    # Keep the temporary branch transaction-local. A failed check or killed
+    # process can leave unreferenced files but no visible staging snapshots.
+    tx = creation or table.transaction()
+    written = plan.write if plan else data
+    if notes := table_step.notes(
+        step, written, tx.table_metadata, table if exists else None
+    ):
+        report["notes"] = notes
+    props = {
+        "load-mode": mode,
+        "run-id": run_id,
+        "source-snapshots": json.dumps(sources),
+    }
+    if plan:
+        counts = dict(
+            added=plan.counts["inserted"],
+            updated=plan.counts["updated"],
+            deleted=plan.counts["deleted"],
+        )
+    else:
+        counts = dict(added=len(data), updated=0)
+        if replaced:
+            counts["deleted"] = replaced.counts["deleted"]
+        elif mode != "overwrite" or not base:
+            counts["deleted"] = 0
+        elif base.summary and "total-records" in base.summary:
+            counts["deleted"] = int(base.summary["total-records"])
+    props.update({"icebrewer." + k: str(v) for k, v in counts.items()})
+    hashes = step.get("_hashes")
+    if hashes:
+        props[files.CONTENT] = ",".join(sorted(hashes))
+        if mode == "append" and files.repeated(table, hashes):
+            report["repeated_append"] = True
+            if step.get("_on_repeat"):
+                step["_on_repeat"](target)
+    if "_owner" in step:
+        props["icebrewer.raw"] = step["_owner"]
+    if "_day" in step:
+        props["icebrewer.run-date"] = step["_day"]
+    # REST needs a destination for the two guards. On the first empty
+    # upsert, publish a checked empty snapshot carrying the run receipt.
+    if (
+        plan
+        and not plan.remove
+        and not len(plan.write)
+        and (base is not None or isinstance(table.catalog, SqlCatalog))
+    ):
+        check(plan.full, False)
+        # No new data snapshot. Tie file progress to the exact snapshot so
+        # rollback restores the right inventory. Remember the run across retries.
+        updates = {files.noop_key(run_id): json.dumps(props)}
+        if selection:
+            updates[files.manifest_key(table)] = selection.save(table)
+        if creation:
+            tx.set_properties(updates)
+            commit = partial(create_commit, table, tx)
+        else:
+            commit = partial(
+                commit_main, table, None, (SetPropertiesUpdate(updates=updates),)
+            )
+        commit = partial(checked_commit, selection, commit)
+        report["status"] = "unchanged"
+        if defer is None:
+            memory.publish(target, commit)
+        else:
+            defer(commit)
+        return plan.full
+    if selection:
+        props[files.PROPERTY] = selection.save(table)
+    elif mode in ("append", "upsert", "replace_date"):
+        ref = table.properties.get(files.manifest_key(table)) or (
+            base and base.summary and base.summary.get(files.PROPERTY)
+        )
+        if ref:
+            props[files.PROPERTY] = ref
+    if creation:
+        tx.append(
+            table_step.arrange(tx.table_metadata, written), snapshot_properties=props
+        )
+    elif base:
+        ManageSnapshots(tx).create_branch(base.snapshot_id, branch).commit()
+        if plan or replaced:
+            (plan or replaced).stage(table, tx, branch, props)
+        else:
+            writer = tx.overwrite if mode == "overwrite" else tx.append
+            writer(
+                table_step.arrange(tx.table_metadata, data),
+                branch=branch,
+                snapshot_properties=props,
+            )
+    else:
+        tx.append(
+            table_step.arrange(tx.table_metadata, written),
+            branch=None,
+            snapshot_properties=props,
+        )
+        initial = tx.table_metadata.snapshots[-1].snapshot_id
+        ManageSnapshots(tx).create_branch(initial, branch).commit()
+    metadata = tx.table_metadata
+    staged = (
+        metadata.current_snapshot_id if creation else metadata.refs[branch].snapshot_id
+    )
+    memory.check(extra_bytes=(plan.full if plan else data).nbytes)
+    result = DataScan(
+        table_metadata=metadata, io=table.io, snapshot_id=staged
+    ).to_arrow()
+    if plan and len(result) != len(plan.full):
+        raise ValueError(
+            f"Staged upsert has {len(result)} rows, expected {len(plan.full)}"
+        )
+    if replaced:
+        expected = (
+            int(base.summary["total-records"])
+            - replaced.counts["deleted"]
+            + len(data)
+            if base.summary and "total-records" in base.summary
+            else None
+        )
+        if expected is not None and len(result) != expected:
+            raise ValueError(
+                f"Staged replace_date has {len(result)} rows, expected {expected}"
+            )
+    check_files(table, metadata, staged)
+    memory.check()
+    check(result, False)
+    if "_owner" in step:
+        report["snapshot"] = staged
+    commit = partial(publish, table, tx, None if creation else branch, staged)
+    commit = partial(checked_commit, selection, commit)
+    if defer is None:
+        memory.publish(target, commit)
+    else:
+        defer(commit)
+    return result
+
+
+def check_files(table, metadata, staged):
+    """Refuse to publish files whose columns do not agree with the table.
+
+    Reads only the footer of each Parquet file that this load wrote.
+    """
+    def agree(field, expected):
+        """Match one written field with those the table has at the same place."""
+        number = (field.metadata or {}).get(b"PARQUET:field_id")
+        column = expected.get(int(number)) if number else None
+        if column is None or make_compatible_name(column.name) != make_compatible_name(
+            field.name
+        ):
+            return False
+        kind, nested = field.type, column.field_type
+        if pa.types.is_struct(kind):
+            children, columns = list(kind), getattr(nested, "fields", ())
+        elif pa.types.is_map(kind):
+            children = [kind.key_field, kind.item_field]
+            columns = [
+                getattr(nested, "key_field", None),
+                getattr(nested, "value_field", None),
+            ]
+        elif pa.types.is_list(kind) or pa.types.is_large_list(kind):
+            children = [kind.value_field]
+            columns = [getattr(nested, "element_field", None)]
+        else:
+            return True
+        below = {c.field_id: c for c in columns if c is not None}
+        return all(agree(child, below) for child in children)
+
+    top = {column.field_id: column for column in metadata.schema().fields}
+    for manifest in metadata.snapshot_by_id(staged).manifests(table.io):
+        if manifest.added_snapshot_id != staged:
+            continue
+        for entry in manifest.fetch_manifest_entry(table.io, discard_deleted=True):
+            if entry.status != ManifestEntryStatus.ADDED:
+                continue
+            with table.io.new_input(entry.data_file.file_path).open() as stream:
+                written = parquet.read_schema(stream)
+            if not all(agree(field, top) for field in written):
+                raise ValueError(
+                    "Written columns do not match the table. Nothing was published"
+                )
+
+
+def published(table):
+    return [
+        table.snapshot_by_id(i)
+        for i in dict.fromkeys(h.snapshot_id for h in table.history())
+    ]
+
+
+def rollback(cat, target, snapshot):
+    table = cat.load_table(name(target))
+    if snapshot not in {s.snapshot_id for s in published(table)}:
+        raise ValueError("Unknown published snapshot")
+    commit_main(table, snapshot)

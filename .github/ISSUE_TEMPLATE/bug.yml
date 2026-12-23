@@ -1,0 +1,57 @@
+name: Bug report
+description: Show how to reproduce a problem.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This report is public. Remove secrets, local paths and private data from YAML, errors and screenshots.** Use made-up data. Report vulnerabilities privately through the Security tab.
+  - type: input
+    attributes:
+      label: Icebrewer version
+      description: Run `icebrewer --version` or give the image tag.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Operating system and version
+    validations:
+      required: true
+  - type: dropdown
+    attributes:
+      label: Install method
+      options:
+        - uv
+        - Docker
+        - Other
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Python version
+      description: Enter Docker if using the packaged image.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Catalog type
+      placeholder: Local SQLite, REST or unknown
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Steps and expected result
+      description: Which commands or editor steps triggered the problem? What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Minimal YAML
+      description: Include the smallest example that reproduces the problem, if applicable.
+      render: yaml
+  - type: textarea
+    attributes:
+      label: Error or unexpected result
+      description: Check for sensitive details before pasting.
+      render: text
+    validations:
+      required: true

@@ -1,0 +1,643 @@
+"""Project connections. Keep the public configuration separate from OS secrets."""
+
+import configparser
+import fcntl
+import json
+import os
+import re
+import socket
+import ssl
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from . import privacy, secret_store
+from .i18n import strings
+from .state import Changed, digest, state_path
+
+_project = ContextVar("connection_root", default=None)
+DB = ("postgres", "mysql")
+NAME = r"[a-zA-Z_][a-zA-Z_0-9]*"
+PROFILE = r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*"
+
+
+@contextmanager
+def project(root):
+    token = _project.set(root)
+    try:
+        yield
+    finally:
+        _project.reset(token)
+
+
+def message(key, **values):
+    return ValueError(strings("en")[key].format(**values))
+
+
+def config(root=None):
+    root = root or _project.get()
+    if root:
+        try:
+            return json.loads(state_path(root, "connections.json").read_text())
+        except FileNotFoundError:
+            pass
+        except (ValueError, OSError):
+            raise message("connState") from None
+    return {"items": {}, "catalog": "local"}
+
+
+def catalog(root=None):
+    return os.environ.get("ICEBREWER_CATALOG") or config(root)["catalog"]
+
+
+def profiles():
+    from pyiceberg.utils.config import Config
+
+    aws = set()
+    for var, filename, prefix in (
+        ("AWS_SHARED_CREDENTIALS_FILE", "credentials", ""),
+        ("AWS_CONFIG_FILE", "config", "profile "),
+    ):
+        parser = configparser.RawConfigParser()
+        try:
+            parser.read(os.getenv(var, str(Path.home() / ".aws" / filename)))
+            aws.update(
+                k.removeprefix(prefix)
+                for k in parser.sections()
+                if k == "default" or k.startswith(prefix)
+            )
+        except (OSError, ValueError, configparser.Error):
+            pass
+    try:
+        catalogs = Config().get_known_catalogs()
+    except Exception:
+        catalogs = []
+    return [
+        dict(name=k, kind=kind, origin=origin)
+        for names, kind, origin in (
+            (sorted(aws), "s3", "aws"),
+            (catalogs, "catalog", "profile"),
+        )
+        for k in names
+        if re.fullmatch(PROFILE, k)
+    ]
+
+
+def external():
+    from . import database
+
+    items = []
+    for name in database.connections():
+        scheme = os.environ[database.PREFIX + name.upper()].partition(":")[0].lower()
+        items.append(
+            dict(
+                name=name,
+                kind="mysql" if scheme == "mysql" else "postgres",
+                origin="env",
+            )
+        )
+    return items + profiles()
+
+
+def config_revision(data):
+    return digest(json.dumps(data, sort_keys=True).encode())
+
+
+def listing(root, *, editor=False):
+    data = config(root)
+    items = external()
+    for item in data["items"].values():
+        public = validate(item)
+        if not any(
+            row["name"].lower() == public["name"]
+            and row["kind"] in DB
+            and public["kind"] in DB
+            for row in items
+        ):
+            items.append(dict(public, origin="saved", protected=bool(item.get("key"))))
+    return dict(
+        items=items,
+        catalog=data["catalog"],
+        override=os.getenv("ICEBREWER_CATALOG"),
+        **({"revision": config_revision(data)} if editor else {}),
+    )
+
+
+def validate(raw):
+    kind = raw.get("kind")
+    name = raw.get("name")
+    if (
+        not isinstance(name, str)
+        or not re.fullmatch(NAME, name)
+        or len(name) > 128
+        or name.lower() == "local"
+    ):
+        raise message("connName")
+    if kind not in (*DB, "s3", "catalog"):
+        raise message("connAddress")
+    item = dict(name=name.lower(), kind=kind)
+
+    def field(key, pattern):
+        value = raw.get(key, "")
+        if (
+            not isinstance(value, str)
+            or len(value) > 512
+            or not re.fullmatch(pattern, value)
+        ):
+            raise message("connAddress")
+        item[key] = value
+
+    if kind in DB:
+        field("host", r"[A-Za-z0-9._-]+|[0-9a-fA-F:]+")
+        field("user", r"[^\s:/?#]+")
+        field("database", r"[\w.-]+")
+        port = str(raw.get("port") or (5432 if kind == "postgres" else 3306))
+        if not re.fullmatch("[0-9]{1,5}", port) or not 0 < int(port) < 65536:
+            raise message("connPort")
+        item["port"] = int(port)
+        tls = raw.get("tls", item["host"] not in ("localhost", "127.0.0.1", "::1"))
+        if not isinstance(tls, bool):
+            raise message("connAddress")
+        item["tls"] = tls
+    else:
+        if kind == "s3":
+            field("bucket", r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+            field("user", r"[A-Za-z0-9_+-]+")
+            field("region", r"[a-z0-9-]*")
+        else:
+            field("warehouse", r"[\w.-]*")
+        endpoint = raw.get("endpoint", "")
+        if endpoint or kind == "catalog":
+            if not isinstance(endpoint, str) or not re.fullmatch(
+                r"https?://[A-Za-z0-9._-]+(:[0-9]{1,5})?(/[\w./-]*)?", endpoint
+            ):
+                raise message("connAddress")
+            address = urlsplit(endpoint)
+            if address.scheme != "https" and (
+                raw.get("tls") is not False
+                or address.hostname not in ("localhost", "127.0.0.1")
+            ):
+                raise message("connTLS")
+            item.update(endpoint=endpoint.rstrip("/"), tls=address.scheme == "https")
+    return item
+
+
+def secret(root, item, operation="get", value=None):
+    if not item.get("key"):
+        return ""
+    try:
+        privacy.remember(value)
+        result = secret_store.access(root or _project.get(), item, operation, value)
+        if operation == "get":
+            privacy.remember(result)
+        return result
+    except secret_store.Unavailable:
+        variable = {
+            "s3": "AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY",
+            "catalog": "PYICEBERG_CATALOG__" + item["name"].upper() + "__TOKEN",
+        }.get(item["kind"], "ICEBREWER_CONNECTION_" + item["name"].upper())
+        raise message("connStore", variable=variable) from None
+
+
+def db_item(name):
+    item = config()["items"].get(name.lower())
+    if item and item["kind"] in DB:
+        return validate(item), secret(None, item)
+    return None
+
+
+def saved_catalog(name, properties):
+    """Keep a saved bearer token on the configured destination."""
+    from pyiceberg.catalog.rest import RestCatalog
+
+    class ProjectCatalog(RestCatalog):
+        def _fetch_config(self):
+            original = self.uri
+            super()._fetch_config()
+            if self.uri.rstrip("/") != original.rstrip("/"):
+                raise message("connReenter")
+
+        def _create_session(self):
+            session = super()._create_session()
+            send = session.send
+            endpoint = self.uri.rstrip("/") + "/"
+
+            def checked(request, **options):
+                if not request.url.startswith(endpoint):
+                    raise message("connReenter")
+                if options.get("timeout") is None:
+                    options["timeout"] = (5, 30)
+                response = send(request, **options)
+                # Redact at the session boundary while the saved token is in
+                # scope. Never read the secret store just to format an error.
+                token = properties.get("token")
+                if token and response.status_code >= 400:
+                    for spelling in {token, json.dumps(token)[1:-1]}:
+                        if spelling.encode() in response.content:
+                            response._content = response.content.replace(
+                                spelling.encode(), b"[redacted]"
+                            )
+                return response
+
+            session.send = checked
+            return session
+
+    return ProjectCatalog(name, **properties)
+
+
+def rest(root, name):
+    item = config(root)["items"].get(name)
+    if item and item["kind"] == "catalog":
+        data = validate(item)
+        result = {"uri": data["endpoint"]}
+        if data["warehouse"]:
+            result["warehouse"] = data["warehouse"]
+        if item.get("key"):
+            result["token"] = secret(root, item)
+        return result
+    return None
+
+
+def aws(bucket):
+    if any(
+        os.getenv(k)
+        for k in (
+            "AWS_ACCESS_KEY_ID",
+            "AWS_PROFILE",
+            "AWS_DEFAULT_PROFILE",
+            "AWS_ENDPOINT_URL",
+            "AWS_ENDPOINT_URL_S3",
+        )
+    ):
+        return None
+    for item in config()["items"].values():
+        if item["kind"] == "s3" and item["bucket"] == bucket:
+            try:
+                return s3_client(validate(item), secret(None, item))
+            except ImportError:
+                raise message("connInstall", extra="s3") from None
+    return None
+
+
+def s3_client(item, password):
+    from botocore.config import Config
+    from botocore.session import Session
+
+    return Session().create_client(
+        "s3",
+        aws_access_key_id=item["user"],
+        aws_secret_access_key=password,
+        region_name=item["region"] or None,
+        endpoint_url=item.get("endpoint"),
+        config=Config(
+            ignore_configured_endpoint_urls=True,
+            connect_timeout=5,
+            read_timeout=8,
+            retries={"max_attempts": 0},
+        ),
+    )
+
+
+def affected(root, item):
+    from .jobs import database, definitions
+    from .pipeline import parse
+
+    if not state_path(root, "jobs.db").exists():
+        return []
+    with database(root) as db:
+        jobs = definitions(db)
+    names = []
+    for name, job in jobs.items():
+        raw = parse(job["version"])
+        if item["kind"] == "catalog" and config(root)["catalog"] == item["name"]:
+            names.append(name)
+            continue
+        for source in (raw.get("collect") or {}).values():
+            s = source if isinstance(source, dict) else {"path": source}
+            if (
+                item["kind"] in DB and s.get("connection", "").lower() == item["name"]
+            ) or (
+                item["kind"] == "s3"
+                and s.get("path", "").startswith("s3://" + item["bucket"] + "/")
+            ):
+                names.append(name)
+                break
+    return names
+
+
+def probe(root, item, password="", bucket=None):
+    from . import database, s3
+
+    kind = item["kind"]
+    try:
+        if kind in DB:
+            if item.get("origin") == "env":
+                database.read(
+                    {"connection": item["name"], "query": "SELECT 1"}, testing=True
+                )
+            else:
+                database.saved_read(item, password, {"query": "SELECT 1"})
+        elif kind == "catalog":
+            from pyiceberg.catalog.rest import RestCatalog
+            from pyiceberg.utils.config import Config
+
+            if item.get("origin") == "profile":
+                options = Config().get_catalog_config(item["name"])
+                if options.get("type", "rest") != "rest":
+                    raise message("connAddress")
+            else:
+                options = {"uri": item["endpoint"]}
+                if password:
+                    options["token"] = password
+                if item["warehouse"]:
+                    options["warehouse"] = item["warehouse"]
+            client = (
+                RestCatalog(item["name"], **options)
+                if item.get("origin") == "profile"
+                else saved_catalog(item["name"], options)
+            )
+            try:
+                client.list_namespaces()
+            finally:
+                client.close()
+        elif kind == "s3":
+            if item.get("origin") == "aws":
+                client = s3.client(item["name"])
+                if not bucket:
+                    client.list_buckets()
+                    return
+            else:
+                client = s3_client(item, password)
+                bucket = item["bucket"]
+            client.head_bucket(Bucket=bucket)
+    except ImportError:
+        raise message("connInstall", extra=kind) from None
+    except Exception as exc:
+        if kind in DB:
+            category = database.driver_reason(exc)
+            if category != "unknown":
+                raise database.SourceError(
+                    database.failure(item["name"], category)
+                ) from None
+        key = "connFailed"
+        reason = exc
+        for _ in range(6):
+            text = str(reason).lower()
+            if (
+                isinstance(reason, ssl.SSLError)
+                or "certificate" in text
+                or "ssl" in text
+                or "tls" in text
+            ):
+                key = "connTLS"
+                break
+            if (
+                isinstance(reason, socket.gaierror)
+                or "getaddrinfo" in text
+                or "name resolution" in text
+            ):
+                key = "connHost"
+                break
+            if any(
+                t in text
+                for t in (
+                    "permission",
+                    "forbidden",
+                    "403",
+                    "accessdenied",
+                    "42501",
+                    "1142",
+                )
+            ):
+                key = "connPermission"
+                break
+            if any(
+                t in text
+                for t in (
+                    "password",
+                    "authentication",
+                    "unauthorized",
+                    "401",
+                    "28p01",
+                    "1045",
+                    "access denied",
+                )
+            ):
+                key = "connLogin"
+                break
+            if (
+                isinstance(reason, (ConnectionRefusedError, TimeoutError))
+                or "refused" in text
+                or "timed out" in text
+            ):
+                key = "connPort"
+            reason = reason.__cause__ or reason.__context__
+            if not reason:
+                break
+        raise message(key) from None
+
+
+def handle(root, body, *, editor=False):
+    from .pipeline import atomic
+
+    action = body.get("action", "list")
+    if action == "list":
+        return listing(root, editor=editor)
+    if not isinstance(body.get("name"), str) or not re.fullmatch(PROFILE, body["name"]):
+        raise message("connName")
+    path = state_path(root, "connections.json")
+    path.parent.mkdir(exist_ok=True, parents=True)
+    with state_path(root, "connections.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = config(root)
+        if editor and body.get("revision") != config_revision(data):
+            raise Changed("stateChanged")
+        items = data["items"]
+        name = body.get("name")
+        origin = body.get("origin", "saved")
+        existing = items.get(name)
+        sources = external()
+        found = next(
+            (r for r in sources if r["name"] == name and r["origin"] == origin), None
+        )
+
+        def save():
+            if editor and body.get("revision") != config_revision(config(root)):
+                raise Changed("stateChanged")
+            atomic(path, json.dumps(data, ensure_ascii=False))
+
+        if action == "use":
+            if name != "local" and (found or existing or {}).get("kind") != "catalog":
+                raise message("connAddress")
+            data["catalog"] = name
+            save()
+        elif action == "test":
+            item = found or existing
+            if not item:
+                raise message("connMissing")
+            probe(
+                root,
+                item if found else validate(item),
+                secret(root, item),
+                body.get("bucket"),
+            )
+        elif action == "remove":
+            if not existing or origin != "saved":
+                raise message("connMissing")
+            uses = affected(root, existing)
+            if body.get("confirm") != uses:
+                return {"confirm": uses}
+            del items[name]
+            if data["catalog"] == name:
+                data["catalog"] = "local"
+            before = config(root)
+            save()
+            try:
+                secret(root, existing, "delete")
+            except ValueError:
+                atomic(path, json.dumps(before))
+                raise
+        elif action in ("add", "edit"):
+            item = validate(body)
+            if (
+                name != item["name"]
+                or any(r["name"].lower() == name for r in sources)
+                or bool(existing) != (action == "edit")
+            ):
+                raise message("connDuplicate")
+            if any(
+                v["name"] != name
+                and item.get("bucket")
+                and v.get("bucket") == item["bucket"]
+                for v in items.values()
+            ):
+                raise message("connDuplicate")
+            password = body.get("secret", "")
+            if not isinstance(password, str) or "\0" in password:
+                raise message("connAddress")
+            if existing and existing.get("key") and not password:
+                if validate(existing) != item:
+                    raise message("connReenter")
+                if body.get("anyway"):
+                    return listing(root, editor=editor)
+                password = secret(root, existing)
+                item["key"] = existing["key"]
+            if not password and item["kind"] == "s3":
+                raise message("connReenter")
+            if not body.get("anyway"):
+                try:
+                    probe(root, item, password)
+                except ValueError as exc:
+                    return {"failure": str(exc)}
+            if password and "key" not in item:
+                item["key"] = uuid4().hex
+                secret(root, item, "set", password)
+            before = config(root)
+            items[name] = item
+            if item["kind"] != "catalog" and data["catalog"] == name:
+                data["catalog"] = "local"
+            try:
+                save()
+            except OSError:
+                if item.get("key") and item != existing:
+                    secret(root, item, "delete")
+                raise message("connState") from None
+            if existing and item != existing:
+                try:
+                    secret(root, existing, "delete")
+                except ValueError:
+                    atomic(path, json.dumps(before))
+                    secret(root, item, "delete")
+                    raise
+        else:
+            raise message("connMissing")
+    return listing(root, editor=editor)
+
+
+def safe_error(exc):
+    from .database import localized_failure
+
+    text = str(exc)
+    if localized_failure(text):
+        return text
+    for key, pattern in strings("en").items():
+        if key.startswith("conn") and isinstance(pattern, str):
+            if text == pattern or (
+                "{" in pattern
+                and text.startswith(pattern.partition("{")[0])
+                and pattern.partition("{")[0]
+            ):
+                return text
+    return str(message("connFailed"))
+
+
+def command(root, args):
+    import getpass
+    import sys
+
+    t = strings(args.lang)
+    body = {"action": args.action, "name": args.name}
+    if args.action == "add":
+        # A newline-delimited nonsecret JSON record, followed by the password.
+        if args.stdin:
+            try:
+                public = json.loads(sys.stdin.readline())
+                if not isinstance(public, dict) or "secret" in public:
+                    raise ValueError
+                password = sys.stdin.readline().rstrip("\r\n")
+            except ValueError:
+                raise message("connAddress") from None
+        else:
+            if not sys.stdin.isatty():
+                raise message("connStdin")
+            public = {
+                "kind": input(t["connKind"] + " (postgres/mysql/s3/catalog) ").strip()
+            }
+            fields = {
+                "s3": ["bucket", "user", "region", "endpoint"],
+                "catalog": ["endpoint", "warehouse"],
+            }.get(public["kind"], ["host", "port", "user", "database"])
+            for key in fields:
+                public[key] = input(t["field" + key] + " ").strip()
+            if public["kind"] in DB:
+                public["tls"] = input(t["connTLSOn"] + " [Y/n] ").lower() != "n"
+            import warnings
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                try:
+                    password = getpass.getpass(t["connPassword"] + " ")
+                except getpass.GetPassWarning:
+                    raise message("connStdin") from None
+        body = {**public, **body, "secret": password, "anyway": False}
+    if args.action == "test":
+        match = next(
+            (v for v in listing(root)["items"] if v["name"] == args.name), None
+        )
+        if match:
+            body["origin"] = match["origin"]
+    try:
+        response = handle(root, body)
+        if "confirm" in response:
+            if not args.yes:
+                if (
+                    not sys.stdin.isatty()
+                    or input(
+                        t["connConfirm"]
+                        + " "
+                        + ", ".join(response["confirm"])
+                        + " [y/N] "
+                    ).lower()
+                    != "y"
+                ):
+                    raise message("connConfirm")
+            response = handle(root, dict(body, confirm=response["confirm"]))
+            if "confirm" in response:
+                raise message("connConfirm")
+        if response.get("failure"):
+            raise ValueError(response["failure"])
+        return response if args.action == "list" else {"ok": True}
+    except Exception as exc:
+        raise ValueError(safe_error(exc)) from None

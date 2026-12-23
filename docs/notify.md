@@ -1,0 +1,92 @@
+# Run notifications
+
+[Korean](notify.ko.md)
+
+Add this section at the top level of the job YAML. Icebrewer reads `on`
+as text using YAML 1.2. Add `success` to include clean runs.
+
+```yaml
+notify:
+  on: [failure, warning]
+  to: team_slack
+```
+
+## Get a Slack webhook
+
+1. Open [api.slack.com/apps](https://api.slack.com/apps) and start a new app.
+   Under **From scratch**, choose **Pick features**, then **Continue**. Name
+   the app and pick your workspace.
+2. Turn on **Incoming Webhooks**.
+3. Click **Add New Webhook to Workspace**, choose a channel and copy the URL.
+
+The URL works like a password. Anyone who has it can post to that channel.
+Slack describes the steps in
+[its incoming webhook guide](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/).
+
+To keep the URL out of your shell history, run this line on its own, paste
+the URL and press Enter. Nothing appears as you paste.
+
+```sh
+read -rs ICEBREWER_WEBHOOK_TEAM_SLACK
+```
+
+Then export it, send a test and start the editor from the same shell.
+
+```sh
+export ICEBREWER_WEBHOOK_TEAM_SLACK
+icebrewer notify test team_slack
+icebrewer ui
+```
+
+On macOS you can also use a copied address without showing it. Type this
+command first without pressing Enter, then copy the address and press Enter.
+
+```sh
+ICEBREWER_WEBHOOK_TEAM_SLACK="$(pbpaste)" icebrewer notify test team_slack
+```
+
+This sets the variable for that command only.
+
+A test notification reached a real Slack channel. Run notifications were
+checked with a local stand-in.
+
+## Settings and delivery
+
+Set `ICEBREWER_WEBHOOK_TEAM_SLACK` privately in the environment of the
+CLI or UI server. Keep the URL out of the YAML and command line. Target
+names use ASCII letters, digits and underscores and cannot start with a
+digit. Icebrewer uppercases the name after `ICEBREWER_WEBHOOK_`.
+Use HTTPS. HTTP is accepted only for 127.0.0.1 and ::1 in local tests.
+Spaces and newlines around the value are ignored.
+
+Run `icebrewer notify test team_slack` to send a test. Slack incoming
+webhooks on hooks.slack.com and hooks.slack-gov.com receive a plain-text
+block. Other targets receive JSON. For example, a downstream check could
+fail after a parent published two rows.
+
+```json
+{"root_job":"raw","job":"summary","result":"failure","step":"verify","reason":"Duplicate key","rows_loaded":2,"tables_changed":true,"duration_seconds":1.23}
+```
+
+The first job with notification settings in execution order controls the
+whole chain. Configure the starting job for predictable routing. A failure
+takes precedence over a warning, then success. The event must match
+`on`. Only one summary is sent, after history is saved. Previews never
+send. Messages use job IDs and short reasons without samples or raw errors.
+Counts include newly published input rows across all targets, excluding
+replays. Changes mean published data, excluding empty table creation.
+
+A delivery failure logs a warning with the reason and leaves the result
+unchanged. `notify test` reports the same reason. Neither shows the address.
+The sender waits up to 10 seconds in total, after the run history is saved, so
+a slow or unreachable service can delay the command by that long. It tries
+once more only if it could not connect or the service answered 429 or a 5xx
+status. It does not send again after a missing answer, because the message may
+have arrived. A retry after a 5xx answer can still produce a duplicate.
+A killed process cannot send.
+The next run, a history lookup or `icebrewer list` for registered jobs checks publication receipts. An unfinished run with a journal becomes `partial` if any table was published and `failed` otherwise. A run without a journal becomes `interrupted`. Check any uncertain publication before starting over because append can duplicate rows. No notification is replayed.
+
+A job with no new files still succeeds. Its contribution is zero rows and
+no changed tables. Eligible downstream jobs still run. Use overwrite for a
+full refresh downstream, or use `--only` to run the parent alone.
+Jobs skipped by the scheduler contribute no settings, rows or warnings.

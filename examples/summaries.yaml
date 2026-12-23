@@ -1,0 +1,30 @@
+name: Sales by grade
+after: [raw]
+
+collect:
+  orders:
+    table: raw.orders
+
+  customers:
+    table: raw.customers
+
+transform:
+  paid:
+    from: orders
+    filter: amount > 0
+
+  enriched:
+    join: [paid, customers]
+    by: customer_id
+
+  by_grade:
+    from: enriched
+    group_by: grade
+    metrics:
+      orders: count(*)
+      total: CAST(sum(amount) AS BIGINT)
+
+serve:
+  reports.by_grade:
+    from: by_grade
+    mode: overwrite

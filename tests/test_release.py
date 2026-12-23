@@ -1,0 +1,392 @@
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from icebrewer import cli, jobs, pipeline, server, versions
+
+
+def test_init(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["icebrewer", "init"])
+    cli.main()
+    path = tmp_path / "orders.yaml"
+    pipeline.read_pipeline(path)
+    monkeypatch.setattr(server, "serve", lambda p, port, root, lang: opened.append(p))
+    opened = []
+    monkeypatch.setattr(sys, "argv", ["icebrewer", "ui"])
+    cli.main()
+    assert opened == [path.resolve()]
+
+
+@pytest.mark.parametrize("name", ["orders.csv", "orders.yaml"])
+def test_no_overwrite(tmp_path, monkeypatch, name):
+    monkeypatch.chdir(tmp_path)
+    Path(name).write_text("mine")
+    monkeypatch.setattr(sys, "argv", ["icebrewer", "init"])
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert list(tmp_path.iterdir()) == [tmp_path / name]
+    assert Path(name).read_text() == "mine"
+
+
+@pytest.mark.parametrize("version", ["2", "true", "1.0", "null", "'1'"])
+def test_unknown_version(version):
+    with pytest.raises(ValueError, match="Unsupported YAML version"):
+        pipeline.parse(f"version: {version}")
+
+
+def test_version_roundtrip():
+    text = "version: 1\n" + Path("examples/orders.yaml").read_text()
+    steps = pipeline.compile_graph(pipeline.parse(text))["steps"]
+    steps["orders"]["path"] = "new.csv"
+    edited = pipeline.render(text, steps)
+    assert "new.csv" in edited
+    assert pipeline.parse(edited)["version"] == 1
+
+
+@pytest.mark.parametrize("version", [0, 1, 2])
+def test_job_schema(tmp_path, version):
+    path = tmp_path / ".icebrewer/jobs.db"
+    path.parent.mkdir()
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE jobs(id TEXT PRIMARY KEY,path TEXT,version TEXT)")
+        db.execute(
+            "CREATE TABLE runs(job TEXT,run_id TEXT,started TEXT,status TEXT,duration REAL,steps TEXT,sources TEXT)"
+        )
+        db.execute("INSERT INTO jobs VALUES ('test','a.yaml','{}')")
+        db.execute(
+            "INSERT INTO runs VALUES ('test','old','2025','success',1,'{}','{}')"
+        )
+        if version == 2:
+            db.execute("ALTER TABLE runs ADD COLUMN memory TEXT")
+        db.execute(f"PRAGMA user_version={version}")
+    assert versions.lookup(tmp_path, "test") == ("{}", Path("a.yaml"))
+    assert jobs.logs(tmp_path, "test", "old")["memory"] is None
+    assert jobs.logs(tmp_path, "test")[0]["status"] == "success"
+    with jobs.database(tmp_path) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+        db.execute("PRAGMA user_version=4")
+    for read in (
+        lambda: jobs.listing(tmp_path),
+        lambda: versions.lookup(tmp_path, "test"),
+    ):
+        with pytest.raises(ValueError, match="Unsupported jobs.db version 4"):
+            read()
+    with closing(sqlite3.connect(tmp_path / ".icebrewer/jobs.db")) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        db.execute("PRAGMA user_version=0")
+        db.execute("DROP TABLE jobs")
+    with pytest.raises(ValueError, match="Unrecognized jobs.db"):
+        jobs.listing(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "route", ["/", "/jobs", "/?job=private", "/icebrewer.svg", "/connections"]
+)
+@pytest.mark.parametrize(
+    "env,flags,cookie,expected",
+    [
+        ("", [], "", "en"),
+        ("ko", [], "", "ko"),
+        ("ko", ["--lang", "en", "ui"], "", "en"),
+        ("en", ["ui", "--lang", "ko"], "", "ko"),
+        ("ko", [], "lang=en", "en"),
+        ("en", [], "lang=ko", "ko"),
+    ],
+)
+def test_local_page(tmp_path, monkeypatch, capsys, route, env, flags, cookie, expected):
+    from http.client import HTTPConnection
+    from threading import Thread
+
+    def once(http):
+        client = HTTPConnection(*http.server_address, timeout=5)
+        thread = Thread(target=http.handle_request)
+        http.timeout = 5
+        thread.start()
+        try:
+            client.request(
+                "GET", route, headers={"Accept-Language": "ko-KR", "Cookie": cookie}
+            )
+            response = client.getresponse()
+            assert response.status == 200
+            assert response.getheader("Referrer-Policy") == "no-referrer"
+            assert response.getheader("X-Frame-Options") == "DENY"
+            if route == "/icebrewer.svg":
+                assert response.getheader("Content-Type").startswith("image/svg+xml")
+                assert response.read() == Path("icebrewer/icebrewer.svg").read_bytes()
+                return
+            policy = response.getheader("Content-Security-Policy")
+            assert "connect-src 'self'" in policy
+            nonce = policy.split("script-src 'nonce-")[1].split("'")[0]
+            html = response.read().decode()
+            assert f'<html lang="{expected}">' in html
+            if expected == "en":
+                assert not any("가" <= c <= "힣" for c in html)
+            assert "Max-Age=31536000" in html
+            assert f'<script nonce="{nonce}">' in html
+            assert 'rel="icon" href="/icebrewer.svg"' in html
+            assert 'src="/icebrewer.svg"' in html
+            assert "img-src 'self'" in policy
+            assert "<script>" not in html
+            assert " onclick=" not in html
+            if route in ("/", "/jobs", "/connections"):
+                active = "/connections" if route == "/connections" else "/jobs"
+                assert html.count('aria-current="page"') == 1
+                assert f'href="{active}" aria-current="page"' in html
+                assert 'href="/jobs"' in html and 'href="/connections"' in html
+        finally:
+            client.close()
+            thread.join()
+
+    monkeypatch.setattr(server.ThreadingHTTPServer, "serve_forever", once)
+    monkeypatch.setenv("ICEBREWER_LANG", env)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["icebrewer", *(flags or ["ui"]), "--port", "0", "--root", str(tmp_path)],
+    )
+    cli.main()
+    assert "private" not in capsys.readouterr().err
+
+
+def test_editor_json():
+    from email.message import Message
+    from io import BytesIO
+
+    stream = BytesIO(b'{"steps":{}}')
+    headers = Message()
+    headers["Content-Length"] = str(len(stream.getvalue()))
+    assert server.read_body(headers, stream) == {"steps": {}}
+
+
+def test_diagnostic_privacy(monkeypatch):
+    from icebrewer.privacy import diagnostic
+
+    monkeypatch.setenv(
+        "ICEBREWER_CONNECTION_DEMO", "postgres://user:example%21@localhost/demo"
+    )
+    monkeypatch.setenv("ICEBREWER_WEBHOOK_TEAM", "https://example.invalid/receiver")
+    assert diagnostic("connection example!") == "connection [redacted]"
+    assert server.clean({"error": "https://example.invalid/receiver"}) == {
+        "error": "[redacted]"
+    }
+    assert jobs.safe_error("connection example!") == "Step failed"
+
+
+def test_diagnostic_keeps_what_helps(monkeypatch):
+    from icebrewer.privacy import diagnostic
+
+    monkeypatch.setenv(
+        "ICEBREWER_CONNECTION_DEMO", "postgres://admin:p@ss/w?rd@db.example:5432/shop"
+    )
+    shown = diagnostic(
+        "shop.orders: cannot reach postgres://admin:p@ss/w?rd@db.example:5432/shop"
+    )
+    assert "p@ss" not in shown and "w?rd" not in shown
+    for useful in ("shop.orders", "cannot reach", "db.example:5432/shop"):
+        assert useful in shown
+    # Unconfigured credentials are recognized by where they stand.
+    assert diagnostic(
+        "GET https://u:abc@host.example/x?sig=1&token=zz9 "
+        "Authorization: Bearer abcdefgh12345"
+    ) == (
+        "GET https://[redacted]@host.example/x?sig=1&token=[redacted] "
+        "Authorization: Bearer [redacted]"
+    )
+    for plain in (
+        "REST authentication failed, check credentials or renew the token",
+        "Expected s3://bucket/key without credentials or query parameters",
+        "Bearer token expired",
+    ):
+        assert diagnostic(plain) == plain
+    assert server.clean({"errors": ["x?password=hunter22"], "rows": ["a?token=1"]}) == {
+        "errors": ["x?password=[redacted]"],
+        "rows": ["a?token=1"],
+    }
+
+
+def test_short_secrets_leave_names_and_numbers(monkeypatch):
+    from icebrewer.privacy import diagnostic
+
+    monkeypatch.setenv(
+        "ICEBREWER_CONNECTION_DEMO", "postgres://admin:test@127.0.0.1:5432/test"
+    )
+    monkeypatch.setenv("PYICEBERG_CATALOG__DEMO__TOKEN", "1")
+    message = "shop.test_orders: /data/test/test-1.csv line 12, 1.5 rows, administrator"
+    assert diagnostic(message) == message
+    for shown, hidden in (
+        ("password test was refused.", "password [redacted] was refused."),
+        ("password=test dbname=shop", "password=[redacted] dbname=shop"),
+        ("token '1' expired", "token '[redacted]' expired"),
+        (
+            "shop.test_orders: postgres://admin:test@127.0.0.1:5432/test",
+            "shop.test_orders: postgres://[redacted]@127.0.0.1:5432/test",
+        ),
+        ("GET /x?password=test", "GET /x?password=[redacted]"),
+        ("Authorization: Bearer test", "Authorization: Bearer [redacted]"),
+    ):
+        assert diagnostic(shown) == hidden
+
+
+def test_only_secret_profile_values_are_hidden(tmp_path, monkeypatch):
+    from icebrewer.privacy import diagnostic
+
+    credentials = tmp_path / "credentials"
+    credentials.write_text(
+        "[team]\n"
+        "aws_access_key_id = AKIAPROFILE00001\n"
+        "aws_secret_access_key = profile/Secret+key\n"
+        "aws_session_token = profile-session-token\n"
+        "credential_source = Environment\n"
+        "credential_process = /opt/tools/fetch-credentials\n"
+        "web_identity_token_file = /var/run/secrets/token\n"
+    )
+    (tmp_path / ".pyiceberg.yaml").write_text(
+        "catalog:\n"
+        "  team:\n"
+        "    uri: http://127.0.0.1:1\n"
+        "    token: catalog-token-value\n"
+        "    token-expires-in: 3600\n"
+        "    s3.signer: S3V4RestSigner\n"
+        "    s3.signer.endpoint: v1/aws/s3/sign\n"
+        "    s3.secret-access-key: catalog/S3+secret\n"
+        "    credential: client:credential-secret\n"
+        "    rest.sigv4-enabled: true\n"
+        "    header.X-Iceberg-Access-Delegation: vended-credentials\n"
+    )
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(credentials))
+    monkeypatch.setenv("PYICEBERG_HOME", str(tmp_path))
+    plain = (
+        "Environment /opt/tools/fetch-credentials /var/run/secrets/token 3600 "
+        "S3V4RestSigner v1/aws/s3/sign true vended-credentials"
+    )
+    assert diagnostic(plain) == plain
+    for secret in (
+        "AKIAPROFILE00001",
+        "profile/Secret+key",
+        "profile-session-token",
+        "catalog-token-value",
+        "catalog/S3+secret",
+        "credential-secret",
+    ):
+        assert diagnostic("echo " + secret) == "echo [redacted]", secret
+
+
+def test_init_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        sys, "argv", ["icebrewer", "init", "my-pipeline", "--root", str(tmp_path)]
+    )
+    cli.main()
+    project = tmp_path / "my-pipeline"
+    pipeline.read_pipeline(project / "orders.yaml")
+    csv = project / "orders.csv"
+    csv.write_text("local changes")
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert csv.read_text() == "local changes"
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_published_port(tmp_path, monkeypatch, capsys, lang):
+    from http.client import HTTPConnection
+    from threading import Thread
+
+    def once(http):
+        assert http.server_address[0] == "0.0.0.0"
+        browser = "127.0.0.1:18090"
+        for host, origin, expected in [
+            (browser, browser, 200),
+            (browser, "localhost:18090", 403),
+            (browser, "127.0.0.1:18091", 403),
+            ("example.org:18090", "example.org:18090", 403),
+        ]:
+            client = HTTPConnection("127.0.0.1", http.server_port, timeout=5)
+            thread = Thread(target=http.handle_request)
+            thread.start()
+            try:
+                method = "GET" if expected == 200 else "POST"
+                client.request(
+                    method,
+                    "/",
+                    "{}",
+                    {
+                        "Host": host,
+                        "Origin": "http://" + origin,
+                        "Content-Type": "application/json",
+                    },
+                )
+                assert client.getresponse().status == expected
+            finally:
+                client.close()
+                thread.join()
+
+    monkeypatch.setattr(server.ThreadingHTTPServer, "serve_forever", once)
+    monkeypatch.setenv("ICEBREWER_LANG", "" if lang == "en" else lang)
+    server.serve(None, 0, tmp_path, publish_port=18090)
+    err = capsys.readouterr().err
+    assert err.strip() == server.strings(lang)["publishWarning"]
+
+
+@pytest.mark.parametrize("suffix", ["active", "owner"])
+def test_foreign_lock_marker(tmp_path, suffix):
+    folder = tmp_path / ".icebrewer" / "locks"
+    folder.mkdir(parents=True)
+    marker = folder / f"orders.{suffix}"
+    marker.write_text("other-platform")
+    with pytest.raises(RuntimeError, match="already running"):
+        with jobs.lock(tmp_path, "orders"):
+            pytest.fail("foreign marker ignored")
+    assert marker.read_text() == "other-platform"
+    marker.write_text(sys.platform)
+    with jobs.lock(tmp_path, "orders"):
+        assert (folder / "orders.owner").read_text() == sys.platform
+    assert not marker.exists()
+
+
+def test_empty_legacy_marker(tmp_path):
+    folder = tmp_path / ".icebrewer" / "locks"
+    folder.mkdir(parents=True)
+    legacy = folder / "orders.active"
+    legacy.touch()
+    owner = folder / "orders.owner"
+    owner.write_text("other-platform")
+    with pytest.raises(RuntimeError, match="already running"):
+        with jobs.lock(tmp_path, "orders"):
+            pytest.fail("ignored a foreign owner")
+    assert legacy.exists()
+    owner.unlink()
+    with jobs.lock(tmp_path, "orders"):
+        assert not legacy.exists()
+        assert owner.read_text() == sys.platform
+    assert not owner.exists()
+
+
+def test_interrupted_marker_creation(tmp_path, monkeypatch):
+    def interrupt(target, source):
+        assert Path(source).read_text() == sys.platform
+        assert not target.exists()
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "hardlink_to", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            with jobs.lock(tmp_path, "orders"):
+                pytest.fail("unexpected lock")
+    with jobs.lock(tmp_path, "orders"):
+        assert (tmp_path / ".icebrewer/locks/orders.owner").read_text() == sys.platform
+
+
+@pytest.mark.parametrize("elt", [False, True])
+def test_repeat_example(tmp_path, elt):
+    from argparse import Namespace
+    from icebrewer import cli, jobs, storage
+
+    cli.dispatch(Namespace(command="init", directory=".", root=tmp_path, elt=elt))
+    path = tmp_path / "orders.yaml"
+    for _ in range(2):
+        jobs.run(tmp_path, path)
+    data = storage.catalog(tmp_path).load_table("sales.orders").scan().to_arrow()
+    assert sorted(data["id"].to_pylist()) == [1, 3]

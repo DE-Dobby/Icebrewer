@@ -1,0 +1,807 @@
+<style>
+#ins:has(.checks) #columnPicker{display:none}
+.checks{display:grid;gap:8px;margin-top:10px;min-width:0}
+.checks p{margin:0}
+.checksWarn{background:#faf8f6;border-radius:9px;padding:8px 10px;font-size:12.5px;color:var(--mu)}
+.checksStatus{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px}
+.checksStatus .sfNote{padding:0}
+.checks .checksError{color:#b0123f;font-weight:600;overflow-wrap:anywhere}
+.checksRule{border-bottom:1px solid var(--ln);padding:6px 0;min-width:0}
+.checksHead{display:grid;grid-template-columns:minmax(0,1fr) 6.5em auto;gap:6px;align-items:center}
+.checksHead button{border:0;background:none;text-align:left;padding:3px 4px;border-radius:7px;min-width:0}
+.checksHead button:hover,.checksHead button:focus-visible{background:var(--o1)}
+.checksTitle b{display:block;overflow-wrap:anywhere;font-weight:600}
+.checksTitle span{display:block;color:var(--mu);font-size:12px;overflow-wrap:anywhere}
+.checksResult{text-align:right;font-weight:600;font-size:12.5px;color:var(--mu);overflow-wrap:anywhere}
+.checksResult.pass{color:#1f7a46}
+.checksResult.fail{color:#b0123f}
+.checksHead .checksDel{color:var(--mu)!important}
+/* The line says what is missing; a hint from the step frame would break its row. */
+#ins .checksHead .fieldError.frameHint{display:none}
+.checksEdit{margin:6px 0 2px}
+.checksChips{display:flex;flex-wrap:wrap;gap:6px}
+.checks .checksChips button{border:0;border-radius:7px;background:var(--o2);padding:4px 9px;font-weight:600;max-width:100%;overflow-wrap:anywhere;text-align:left}
+.checksValues{max-height:180px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--ln);border-radius:8px;padding:4px;min-height:44px}
+.checksAddValue{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+.checks .checksSuggest{display:grid;gap:4px;justify-items:start}
+.checks .checksSuggest button:not(.checksAdd){border:1px dashed var(--o3);border-radius:8px;background:none;color:var(--od);text-align:left;padding:4px 9px;font-weight:600;max-width:100%;overflow-wrap:anywhere}
+.checks .checksSuggest small{display:block;color:var(--mu);font-weight:400;font-size:12px}
+.checks .checksAdd{justify-self:start;border:0;background:none;color:var(--od);font-weight:600;padding:4px 0}
+.checksKinds{border:1px solid var(--ln);border-radius:10px;padding:4px;box-shadow:0 8px 24px #0000001c}
+.checks .checksKinds button{display:block;width:100%;border:0;background:none;text-align:left;border-radius:6px;padding:5px 8px}
+.checks .checksKinds button:hover,.checks .checksKinds button:focus-visible{background:var(--o1)}
+.checksKinds small{display:block;color:var(--mu)}
+</style>
+<script>
+// The Check step. Rules live where they always did: n.c[0] is unique, n.c[1]
+// is min_rows and n.rules the rest, so drafts, undo and YAML are unchanged.
+const checksKinds=["unique","not_null","values","range","exists_in","min_rows"];
+const checksKindName={unique:"@@checksKindUnique@@",not_null:"@@checksKindNotNull@@",values:"@@checksKindValues@@",
+  range:"@@checksKindRange@@",exists_in:"@@checksKindExists@@",min_rows:"@@checksKindMinRows@@"};
+const checksKindHint={unique:"@@checksHintUnique@@",not_null:"@@checksHintNotNull@@",values:"@@checksHintValues@@",
+  range:"@@checksHintRange@@",exists_in:"@@checksHintExists@@",min_rows:"@@checksHintMinRows@@"};
+const checksConsequence={unique:"@@checksElseUnique@@",not_null:"@@checksElseNotNull@@",values:"@@checksElseValues@@",
+  range:"@@checksElseRange@@",exists_in:"@@checksElseExists@@",min_rows:"@@checksElseMinRows@@"};
+// What the panel shows. Nothing here is part of the job.
+const checksView={key:null,open:null,menu:false,note:"",picker:false,search:"",typing:false,valueSearch:""};
+const checksAnswers=new Map();
+let checksPanel=null, checksTables=null, checksTimer;
+
+// A saved minimum arrives as a number, a typed one as text.
+const checksMin=n=>String(n.c[1][1]??"");
+// Separators may be typed. The job holds plain numbers, the field keeps the text.
+const checksPlain=text=>/^-?\d{1,3}(,\d{3})+(\.\d*)?$/.test(text)?text.replaceAll(",",""):text;
+// Any other comma would split the pair of bounds.
+const checksBound=text=>{const plain=checksPlain(text.trim());return plain.includes(",")?JSON.stringify(plain):plain};
+const checksTyped=new WeakMap();
+const checksShown=(typed,value,encode)=>typed!==undefined&&encode(typed)===value?typed:value;
+const checksNames=text=>columnsFrom(text).filter(x=>typeof x==="string"&&x);
+function checksArgList(arg){
+  return arg.trim() ? tokens(arg).map(literal).map(v=>v?.invalidQuote ?? v?.number ?? v) : [];
+}
+// A text value that would be read as a number, or that holds a comma, is quoted.
+function checksEncode(value,text){
+  if(!text)return String(value);
+  let plain=!!value && !/[,"\r\n]|^\s|\s$/.test(value);
+  if(plain) try{JSON.parse(value);plain=false}catch{}
+  return plain?value:JSON.stringify(value);
+}
+function checksBounds(arg){
+  const parts=arg.trim()?tokens(arg):[];
+  return [0,1].map(i=>parts[i]===undefined||parts[i]==="null"?"":parts[i]);
+}
+
+// One entry per line of the list. A not_null row may hold several columns.
+function checksLines(n){
+  const lines=[];
+  const unique=checksNames(n.c[0][1]);
+  if(n.c[0][1].trim())lines.push({id:"unique",kind:"unique",columns:unique});
+  (n.rules||[]).forEach((rule,index)=>{
+    if(rule.kind!=="not_null"){
+      lines.push({id:rule.kind+":"+index,kind:rule.kind,index,columns:rule.col?[rule.col]:[],arg:rule.arg});
+      return;
+    }
+    const names=rule.col.trim()?checksNames(rule.col):[];
+    if(!names.length)lines.push({id:"not_null:"+index,kind:"not_null",index,columns:[]});
+    for(const [at,name] of names.entries())
+      lines.push({id:"not_null:"+index+":"+at,kind:"not_null",index,at,columns:[name]});
+  });
+  if(checksMin(n).trim())lines.push({id:"min_rows",kind:"min_rows",columns:[],arg:checksMin(n)});
+  return lines;
+}
+function checksWords(line){
+  const column=line.columns[0];
+  if(!column&&line.kind!=="min_rows"&&line.kind!=="unique")return fill("@@checksUnfinished@@",{kind:checksKindName[line.kind]});
+  switch(line.kind){
+    case "unique": return line.columns.length>1
+      ? fill("@@checksLineUniqueSet@@",{columns:line.columns.join(" + ")})
+      : fill("@@checksLineUnique@@",{column:column??""});
+    case "not_null": return fill("@@checksLineNotNull@@",{column});
+    case "min_rows": return fill("@@checksLineMinRows@@",{n:/^\d+$/.test(line.arg)?num(BigInt(line.arg)):line.arg});
+    case "exists_in": return fill(line.arg.trim()?"@@checksLineExists@@":"@@checksUnfinishedOf@@",{column,ref:line.arg,kind:checksKindName.exists_in});
+    case "values": {
+      const values=checksArgList(line.arg);
+      if(!values.length)return fill("@@checksUnfinishedOf@@",{column,kind:checksKindName.values});
+      const shown=values.slice(0,3).map(v=>v===""?"@@checksEmptyText@@":String(v)).join(", ");
+      return fill(values.length>3?"@@checksLineValuesMore@@":"@@checksLineValues@@",{column,values:shown,n:num(values.length)});
+    }
+    case "range": {
+      const [low,high]=checksBounds(line.arg);
+      if(low===""&&high==="")return fill("@@checksUnfinishedOf@@",{column,kind:checksKindName.range});
+      const text=low!==""&&high!==""?"@@checksLineRange@@":low!==""?"@@checksLineAtLeast@@":"@@checksLineAtMost@@";
+      // A bound is a data value, such as a year: shown without separators.
+      return fill(text,{column,low,high});
+    }
+  }
+}
+
+// ---- results ----
+function checksFinished(n){
+  return (n.rules||[]).filter(({kind,col,arg})=>col.trim() && (kind==="not_null"
+    ? columnsFrom(col).every(x=>typeof x==="string"&&x)
+    : arg.trim() && (kind==="exists_in" || !tokens(arg).map(literal).some(v=>v?.invalidQuote!==undefined))));
+}
+// The graph as the engine can read it: unfinished rows are left out.
+function checksGraph(key){
+  const steps=serialize(), n=N[key], s=steps[key];
+  delete s.pendingRules;
+  for(const kind of checksKinds)if(kind!=="unique"&&kind!=="min_rows")delete s[kind];
+  if(typeof s.min_rows==="object")delete s.min_rows;
+  if(s.unique!==undefined && !checksNames(n.c[0][1]).length)delete s.unique;
+  writeRules(s,{rules:checksFinished(n)});
+  return steps;
+}
+function checksAsk(key,want,steps,load){
+  return editorRead("step",{job,revision,steps,key,want,...(load?{load:true}:{})}).catch(e=>({error:e.message}));
+}
+// Answers belong to the exact input and rules that asked for them.
+function checksAnswer(key,want,load=false){
+  const steps=checksGraph(key);
+  const {x,y,name,...rules}=steps[key];
+  if(want==="rules" && !checksKinds.some(kind=>rules[kind]!==undefined))return {empty:true};
+  const signature=JSON.stringify([want,stepSignature(key),want==="rules"?rules:null]);
+  let answer=checksAnswers.get(signature);
+  if(answer && !(load&&answer.data?.deferred))return answer;
+  answer={loading:true};
+  checksAnswers.set(signature,answer);
+  setTimeout(async()=>{
+    if(checksAnswers.get(signature)!==answer)return;
+    // Still the same input and rules after the pause for typing.
+    if(!N[key] || JSON.stringify([want,stepSignature(key),want==="rules"?(({x,y,name,...r})=>r)(checksGraph(key)[key]):null])!==signature){
+      checksAnswers.delete(signature);
+      return;
+    }
+    answer.data=await checksAsk(key,want,steps,load);
+    answer.loading=false;
+    if(checksAnswers.get(signature)===answer)checksRender();
+  },load?0:350);
+  return answer;
+}
+window.addEventListener("stepstale",()=>{
+  checksAnswers.clear();
+  checksTables=null;
+  if(checksPanel?.box.isConnected)checksRender();
+});
+// The rules here read only the new rows. The last run also compared them with
+// the table, so a rule can pass here and still have stopped that run.
+function checksClash(key,kind,columns){
+  return !!N[key]?.record?.checks?.some(c=>!c.ok && c.existing>0 && c.rule===kind &&
+    String(c.columns)===String(columns));
+}
+
+function checksFound(results,line){
+  const column=line.kind==="unique"?line.columns:line.columns[0];
+  return results?.find(r=>r.kind===line.kind && (line.kind==="min_rows"
+    || JSON.stringify([].concat(r.column))===JSON.stringify([].concat(column))));
+}
+function checksExample(example){
+  if(example===undefined||example===null)return "";
+  const show=v=>v===null?"NULL":v===""?"@@checksEmptyText@@":typeof v==="object"?JSON.stringify(v):String(v);
+  return Array.isArray(example)?example.map(show).join(", "):show(example);
+}
+
+// ---- changes ----
+function checksChanged(){
+  stale();
+  // The card counts the rules, and no input event redraws it for a button.
+  renderCards();
+  checksRender();
+}
+function checksClose(){
+  Object.assign(checksView,{open:null,picker:false,search:"",note:"",typing:false,valueSearch:""});
+  delete checksView.table;
+}
+function checksOpen(id,note=""){
+  checksClose();
+  checksView.open=id;
+  checksView.menu=false;
+  checksView.note=note;
+  checksRender();
+}
+function checksRemove(n,line){
+  if(line.kind==="unique")n.c[0][1]="";
+  else if(line.kind==="min_rows")n.c[1][1]="";
+  else {
+    const rule=n.rules[line.index];
+    const names=line.kind==="not_null"?checksNames(rule.col):[];
+    if(names.length>1){
+      names.splice(line.at,1);
+      rule.col=columnText(names);
+    }else n.rules.splice(line.index,1);
+  }
+  checksClose();
+  checksChanged();
+  stepFocus(checksPanel.box,"checks:add");
+}
+function checksAddKind(n,kind){
+  const note="@@checksOneOnly@@";
+  if(kind==="unique" && n.c[0][1].trim())return checksOpen("unique",note);
+  if(kind==="min_rows" && checksMin(n).trim())return checksOpen("min_rows","@@checksOneMin@@");
+  if(kind==="unique"||kind==="min_rows"){
+    checksOpen(kind);
+  }else{
+    let index=n.rules.findIndex(r=>r.kind===kind&&!r.col.trim());
+    if(index<0){
+      index=n.rules.push({kind,col:"",arg:""})-1;
+      stale();
+      renderCards();
+    }
+    checksOpen(kind+":"+index);
+  }
+  checksView.picker=kind!=="min_rows";
+  checksRender();
+  (checksPanel.box.querySelector(".checksEdit .sfPop input")||checksPanel.box.querySelector(".checksEdit input"))?.focus();
+}
+function checksPickColumn(n,line,column){
+  checksView.picker=false;
+  checksView.search="";
+  const name=column.name;
+  if(line.kind==="unique"){
+    const names=checksNames(n.c[0][1]);
+    if(!names.includes(name))names.push(name);
+    n.c[0][1]=columnText(names);
+    n.listKey=names.length>1;
+    return checksChanged();
+  }
+  // One rule of a kind per column. Never overwrite the one that is there.
+  const taken=checksLines(n).find(l=>l.kind===line.kind&&l.index!==line.index&&l.columns[0]===name);
+  if(taken){
+    if(!n.rules[line.index].col.trim()){
+      n.rules.splice(line.index,1);
+      stale();
+      if(taken.index>line.index){
+        const moved=taken.index-1;
+        taken.id=taken.id.replace(/^(\w+):\d+/,"$1:"+moved);
+      }
+    }
+    return checksOpen(taken.id,fill("@@checksTaken@@",{column:name}));
+  }
+  const rule=n.rules[line.index];
+  if(line.kind==="not_null"){
+    const names=checksNames(rule.col);
+    names[line.at??0]=name;
+    rule.col=columnText(names);
+    checksView.open="not_null:"+line.index+":"+(line.at??0);
+  }else{
+    if(rule.col!==name && line.kind!=="exists_in")rule.arg="";
+    rule.col=name;
+  }
+  checksChanged();
+}
+
+// ---- editors ----
+// The hooks the page uses to focus a rule's field, on the open editor only.
+function checksMark(node,line,field){
+  if(line.kind==="unique")node.dataset.c="0";
+  else Object.assign(node.dataset,{rule:line.index,field});
+  return node;
+}
+// Fixing a failed run opens the rule that broke.
+function checksReveal(key,check){
+  const line=checksLines(N[key]).find(l=>l.kind===check.rule&&(l.kind==="min_rows"||l.kind==="unique"
+    ||!check.columns?.length||check.columns.includes(l.columns[0])));
+  if(line)checksOpen(line.id);
+  else if(check.rule==="unique"||check.rule==="min_rows")checksOpen(check.rule);
+}
+function checksPicker(n,line,columns,value){
+  const {button,pop}=columnPicker({columns,value,open:checksView.picker,search:checksView.search,
+    label:"@@column@@",id:"checks:col:"+(line.index??line.kind),
+    onOpen:open=>{checksView.picker=open;checksRender();if(open)checksPanel.box.querySelector(".checksEdit .sfPop input")?.focus()},
+    onSearch:text=>checksView.search=text,
+    onPick:column=>{checksPickColumn(n,line,column);stepFocus(checksPanel.box,"checks:col:"+(line.index??line.kind))}});
+  checksMark(button,line,"col");
+  return pop?[button,pop]:[button];
+}
+const checksNumeric=c=>["int","float","decimal"].includes(columnKind(c.type));
+const checksListable=c=>["int","float","decimal","text","bool"].includes(columnKind(c.type));
+function checksInput(id,label,value,change,attrs={}){
+  const input=document.createElement("input");
+  input.value=value;
+  input.dataset.f=id;
+  input.setAttribute("aria-label",label);
+  input.placeholder=label;
+  input.autocomplete="off";
+  for(const [k,v] of Object.entries(attrs))input.setAttribute(k,v);
+  input.oninput=()=>change(input.value);
+  return input;
+}
+function checksValuesEditor(key,n,line,column){
+  const rule=n.rules[line.index], text=columnKind(column.type)==="text";
+  const chosen=checksArgList(rule.arg).map(String);
+  const set=values=>{
+    rule.arg=values.map(v=>checksEncode(v,text)).join(", ");
+    checksChanged();
+  };
+  const parts=[];
+  if(chosen.length){
+    const chips=document.createElement("div");
+    chips.className="checksChips";
+    chips.append(...chosen.map((value,i)=>{
+      const chip=stepButton((value===""?"@@checksEmptyText@@":value)+" ✕","","checks:chip:"+i,()=>set(chosen.filter((_,at)=>at!==i)));
+      chip.setAttribute("aria-label",fill("@@checksRemoveValue@@",{value}));
+      return chip;
+    }));
+    parts.push(chips);
+  }
+  const search=checksInput("checks:values","@@checksFindValue@@",checksView.valueSearch,v=>{
+    checksView.valueSearch=v;
+    clearTimeout(checksTimer);
+    checksTimer=setTimeout(checksRender,250);
+  },{type:"search"});
+  const list=document.createElement("div");
+  list.className="checksValues";
+  const signature=JSON.stringify(["values",stepSignature(key),rule.col,checksView.valueSearch]);
+  let answer=checksAnswers.get(signature);
+  const read=load=>{
+    const next={loading:true,data:answer?.data};
+    checksAnswers.set(signature,next);
+    stepAsk(key,{mode:"values",column:rule.col,search:checksView.valueSearch,...(load?{load:true}:{})})
+      .catch(e=>({error:e.message})).then(data=>{
+        Object.assign(next,{loading:false,data});
+        if(checksAnswers.get(signature)===next)checksRender();
+      });
+    return next;
+  };
+  answer??=read(false);
+  const data=answer.data;
+  if(answer.loading&&!data)list.append(stepNote("@@fieldReading@@"));
+  else if(data?.deferred)list.append(stepNote("@@checksValuesLater@@"),
+    stepButton("@@checksReadValues@@","bt","checks:readValues",()=>{answer=read(true);checksRender()}));
+  else if(data?.error){
+    const error=stepNote(data.error);
+    error.classList.add("checksError");
+    list.append(error);
+  }else if(data){
+    for(const [value,count] of data.values){
+      const label=document.createElement("label");
+      label.className="sfOption";
+      const box=document.createElement("input");
+      box.type="checkbox";
+      box.checked=chosen.includes(value);
+      box.dataset.f="checks:value:"+value;
+      box.onchange=()=>set(box.checked?[...chosen,value]:chosen.filter(v=>v!==value));
+      const name=document.createElement("span");
+      name.textContent=value;
+      name.title=value;
+      const small=document.createElement("small");
+      small.textContent=fill("@@checksTimes@@",{n:num(count)});
+      label.append(box,name,small);
+      list.append(label);
+    }
+    if(!data.values.length)list.append(stepNote("@@checksNoValues@@"));
+    else if(data.distinct>data.values.length)list.append(stepNote(fill("@@checksMoreValues@@",{n:num(data.distinct)})));
+    if(data.blank)list.append(stepNote(fill(text?"@@checksBlankText@@":"@@checksBlank@@",{n:num(data.blank)})));
+  }
+  parts.push(search,list);
+  // A value the data does not hold yet can still be allowed.
+  const add=document.createElement("div");
+  add.className="checksAddValue";
+  const typed=checksMark(checksInput("checks:typed","@@checksTypeValue@@","",()=>{}),line,"arg");
+  const push=()=>{
+    const value=typed.value;
+    if(value&&!chosen.includes(value)){typed.value="";set([...chosen,value])}
+    stepFocus(checksPanel.box,"checks:typed");
+  };
+  typed.onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing){e.preventDefault();push()}};
+  add.append(typed,stepButton("@@checksAddValue@@","bt","checks:typedAdd",push));
+  parts.push(add);
+  return parts;
+}
+function checksReference(n,line,column){
+  const rule=n.rules[line.index];
+  const parts=[];
+  const write=ref=>{rule.arg=ref;checksChanged()};
+  if(checksTables===null){
+    checksTables={loading:true};
+    const asked=checksTables;
+    editorRead("tables",{}).then(data=>{asked.data=data},e=>{asked.data={error:e.message}}).then(()=>{
+      asked.loading=false;
+      if(checksTables===asked)checksRender();
+    });
+  }
+  // The engine reads namespace.table.column, and never a table this job loads.
+  const loaded=new Set(Object.values(N).filter(m=>m.t==="load").map(m=>m.c[0][1]));
+  const choices=(checksTables.data?.tables||[])
+    .filter(t=>t.selectable!==false&&!t.schema.includes("."))
+    .map(t=>t.schema+"."+t.name).filter(name=>!name.slice(name.indexOf(".")+1).includes(".")&&!loaded.has(name));
+  const dot=rule.arg.lastIndexOf(".");
+  const [table,refColumn]=dot>0?[rule.arg.slice(0,dot),rule.arg.slice(dot+1)]:["",""];
+  if(checksView.table===undefined)checksView.table=table;
+  const listed=choices.length && (!rule.arg || choices.includes(table));
+  if(!listed||checksView.typing){
+    if(checksTables.loading)parts.push(stepNote("@@checksReadingTables@@"));
+    else if(!choices.length)parts.push(stepNote("@@checksNoTables@@"));
+    parts.push(checksMark(checksInput("checks:arg:"+line.index,"@@checksRefHint@@",rule.arg,v=>rule.arg=v,{spellcheck:"false"}),line,"arg"));
+    if(listed)parts.push(stepButton("@@checksChoose@@","sfLink","checks:choose",()=>{checksView.typing=false;checksRender()}));
+    return parts;
+  }
+  const select=(id,label,options,value,change)=>{
+    const node=document.createElement("select");
+    node.dataset.f=id;
+    node.setAttribute("aria-label",label);
+    node.append(new Option(label,""),...options.map(([v,t,off])=>{const o=new Option(t,v);o.disabled=!!off;return o}));
+    node.value=value;
+    node.onchange=()=>change(node.value);
+    return node;
+  };
+  const chosen=checksView.table||table;
+  parts.push(select("checks:table","@@checksChooseTable@@",choices.map(c=>[c,c]),chosen,value=>{
+    checksView.table=value;
+    if(value!==table)write("");
+    else checksRender();
+  }));
+  if(chosen){
+    const signature="table:"+chosen;
+    let answer=checksAnswers.get(signature);
+    if(!answer){
+      answer={loading:true};
+      checksAnswers.set(signature,answer);
+      editorRead("table",{name:chosen}).catch(e=>({error:e.message})).then(data=>{
+        Object.assign(answer,{loading:false,data});
+        checksRender();
+      });
+    }
+    if(answer.data?.error){
+      const error=stepNote(answer.data.error);
+      error.classList.add("checksError");
+      parts.push(error);
+    }
+    const columns=(answer.data?.columns||[]).filter(c=>!c.name.includes("."));
+    parts.push(checksMark(select("checks:arg:"+line.index,"@@checksChooseRefColumn@@",
+      columns.map(c=>[c.name,c.name+" · "+typeName(c.type)]),chosen===table?refColumn:"",value=>write(value?chosen+"."+value:"")),line,"arg"));
+  }else parts.push(checksMark(select("checks:arg:"+line.index,"@@checksChooseRefColumn@@",[],"",()=>{}),line,"arg"));
+  parts.push(stepButton("@@checksType@@","sfLink","checks:type",()=>{checksView.typing=true;checksRender();stepFocus(checksPanel.box,"checks:arg:"+line.index)}));
+  return parts;
+}
+function checksEditor(key,n,line,info){
+  const card=document.createElement("div");
+  card.className="sfCard checksEdit sf";
+  const columns=info.columns;
+  if(checksView.note)card.append(stepNote(checksView.note));
+  if(line.kind==="min_rows"){
+    const typed=checksShown(checksTyped.get(n.c[1]),checksMin(n),v=>checksPlain(v.trim()));
+    card.append(checksInput("checks:min","@@checksMinLabel@@",typed,()=>{},{inputmode:"numeric","data-c":"1"}));
+    if(checksMin(n)&&!/^\d+$/.test(checksMin(n))){
+      const error=stepNote("@@badMin@@");
+      error.classList.add("checksError");
+      card.append(error);
+    }
+    return card;
+  }
+  // Without a column list the name is typed.
+  if(!columns){
+    if(info.deferred)card.append(stepNote("@@checksColumnsLater@@"),
+      stepButton("@@checksReadColumns@@","bt","checks:readColumns",()=>{stepInfo(key,checksRender,0,true);checksRender()}));
+    else if(info.loading)card.append(stepNote("@@fieldReading@@"));
+    else card.append(stepNote(info.error||"@@checksNoColumns@@"));
+  }
+  const picker=(list,value)=>{
+    if(columns){card.append(...checksPicker(n,line,list,value));return}
+    if(line.kind==="unique")card.append(checksInput("checks:col:unique","@@column@@",n.c[0][1],v=>{n.c[0][1]=v;n.listKey=false},{"data-c":"0"}));
+    else {
+      const rule=n.rules[line.index];
+      card.append(checksMark(checksInput("checks:col:"+line.index,"@@column@@",rule.col,v=>rule.col=v),line,"col"));
+    }
+  };
+  if(line.kind==="unique"){
+    const names=checksNames(n.c[0][1]);
+    if(names.length&&columns){
+      const chips=document.createElement("div");
+      chips.className="checksChips";
+      chips.append(...names.map((name,i)=>{
+        const chip=stepButton(name+" ✕","","checks:key:"+i,()=>{
+          names.splice(i,1);
+          n.c[0][1]=columnText(names);
+          n.listKey=names.length>1;
+          if(!names.length)checksClose();
+          checksChanged();
+        });
+        chip.setAttribute("aria-label",fill("@@checksRemoveValue@@",{value:name}));
+        return chip;
+      }));
+      card.append(chips);
+    }
+    picker(columns?.filter(c=>!names.includes(c.name)),"");
+    card.append(stepNote(names.length>1?"@@checksUniqueTogether@@":"@@checksUniqueMore@@"));
+    return card;
+  }
+  const rule=n.rules[line.index];
+  const value=line.columns[0]||"";
+  if(line.kind==="not_null"){
+    picker(columns,value);
+    return card;
+  }
+  if(line.kind==="range"){
+    picker(columns?.filter(checksNumeric),value);
+    if(rule.col){
+      const pair=document.createElement("div");
+      pair.className="sfPair";
+      pair.append(...["@@checksLow@@","@@checksHigh@@"].map((label,side)=>{
+        const shown=checksShown(checksTyped.get(rule)?.[side],checksBounds(rule.arg)[side],checksBound);
+        const input=checksInput(side?"checks:high":"checks:arg:"+line.index,label,shown,v=>{
+          const typed=checksTyped.get(rule)??[];
+          typed[side]=v;
+          checksTyped.set(rule,typed);
+          const bounds=checksBounds(rule.arg);
+          bounds[side]=checksBound(v);
+          rule.arg=bounds[0]===""&&bounds[1]===""?"":bounds.map(x=>x===""?"null":x).join(", ");
+        },{inputmode:"decimal"});
+        return side?input:checksMark(input,line,"arg");
+      }));
+      card.append(pair,stepNote("@@checksRangeNote@@"));
+    }
+    return card;
+  }
+  if(line.kind==="values"){
+    picker(columns?.filter(checksListable),value);
+    const column=columns?.find(c=>c.name===rule.col);
+    if(column&&checksListable(column))card.append(...checksValuesEditor(key,n,line,column));
+    else if(rule.col)card.append(checksMark(checksInput("checks:arg:"+line.index,"@@listHint@@",rule.arg,v=>rule.arg=v),line,"arg"));
+    return card;
+  }
+  picker(columns,value);
+  if(rule.col)card.append(...checksReference(n,line,columns?.find(c=>c.name===rule.col)));
+  return card;
+}
+
+// ---- panel ----
+// Answers arrive while someone types. The focused field is never replaced, so
+// composition and its own undo go on. Everything around it is drawn again.
+function checksKeep(old,next,field,id){
+  const mine=[...old.children].find(c=>c.contains(field));
+  const found=next.querySelector(`[data-f="${CSS.escape(id)}"]`);
+  const theirs=[...next.children].find(c=>c.contains(found));
+  if(!mine||!theirs||mine.tagName!==theirs.tagName)return false;
+  if(mine!==field&&!checksKeep(mine,theirs,field,id))return false;
+  const fresh=[...next.children], at=fresh.indexOf(theirs);
+  while(mine.previousSibling)mine.previousSibling.remove();
+  while(mine.nextSibling)mine.nextSibling.remove();
+  mine.before(...fresh.slice(0,at));
+  mine.after(...fresh.slice(at+1));
+  return true;
+}
+function checksSuggestions(key,n,lines){
+  const answer=checksAnswer(key,"suggest");
+  const rules=(answer.data?.rules||[]).filter(s=>!lines.some(l=>l.kind===s.kind &&
+    (s.kind==="min_rows"||s.kind==="unique"||l.columns[0]===[].concat(s.column)[0])));
+  if(!rules.length)return [];
+  const head=document.createElement("p");
+  head.innerHTML='<b>@@checksSuggested@@</b> <span class="mu">@@checksSoFar@@</span>';
+  const list=document.createElement("div");
+  list.className="checksSuggest";
+  list.append(...rules.slice(0,checksView.all?8:3).map((suggestion,i)=>{
+    const names=[].concat(suggestion.column??[]);
+    const value=suggestion.value;
+    const text=checksInfoType(key,names[0])==="text";
+    const arg=suggestion.kind==="values"?[].concat(value).map(v=>checksEncode(v,typeof v==="string"&&text!==false)).join(", ")
+      :suggestion.kind==="range"?[].concat(value).map(v=>v===null?"null":v).join(", ")
+      :suggestion.kind==="exists_in"?String(value):suggestion.kind==="min_rows"?String(value):"";
+    const words=checksWords({kind:suggestion.kind,columns:names,arg});
+    const button=stepButton("+ "+words,"","checks:suggest:"+i,()=>{
+      if(suggestion.kind==="unique"){n.c[0][1]=columnText(names);n.listKey=names.length>1}
+      else if(suggestion.kind==="min_rows")n.c[1][1]=arg;
+      else n.rules.push({kind:suggestion.kind,col:suggestion.kind==="not_null"?columnText([names[0]]):names[0],arg});
+      checksClose();
+      checksChanged();
+      stepFocus(checksPanel.box,"checks:add");
+    });
+    const why=document.createElement("small");
+    why.textContent=suggestion.reason||"";
+    button.append(why);
+    return button;
+  }));
+  if(rules.length>3&&!checksView.all)list.append(stepButton(fill("@@checksMoreSuggestions@@",{n:num(Math.min(rules.length,8)-3)}),"checksAdd","checks:allSuggestions",()=>{
+    checksView.all=true;
+    checksRender();
+    stepFocus(checksPanel.box,"checks:suggest:3");
+  }));
+  return [head,list];
+}
+const checksInfoType=(key,name)=>{
+  const column=stepInfo(key,checksRender).columns?.find(c=>c.name===name);
+  return column?columnKind(column.type):undefined;
+};
+function checksRender(){
+  if(!checksPanel?.box.isConnected)return;
+  const {key,box}=checksPanel, n=N[key];
+  if(!n||sel!==key)return;
+  const focused=box.contains(document.activeElement)?document.activeElement:null;
+  const id=focused?.dataset.f, start=focused?.selectionStart, end=focused?.selectionEnd;
+  const connected=!!stepParent(key);
+  const info=connected?stepInfo(key,checksRender):{columns:null};
+  const lines=checksLines(n);
+  const open=checksView.open;
+  // A rule being added has no line of its own until it says something.
+  if((open==="unique"||open==="min_rows")&&!lines.some(l=>l.id===open))
+    lines.push({id:open,kind:open,columns:[],arg:"",pending:true});
+  const answer=connected?checksAnswer(key,"rules"):{empty:true};
+  const data=answer.data;
+  const parts=[];
+  const warn=document.createElement("p");
+  warn.className="checksWarn";
+  warn.textContent="@@checksStops@@";
+  const heading=document.createElement("p");
+  heading.className="sfHead";
+  heading.id="checksHeading";
+  heading.textContent="@@checksTitle@@";
+  parts.push(heading,warn);
+  const status=document.createElement("div");
+  status.className="checksStatus";
+  status.setAttribute("role","status");
+  const say=(text,error)=>{const note=stepNote(text);if(error){note.classList.add("checksError");note.textContent="✕ "+text}status.append(note)};
+  if(!connected)say("@@checksConnect@@");
+  else if(data?.deferred){
+    say("@@checksLater@@");
+    status.append(stepButton("@@checksCount@@","bt","checks:count",()=>{
+      checksAnswer(key,"rules",true);
+      checksAnswer(key,"suggest",true);
+      checksRender();
+    }));
+  }else if(data?.error)say(data.error,true);
+  else if(data){
+    const failed=data.rules.filter(r=>!r.ok).length;
+    const clash=!failed && lines.some(l=>!l.pending && checksClash(key,l.kind,l.columns));
+    say(fill(data.partial?"@@checksReadSoFar@@":"@@checksReadAll@@",{rows:num(data.rows??0)})+" · "+
+      (failed?fill("@@checksFailedCount@@",{n:num(failed)}):clash?"@@checksClash@@":"@@checksAllPass@@"),clash);
+  }else if(!answer.empty)say("@@checksChecking@@");
+  parts.push(status);
+  const list=document.createElement("div");
+  list.setAttribute("role","list");
+  for(const line of lines){
+    const row=document.createElement("div");
+    row.className="checksRule";
+    row.setAttribute("role","listitem");
+    row.dataset.kind=line.kind;
+    const head=document.createElement("div");
+    head.className="checksHead";
+    const words=line.pending?checksKindName[line.kind]:checksWords(line);
+    const found=line.pending?null:checksFound(data?.rules,line);
+    const title=stepButton("","checksTitle","checks:line:"+line.id,()=>{
+      if(checksView.open===line.id){checksClose();checksRender()}
+      else checksOpen(line.id);
+    });
+    title.setAttribute("aria-expanded",open===line.id);
+    const name=document.createElement("b"), under=document.createElement("span");
+    name.textContent=words;
+    const example=found&&!found.ok?checksExample(found.example):"";
+    // Broken rows speak for themselves. Otherwise say why the rule cannot run.
+    const gone=found&&!found.ok&&info.columns&&line.columns.find(c=>!info.columns.some(x=>x.name===c));
+    under.textContent=gone?fill("@@checksMissing@@",{column:gone})
+      :found&&!found.ok&&!found.bad&&line.kind!=="min_rows"&&found.error ? found.error
+      :example?fill("@@checksExample@@",{value:example}):checksConsequence[line.kind];
+    under.title=under.textContent;
+    title.append(name,under);
+    const result=document.createElement("span");
+    result.className="checksResult";
+    if(found?.ok && checksClash(key,line.kind,line.columns)){result.classList.add("fail");result.textContent="✕ @@checksClashShort@@"}
+    else if(found?.ok){result.classList.add("pass");result.textContent="✓ @@checksPassed@@"}
+    else if(found){
+      result.classList.add("fail");
+      result.textContent="✕ "+(line.kind==="min_rows"
+        ? fill(data.rows===1?"@@checksRowsOnlyOne@@":"@@checksRowsOnly@@",{n:num(data.rows??0)})
+        : found.bad?fill("@@checksBadRows@@",{n:num(found.bad)}):"@@checksFailed@@");
+    }else result.textContent=answer.loading&&!line.pending?"…":"—";
+    const remove=stepButton("✕","checksDel","checks:remove:"+line.id,()=>{
+      if(line.pending){checksClose();checksRender()}else checksRemove(n,line);
+    });
+    remove.setAttribute("aria-label",fill("@@checksRemoveRule@@",{rule:words}));
+    remove.title="@@fieldRemove@@";
+    if(line.index!==undefined)remove.dataset.drop=line.index;
+    head.append(title,result,remove);
+    row.append(head);
+    if(open===line.id)row.append(checksEditor(key,n,line,info));
+    list.append(row);
+  }
+  parts.push(list);
+  if(!lines.length)parts.push(stepNote("@@checksNone@@"));
+  if(connected)parts.push(...checksSuggestions(key,n,lines));
+  const add=stepButton("+ @@rulesPlus@@","checksAdd","checks:add",()=>{
+    checksView.menu=!checksView.menu;
+    checksRender();
+    if(checksView.menu)checksPanel.box.querySelector(".checksKinds button").focus();
+  });
+  add.setAttribute("aria-expanded",checksView.menu);
+  parts.push(add);
+  if(checksView.menu){
+    const menu=document.createElement("div");
+    menu.className="checksKinds";
+    menu.append(...checksKinds.map(kind=>{
+      const item=stepButton(checksKindName[kind],"","checks:kind:"+kind,()=>checksAddKind(n,kind));
+      const hint=document.createElement("small");
+      const held=(kind==="unique"&&n.c[0][1].trim())||(kind==="min_rows"&&checksMin(n).trim());
+      hint.textContent=held?"@@checksHeld@@":checksKindHint[kind];
+      item.append(hint);
+      return item;
+    }));
+    menu.onkeydown=e=>{
+      const items=[...menu.querySelectorAll("button")], at=items.indexOf(document.activeElement);
+      if(e.key==="Escape"){e.preventDefault();e.stopPropagation();checksView.menu=false;checksRender();stepFocus(box,"checks:add")}
+      if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+        e.preventDefault();
+        items[(at+(e.key==="ArrowDown"?1:items.length-1))%items.length].focus();
+      }
+    };
+    parts.push(menu);
+  }
+  const scroll=box.querySelector(".checksValues")?.scrollTop;
+  const drawn=document.createElement("div");
+  drawn.append(...parts);
+  const typing=id&&focused.matches("input:not([type=checkbox])");
+  if(!typing||!checksKeep(box,drawn,focused,id))box.replaceChildren(...drawn.children);
+  if(scroll&&box.querySelector(".checksValues"))box.querySelector(".checksValues").scrollTop=scroll;
+  if(id){
+    const next=box.querySelector(`[data-f="${CSS.escape(id)}"]`);
+    if(next!==focused){
+      next?.focus({preventScroll:true});
+      if(next&&start!=null&&next.selectionStart!=null)next.setSelectionRange(start,end);
+    }
+  }
+}
+stepEditors.chk=(panel,n)=>{
+  const key=sel;
+  n.rules??=[];
+  if(checksView.key!==key){
+    checksView.key=key;
+    checksView.all=false;
+    checksClose();
+    checksView.menu=false;
+  }
+  // These generic fields are replaced by the list.
+  for(const field of panel.querySelectorAll("[data-c]"))field.closest("label").remove();
+  for(const rule of panel.querySelectorAll(".rule"))rule.remove();
+  panel.querySelector("#addRule")?.closest(".fs").remove();
+  const box=document.createElement("div");
+  box.className="checks sf";
+  panel.querySelector(".fs").after(box);
+  checksPanel={key,box};
+  // Typing updates the sentence and the result without rebuilding the field.
+  box.addEventListener("input",e=>{
+    // Runs after the page's own handler has stored the text as typed.
+    if(e.target.dataset.f==="checks:min"){
+      checksTyped.set(n.c[1],e.target.value);
+      n.c[1][1]=checksPlain(e.target.value.trim());
+    }
+    if(!e.target.dataset.f||["checks:values","checks:typed"].includes(e.target.dataset.f)||e.target.type==="search"||e.isComposing)return;
+    clearTimeout(checksTimer);
+    checksTimer=setTimeout(checksRender,500);
+  });
+  checksRender();
+};
+stepProblems.chk=(key,n)=>{
+  const open=(id,f,message)=>{
+    Object.assign(checksView,{key,open:id,menu:false,picker:false,note:""});
+    return {selector:`[data-f="${f}"]`,message};
+  };
+  const again=duplicateRule(n);
+  if(again>=0)return open(n.rules[again].kind+":"+again,"checks:line:"+n.rules[again].kind+":"+again,"@@duplicateRule@@");
+  if(n.c[0][1].trim()&&columnsFrom(n.c[0][1]).some(x=>typeof x!=="string"||!x))
+    return open("unique","checks:col:unique","@@badString@@".replace("{key}",ruleLabels.unique));
+  for(const [i,{kind,col,arg}] of (n.rules||[]).entries()){
+    const id=kind+":"+i+(kind==="not_null"&&col.trim()?":0":"");
+    if(!col.trim())return open(id,"checks:col:"+i,"@@checksNeedColumn@@");
+    if(kind!=="not_null" && (!arg.trim() || kind!=="exists_in"&&tokens(arg).map(literal).some(v=>v?.invalidQuote!==undefined)))
+      return open(id,kind==="values"?"checks:typed":"checks:arg:"+i,fill("@@checksNeedValue@@",{rule:checksKindName[kind]}));
+  }
+  if(checksMin(n) && !/^\d+$/.test(checksMin(n)))return open("min_rows","checks:min","@@badMin@@");
+  if(!n.c[0][1].trim() && !checksMin(n).trim() && !(n.rules||[]).length)
+    return {selector:'[data-f="checks:add"]',message:"@@checksNone@@"};
+};
+// The shared step frame may load after this file.
+document.addEventListener("DOMContentLoaded",()=>{
+  if(typeof stepFields==="undefined")return;
+  stepFields.chk=(key,n)=>{
+    // Only the open rule has fields on screen; a closed one is marked on its line.
+    const at=(rule,index,field)=>checksView.open?.startsWith(rule.kind+":"+index)
+      ? `[data-rule="${index}"][data-field="${field}"]`
+      : `[data-f^="checks:line:${rule.kind}:${index}"]`;
+    const list=[{at:'[data-f="checks:add"]',label:"@@checksTitle@@",message:"@@checksNone@@",tag:"#checksHeading",
+      empty:!n.c[0][1].trim()&&!checksMin(n).trim()&&!(n.rules||[]).length}];
+    (n.rules||[]).forEach((rule,i)=>{
+      for(const part of rule.kind==="not_null"?["col"]:["col","arg"])
+        list.push({at:at(rule,i,part),label:checksKindName[rule.kind],empty:!rule[part].trim(),
+          message:part==="col"?"@@checksNeedColumn@@":fill("@@checksNeedValue@@",{rule:checksKindName[rule.kind]})});
+    });
+    return list;
+  };
+});
+</script>

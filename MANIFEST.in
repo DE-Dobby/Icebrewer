@@ -1,0 +1,4 @@
+include README.md README.ko.md CHANGELOG.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md ROADMAP.md
+include docs/releasing.md
+include tests/conftest.py
+include docs/media/orders-en.webp docs/media/jobs.png docs/media/editor.png

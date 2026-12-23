@@ -1,0 +1,15 @@
+name: Raw orders and customers
+
+collect:
+  orders: daily_orders.csv
+
+  customers: customers.csv
+
+serve:
+  raw.orders:
+    from: orders
+    mode: overwrite
+
+  raw.customers:
+    from: customers
+    mode: overwrite

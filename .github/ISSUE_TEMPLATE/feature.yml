@@ -1,0 +1,15 @@
+name: Feature request
+description: Describe a task you want to do in Icebrewer.
+body:
+  - type: textarea
+    attributes:
+      label: What are you trying to do?
+      description: Give a small example with made-up data.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What would help?
+      description: Include any workaround you use today.
+    validations:
+      required: true

@@ -1,0 +1,463 @@
+"""Per-run process memory budget. Native calls can overshoot between checks."""
+
+import fcntl
+import gc
+import os
+import re
+import threading
+import traceback
+from contextlib import contextmanager
+from contextvars import ContextVar
+from decimal import Decimal
+from pathlib import Path
+
+import psutil
+
+from .state import Changed, content, digest, state_path
+
+_override = ContextVar("memory_override", default=None)
+_name = ContextVar("step_name", default=None)
+_active = ContextVar("memory_meter", default=None)
+# Runs come first. Editor counts in this process give way to them.
+_gate = threading.Condition()
+_running = _counting = 0
+_yields = ContextVar("yields_to_runs", default=False)
+# A run does not wait longer than this for a count to reach its next check.
+_GIVE_WAY = 60
+_UNITS = {"mb": 10**6, "gb": 10**9, "mib": 2**20, "gib": 2**30}
+
+
+def total_memory(base=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")):
+    total = psutil.virtual_memory().total
+    # Container namespaces may expose only the root. On a host also inspect
+    # the process's leaf and all ancestors, since a parent can be tighter.
+    files = {
+        base / "memory.max",
+        base / "memory/memory.limit_in_bytes",
+        base / "memory.limit_in_bytes",
+    }
+    try:
+        lines = membership.read_text().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        fields = line.split(":", 2)
+        if len(fields) != 3 or ".." in Path(fields[2]).parts:
+            continue
+        if fields[1] == "":
+            root, name = base, "memory.max"
+        elif "memory" in fields[1].split(","):
+            root, name = base / "memory", "memory.limit_in_bytes"
+        else:
+            continue
+        path = root
+        for part in Path(fields[2].lstrip("/")).parts:
+            path /= part
+            files.add(path / name)
+    for path in files:
+        try:
+            value = int(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if value > 0:
+            total = min(total, value)
+    return total
+
+
+def parse(value, total):
+    if isinstance(value, str) and value.strip().lower() == "auto":
+        return total * 7 // 10
+    match = isinstance(value, str) and re.fullmatch(
+        r"([0-9]+(?:\.[0-9]+)?)\s*(Mi?B|Gi?B)", value.strip(), re.I
+    )
+    if not match or len(value) > 64:
+        raise ValueError("Use auto or a positive memory limit in MB, GB, MiB or GiB")
+    size = int(Decimal(match[1]) * _UNITS[match[2].lower()])
+    if size < 1 or size > total:
+        raise ValueError(f"Memory limit must be positive and at most {total} bytes")
+    return size
+
+
+@contextmanager
+def override(value):
+    token = _override.set(value)
+    try:
+        yield
+    finally:
+        _override.reset(token)
+
+
+def current_override():
+    return _override.get()
+
+
+def settings(root, *, save=False, value=None, expected=None):
+    path = state_path(root, "memory.txt")
+    total = total_memory()
+    if save:
+        from .pipeline import atomic
+
+        parse(value, total)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        value = "auto" if value.strip().lower() == "auto" else value.strip()
+        with state_path(root, "memory.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if expected is not None and expected != digest(content(path)):
+                raise Changed("stateChanged")
+            atomic(path, value + "\n")
+    data = content(path)
+    saved = data.decode().strip() if data is not None else "auto"
+    source, selected = ("auto" if saved.lower() == "auto" else "saved"), saved
+    if _override.get() is not None:
+        source, selected = "cli", _override.get()
+    elif "ICEBREWER_MEMORY" in os.environ:
+        source, selected = "env", os.environ["ICEBREWER_MEMORY"]
+    return dict(
+        revision=digest(data),
+        total_bytes=total,
+        saved=saved,
+        source=source,
+        limit_bytes=parse(selected, total),
+    )
+
+
+class LimitExceeded(ValueError):
+    pass
+
+
+class RunStarted(BaseException):
+    """A run needs the memory a count was using. No step error handler takes it."""
+
+
+def busy():
+    return _running > 0
+
+
+@contextmanager
+def running():
+    """Start once the counts already going have let their memory go."""
+    global _running
+    with _gate:
+        _running += 1
+    try:
+        with _gate:
+            _gate.wait_for(lambda: not _counting, timeout=_GIVE_WAY)
+        yield
+    finally:
+        with _gate:
+            _running -= 1
+
+
+@contextmanager
+def yielding():
+    """Stop with ``RunStarted`` at the next memory check once a run begins."""
+    global _counting
+    with _gate:
+        if _running:
+            raise RunStarted
+        _counting += 1
+    token = _yields.set(True)
+    try:
+        yield
+    except RunStarted as exc:
+        # The traceback still holds the tables the count had read.
+        traceback.clear_frames(exc.__traceback__)
+        gc.collect()
+        import pyarrow as pa
+
+        pa.default_memory_pool().release_unused()
+        raise
+    finally:
+        _yields.reset(token)
+        with _gate:
+            _counting -= 1
+            _gate.notify_all()
+
+
+class Meter:
+    def __init__(self, limit):
+        self.limit = limit
+        self.process = psutil.Process()
+        self.peak = self.process.memory_info().rss
+        self.latest = self.peak_step = None
+        self.width = 1
+        self.previous_peak = (0, None)
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.commit_lock = threading.Lock()
+        self.staged = {}
+        self.published = []
+
+    @property
+    def step(self):
+        return _name.get() or self.latest
+
+    def sample(self):
+        with self.lock:
+            current = self.process.memory_info().rss
+            if current > self.peak:
+                self.peak, self.peak_step = current, self.step
+            return current
+
+    def watch(self):
+        while not self.stop.wait(0.025):
+            self.sample()
+
+    def serial_retry(self):
+        # Workers have drained. Preserve the high water mark for reporting,
+        # while testing the serial retry against the same limit and live RSS.
+        self.width = 1
+        with self.lock:
+            self.previous_peak = (self.peak, self.peak_step)
+            self.peak = self.process.memory_info().rss
+
+    def report(self):
+        peak, step = max(
+            self.previous_peak, (self.peak, self.peak_step), key=lambda v: v[0]
+        )
+        return dict(peak_bytes=peak, limit_bytes=self.limit, peak_step=step)
+
+    def exceeded(self):
+        message = f"Memory limit {self.limit} bytes reached at {self.step or 'startup'}"
+        if self.published:
+            message += ". Already published " + ", ".join(self.published)
+        raise LimitExceeded(message)
+
+
+@contextmanager
+def monitor(root):
+    if (meter := _active.get()) is not None:
+        yield meter
+        return
+    meter = Meter(settings(root)["limit_bytes"])
+    token = _active.set(meter)
+    label = _name.set(None)
+    watcher = threading.Thread(target=meter.watch, daemon=True)
+    watcher.start()
+    try:
+        yield meter
+    finally:
+        meter.stop.set()
+        watcher.join()
+        _active.reset(token)
+        _name.reset(label)
+        # Only transaction-private files whose commit has never started.
+        for outputs in meter.staged.values():
+            for io, location in outputs:
+                try:
+                    io.delete(location)
+                except OSError:
+                    pass
+
+
+def step(name):
+    if meter := _active.get():
+        if meter.peak_step is None:
+            meter.peak_step = name
+        _name.set(name)
+        meter.latest = name
+        check()
+
+
+def check(extra_bytes=0):
+    if _yields.get() and _running:
+        raise RunStarted
+    if meter := _active.get():
+        current = meter.sample()
+        if meter.peak >= meter.limit or current + extra_bytes > meter.limit:
+            meter.exceeded()
+        return meter.limit - current
+
+
+def session(partitions=None):
+    from datafusion import RuntimeEnvBuilder, SessionConfig, SessionContext
+
+    config = SessionConfig()
+    if partitions:
+        config = config.with_target_partitions(partitions)
+    available = check()
+    if available is None:
+        return SessionContext(config)
+    runtime = (
+        RuntimeEnvBuilder()
+        .with_fair_spill_pool(max(1, available * 3 // (4 * _active.get().width)))
+        .with_disk_manager_os()
+    )
+    return SessionContext(config, runtime)
+
+
+def scan(reader):
+    """Retain each batch while sampling RSS, even for shared Arrow buffers."""
+    import pyarrow as pa
+
+    if _active.get() is None:
+        return reader.to_arrow()
+    batches = []
+    with reader.to_arrow_batch_reader() as stream:
+        for batch in stream:
+            batches.append(batch)
+            check()
+        return pa.Table.from_batches(batches, schema=stream.schema)
+
+
+def without_column_ids(table):
+    """The same data without the column IDs of where it was read.
+
+    Iceberg tables and many Parquet and ORC files number their columns, and
+    PyIceberg places a column by that number before its name. A number from a
+    source would put values under another column of the target table.
+    """
+    import pyarrow as pa
+
+    ids = {b"PARQUET:field_id", b"iceberg.id", b"iceberg.required"}
+
+    def plain(field):
+        kind = field.type
+        if pa.types.is_struct(kind):
+            kind = pa.struct([plain(child) for child in kind])
+        elif pa.types.is_large_list(kind):
+            kind = pa.large_list(plain(kind.value_field))
+        elif pa.types.is_fixed_size_list(kind):
+            kind = pa.list_(plain(kind.value_field), kind.list_size)
+        elif pa.types.is_list(kind):
+            kind = pa.list_(plain(kind.value_field))
+        elif pa.types.is_map(kind):
+            kind = pa.map_(
+                plain(kind.key_field),
+                plain(kind.item_field),
+                keys_sorted=kind.keys_sorted,
+            )
+        kept = {k: v for k, v in (field.metadata or {}).items() if k not in ids}
+        return pa.field(field.name, kind, field.nullable, kept or None)
+
+    schema = pa.schema(
+        [plain(field) for field in table.schema], metadata=table.schema.metadata
+    )
+    if schema.to_string(show_field_metadata=True) == table.schema.to_string(
+        show_field_metadata=True
+    ):
+        return table
+    return table.cast(schema)
+
+
+def assemble(batches, schema):
+    """A table of result batches, under the plan's schema as far as they keep it.
+
+    DataFusion declares a column of DISTINCT ON over a count as required and
+    then returns it as optional, so a column any batch calls optional is one.
+    """
+    import pyarrow as pa
+
+    for i, field in enumerate(schema):
+        if any(batch.schema.field(i).nullable for batch in batches):
+            schema = schema.set(i, field.with_nullable(True))
+    return pa.Table.from_batches(
+        [pa.RecordBatch.from_arrays(batch.columns, schema=schema) for batch in batches],
+        schema=schema,
+    )
+
+
+def collect(frame):
+    if _active.get() is None:
+        return frame.to_arrow_table()
+    batches = []
+    try:
+        for batch in frame.execute_stream():
+            batches.append(batch.to_pyarrow())
+            if len(batches) % 8 == 0:
+                check()
+        check()
+        return assemble(batches, frame.schema())
+    except Exception as exc:
+        if (
+            "resources exhausted" in str(exc).lower()
+            or "resourcesexhausted" in str(exc).lower()
+            or isinstance(exc, MemoryError)
+        ):
+            _active.get().exceeded()
+        raise
+
+
+def track_outputs(table, target):
+    """Track the unique files made by this transaction, including writer threads."""
+    from copy import copy
+
+    if meter := _active.get():
+        outputs = meter.staged[target] = []
+        io = table.io
+
+        def new_output(location):
+            output = io.new_output(location)
+            outputs.append((io, location))
+            return output
+
+        table.io = copy(io)
+        table.io.new_output = new_output
+
+
+def publish(target, commit):
+    meter = _active.get()
+    if meter is None:
+        commit()
+        return
+    with meter.commit_lock:
+        step(target)
+        # A commit can succeed even if the caller never gets its response.
+        meter.staged.pop(target, None)
+        commit()
+        meter.published.append(target)
+
+
+def parallel(root, *, save=False, value=None, expected=None):
+    """Use one worker per GiB of budget, bounded by CPU count and four."""
+    from .pipeline import atomic
+
+    def parse_count(raw):
+        if raw == "auto":
+            return raw
+        if not re.fullmatch("[1-9][0-9]{0,3}", str(raw)):
+            raise ValueError("Use auto or a positive integer for parallel steps")
+        return int(raw)
+
+    path = state_path(root, "parallel.txt")
+    if save:
+        count = parse_count(value)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with state_path(root, "parallel.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if expected is not None and expected != digest(content(path)):
+                raise Changed("stateChanged")
+            atomic(path, str(count) + "\n")
+    data = content(path)
+    saved = parse_count(data.decode().strip() if data else "auto")
+    selected = parse_count(value) if value is not None else saved
+    budget = settings(root)["limit_bytes"]
+    default = max(1, min(os.cpu_count() or 1, budget // (1 << 30), 4))
+    return dict(
+        revision=digest(data),
+        saved=saved,
+        limit=default if selected == "auto" else selected,
+        default=default,
+    )
+
+
+def admission(limit):
+    """Keep headroom for materialization and the subsequent staged scan."""
+    if meter := _active.get():
+        available = meter.limit - meter.sample()
+        return max(1, min(limit, available // (1 << 30)))
+    return limit
+
+
+def speculative():
+    meter = _active.get()
+    return meter is not None and meter.width > 1
+
+
+def unstage(target):
+    if meter := _active.get():
+        for io, location in meter.staged.pop(target, ()):
+            try:
+                io.delete(location)
+            except OSError:
+                pass

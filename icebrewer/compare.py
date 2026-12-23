@@ -1,0 +1,228 @@
+"""Compare Arrow batches without materializing a Python object per row."""
+
+import math
+from decimal import Decimal, localcontext
+
+import pyarrow as pa
+import pyarrow.compute as pc
+
+from . import memory, upsert
+from .integrity import normalized
+
+
+def equal(a, b, tolerance):
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(equal(a[k], b[k], tolerance) for k in a)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(equal(x, y, tolerance) for x, y in zip(a, b))
+    if (
+        isinstance(a, float)
+        and isinstance(b, float)
+        and tolerance
+        and abs(a - b) <= tolerance
+    ):
+        return True
+    return upsert.same(a, b)
+
+
+def difference(a, b, tolerance):
+    if a.type.equals(b.type) and not pa.types.is_nested(a.type):
+        try:
+            same = pc.equal(a, b)
+            if pa.types.is_floating(a.type):
+                same = pc.or_(same, pc.and_(pc.is_nan(a), pc.is_nan(b)))
+                if not tolerance:
+                    bits = pa.int64() if a.type.bit_width == 64 else pa.int32()
+
+                    def sign(x):
+                        chunks = x.chunks if isinstance(x, pa.ChunkedArray) else [x]
+                        return pc.less(
+                            pa.chunked_array([chunk.view(bits) for chunk in chunks]), 0
+                        )
+
+                    same = pc.and_(
+                        same, pc.or_(pc.not_equal(a, 0), pc.equal(sign(a), sign(b)))
+                    )
+                if tolerance:
+                    same = pc.or_(
+                        same, pc.less_equal(pc.abs(pc.subtract(a, b)), tolerance)
+                    )
+            return pc.invert(
+                pc.or_(pc.fill_null(same, False), pc.and_(a.is_null(), b.is_null()))
+            )
+        except pa.ArrowNotImplementedError:
+            pass
+    return pa.array(
+        [
+            not equal(x, y, tolerance)
+            for x, y in zip(
+                a.to_pylist(maps_as_pydicts="strict"),
+                b.to_pylist(maps_as_pydicts="strict"),
+            )
+        ],
+        type=pa.bool_(),
+    )
+
+
+def pending_vectors(table):
+    # Preview tokenizes new text but intentionally skips inference.
+    return {
+        "vector",
+        "vector_column",
+        "vector_model",
+        "vector_revision",
+        "vector_dimension",
+    }.issubset(table.column_names) and table["vector"].null_count > 0
+
+
+def totals(table):
+    result = {}
+    for name, col in zip(table.column_names, table.columns):
+        item = result[name] = {"non_null": len(col) - col.null_count}
+        if (
+            pa.types.is_integer(col.type)
+            or pa.types.is_floating(col.type)
+            or pa.types.is_decimal(col.type)
+        ):
+            if pa.types.is_integer(col.type) and col.type.bit_width == 64:
+                col = col.cast(pa.decimal128(20, 0))
+            if pa.types.is_decimal(col.type) and col.type.precision > 57:
+                # Decimal256 has no wider Arrow accumulator.
+                with localcontext() as ctx:
+                    ctx.prec = col.type.precision + 19
+                    value = (
+                        sum((v.as_py() for v in col if v.is_valid), Decimal(0))
+                        if item["non_null"]
+                        else None
+                    )
+            else:
+                if pa.types.is_decimal128(col.type):
+                    col = col.cast(pa.decimal256(76, col.type.scale))
+                value = pc.sum(col).as_py()
+            item["sum"] = (
+                int(value)
+                if value is not None and pa.types.is_integer(table[name].type)
+                else value
+            )
+    return result
+
+
+def matched(old, new, keys):
+    left = upsert.index(old, keys, "existing")
+    right = upsert.index(new, keys, "incoming")
+    if not len(old) or not len(new):
+        return pa.array([], pa.int64()), pa.array([], pa.int64())
+    for name in left.column_names[:-1]:
+        a, b = left[name].type, right[name].type
+        if (
+            a != b
+            and not (pa.types.is_integer(a) and pa.types.is_integer(b))
+            and not ({a, b} <= {pa.string(), pa.large_string(), pa.string_view()})
+        ):
+            raise ValueError(
+                f"Incompatible join key types {a} and {b}. Cast explicitly in SQL."
+            )
+    ctx = memory.session()
+    ctx.register_record_batches("l", [left.to_batches()])
+    ctx.register_record_batches("r", [right.to_batches()])
+    on = " AND ".join(f"l.k{i} = r.k{i}" for i in range(len(keys)))
+    hits = memory.collect(
+        ctx.sql(f"SELECT existing,incoming FROM l JOIN r ON {on} ORDER BY incoming")
+    )
+    return hits["existing"], hits["incoming"]
+
+
+def compare(old, new, mode, key=None, tolerance=0, group=None):
+    if not math.isfinite(tolerance) or tolerance < 0:
+        raise ValueError("Expected a finite non-negative tolerance")
+    keys = [key] if isinstance(key, str) else key
+    before = {} if old is None else {f.name: str(f.type) for f in old.schema}
+    after = {f.name: str(f.type) for f in new.schema}
+    names = list(dict.fromkeys([*before, *after]))
+    schema = {
+        n: {"before": before.get(n), "after": after.get(n)}
+        for n in names
+        if before.get(n) != after.get(n)
+    }
+    if old is None:
+        old = new.slice(0, 0)
+    result = dict(
+        scope=mode,
+        key=keys,
+        tolerance=tolerance,
+        schema=schema,
+        before=len(old),
+        incoming=len(new),
+    )
+    if keys:
+        try:
+            upsert.keys({"key": keys})
+            left, right = matched(old, new, keys)
+            if mode == "append" and len(right):
+                collisions = new.select(keys).take(right.slice(0, 3)).to_pylist()
+                result["warning"] = f"Duplicate key: {collisions}"
+                # Even with collisions, append never pairs or updates rows.
+                left, right = left.slice(0, 0), right.slice(0, 0)
+        except memory.LimitExceeded:
+            raise
+        except (ValueError, RuntimeError) as exc:
+            result["warning"] = str(exc)
+            keys = None
+    pending = pending_vectors(old) or pending_vectors(new)
+    if not keys:
+        result["totals"] = {"before": totals(old), "incoming": totals(new)}
+        if pending:
+            for side in result["totals"].values():
+                side.pop("vector", None)
+        return result
+    removed = len(old) - len(left)
+    if mode == "upsert":
+        removed = 0
+        if group:
+            selected = pc.is_in(
+                normalized(old[group]), value_set=normalized(new[group])
+            )
+            removed = (pc.sum(selected).as_py() or 0) - len(left)
+    elif mode == "append":
+        removed = 0
+    samples = []
+    columns = {}
+    changed = 0
+    common = [n for n in names if n in before and n in after and n not in keys]
+    for start in range(0, len(right), 65536):
+        memory.check()
+        a = old.take(left.slice(start, 65536))
+        b = new.take(right.slice(start, 65536))
+        masks = {}
+        any_change = None
+        for name in common:
+            mask = difference(a[name], b[name], tolerance)
+            if pending and name == "vector":
+                mask = pc.and_(mask, pc.and_(a[name].is_valid(), b[name].is_valid()))
+            count = pc.sum(mask).as_py()
+            if count:
+                columns[name] = columns.get(name, 0) + count
+                masks[name] = mask
+                any_change = mask if any_change is None else pc.or_(any_change, mask)
+        if any_change is not None:
+            changed += pc.sum(any_change).as_py()
+            for i in (
+                pc.indices_nonzero(any_change).slice(0, 5 - len(samples)).to_pylist()
+            ):
+                cells = {
+                    n: {"before": a[n][i].as_py(), "after": b[n][i].as_py()}
+                    for n, m in masks.items()
+                    if m[i].as_py()
+                }
+                samples.append(
+                    dict(key={k: b[k][i].as_py() for k in keys}, cells=cells)
+                )
+    result.update(
+        added=len(new) - len(right),
+        removed=removed,
+        changed=changed,
+        unchanged=len(right) - changed,
+        columns=columns,
+        samples=samples,
+    )
+    return result

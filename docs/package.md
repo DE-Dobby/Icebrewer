@@ -1,0 +1,44 @@
+# Icebrewer
+
+Brew your data. Taste it. Pour it into Apache Iceberg.
+
+Use one YAML file to collect, transform and load data into Apache Iceberg
+without a cluster. Icebrewer runs DataFusion and PyIceberg locally.
+The browser editor and CLI work with the same file.
+
+0.1.0 is an Alpha release. The command line, output formats, editor and behaviour can change
+between 0.x versions, while version 1 YAML stays readable
+([compatibility](https://github.com/DE-Dobby/Icebrewer/blob/main/docs/maintenance.md)).
+Feedback in [GitHub issues](https://github.com/DE-Dobby/Icebrewer/issues/new/choose) is welcome.
+
+## Try it
+
+Use Python 3.11–3.14 on Linux or macOS. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run the following commands.
+Linux requires glibc 2.28 or newer. We tested Debian-based images and Rocky Linux 9.
+
+```sh
+uv tool install icebrewer
+export ICEBREWER_CATALOG=local
+icebrewer init my-pipeline
+cd my-pipeline
+icebrewer verify orders.yaml
+icebrewer run orders.yaml
+icebrewer history sales.orders
+icebrewer ui --port 0
+```
+
+The first run keeps two of three orders. Open the printed local address
+to inspect the snapshot and trace a column. The example upserts by `id`, so rerunning it keeps the same two orders. Stop the server with Ctrl+C.
+
+Use only trusted projects and SQL. Inputs, intermediate tables and staged
+results must fit together in memory on one machine. The local editor is
+for one user. Windows is unsupported. Document vectors, S3 and notifications
+are experimental.
+
+## Learn more
+
+[README and demo](https://github.com/DE-Dobby/Icebrewer#readme) ·
+[Guide](https://github.com/DE-Dobby/Icebrewer/blob/main/docs/guide.md) ·
+[Command and YAML reference](https://github.com/DE-Dobby/Icebrewer/blob/main/docs/reference.md) ·
+[Report a problem](https://github.com/DE-Dobby/Icebrewer/issues/new/choose) ·
+[Security](https://github.com/DE-Dobby/Icebrewer/blob/main/SECURITY.md)

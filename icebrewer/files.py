@@ -1,0 +1,1080 @@
+"""Local file selection and immutable, snapshot-scoped ingestion manifests."""
+
+import base64
+import errno
+import fcntl
+import glob
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+import time
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import uuid4
+
+import pyarrow as pa
+
+from . import combine, formats, memory, run_date, s3, table_step
+from .state import RestoreError, failure_code
+
+PROPERTY = "icebrewer.files.v1"
+
+
+def key_for(root, path):
+    """The path as the job spells it, the same whatever the run date."""
+    return path if path.startswith("s3://") else root / path
+
+
+def pattern_for(root, path):
+    return key_for(root, run_date.fill_path(path))
+
+
+# What a listing may skip. Any other failure could hide files which are there.
+ABSENT = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG)
+
+
+def unreadable(folder, exc):
+    """Fail on the outermost folder which cannot be searched."""
+    while (parent := os.path.dirname(folder)) != folder:
+        try:
+            os.stat(os.path.join(parent or ".", "."))
+            break
+        except OSError:
+            folder = parent
+    raise RestoreError(
+        f"Cannot read the folder {folder or '.'}. Check its permissions"
+    ) from exc
+
+
+def present(path):
+    """The status of a path, or None where there is nothing."""
+    try:
+        return os.stat(path)
+    except ValueError:
+        return None
+    except OSError as exc:
+        if exc.errno in ABSENT:
+            return None
+        # A link is refused where it leads, not where it sits.
+        real = os.path.realpath(path) if os.path.islink(path) else path
+        unreadable(os.path.dirname(real), exc)
+
+
+def entries(folder):
+    try:
+        with os.scandir(folder or ".") as found:
+            listed = list(found)
+        # Names without search permission cannot be told apart from no files.
+        os.stat(os.path.join(folder or ".", "."))
+        return listed
+    except OSError as exc:
+        if exc.errno in ABSENT:
+            return []
+        unreadable(folder, exc)
+
+
+def check_listable(search):
+    """glob skips what it cannot read. Fail on the folders this pattern visits."""
+    if not glob.has_magic(search):
+        present(search)
+        return
+    head, tail = os.path.split(search)
+    folders = [head]
+    if glob.has_magic(head):
+        check_listable(head)
+        # The trailing separator keeps folders only.
+        folders = glob.iglob(os.path.join(head, ""), recursive=True)
+    for folder in folders:
+        if tail == "**":
+            check_tree(folder)
+        elif glob.has_magic(tail):
+            entries(folder)
+        else:
+            present(os.path.join(folder, tail))
+
+
+def check_tree(folder):
+    for entry in entries(folder):
+        if entry.name.startswith("."):
+            continue
+        try:
+            nested = entry.is_dir()
+        except OSError as exc:
+            if exc.errno in ABSENT:
+                continue
+            unreadable(folder, exc)
+        if nested:
+            check_tree(entry.path)
+
+
+def matches(pattern, root=None):
+    if isinstance(pattern, str):
+        return s3.objects(pattern)
+    # Escape only the project directory. Receipts and schema identities keep
+    # the original literal path, including brackets and wildcard characters.
+    search = str(pattern)
+    if root is not None and pattern.is_relative_to(root):
+        search = str(Path(glob.escape(str(root))) / pattern.relative_to(root))
+    if not glob.has_magic(search):
+        return [pattern] if present(pattern) else []
+    found = sorted(
+        {
+            Path(p)
+            for p in glob.iglob(search, recursive=True)
+            if (status := present(p)) and stat.S_ISREG(status.st_mode)
+        }
+    )
+    # Afterwards, so that a folder closed while glob was in it is seen too.
+    check_listable(search)
+    return found
+
+
+def canonical(path):
+    """Use the filesystem's spelling, including APFS case and normalization."""
+    if sys.platform != "darwin":
+        return path.resolve()
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        name = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        return Path(os.fsdecode(name.split(b"\0", 1)[0]))
+    finally:
+        os.close(fd)
+
+
+def anchored(root, path):
+    """Retain parents after symlinks, even when recording an absolute match."""
+    return str(path.relative_to(root) if path.is_relative_to(root) else path)
+
+
+def request_path(root, path):
+    """Resolve only literal directories. A glob and a reader need the original spelling."""
+    pattern = pattern_for(root, path)
+    if isinstance(pattern, str):
+        return pattern
+    parts = Path(anchored(root, pattern)).parts
+    cut = next(
+        (i for i, part in enumerate(parts) if glob.has_magic(part)), len(parts) - 1
+    )
+    folder = root.joinpath(*parts[:cut])
+    try:
+        folder = canonical(folder.resolve(strict=True))
+        suffix = "/".join(parts[cut:])
+        # Python glob matches directory entries by spelling even on APFS.
+        # Only a literal filename follows Darwin's _PC_CASE_SENSITIVE.
+        if (
+            not glob.has_magic(suffix)
+            and sys.platform == "darwin"
+            and not os.pathconf(folder, 11)
+        ):
+            suffix = unicodedata.normalize("NFD", suffix.lower())
+        return [anchored(canonical(root), folder), suffix]
+    except (OSError, RuntimeError, ValueError):
+        # An empty incremental glob can have no existing directory yet.
+        return None
+
+
+def representatives(paths):
+    # Preserve the last matched spelling in sorted glob order, as in 7deb50b.
+    # Only the tracking key is resolved. Reader and document IDs use the match.
+    by_identity = {canonical(p): p for p in sorted(paths)}
+    return dict(sorted((p, identity) for identity, p in by_identity.items()))
+
+
+def read(step, root, reader, limit=None, record=None, *, schema_only=False):
+    pattern = pattern_for(root, step["path"])
+    paths = step.get("_paths")
+    if paths is None:
+        paths = matches(pattern, root)
+    if isinstance(pattern, str) and "_watches" in step:
+        # S3 GET is conditional on the inventory ETag. Keep the identity
+        # used by that GET rather than listing a second generation.
+        step["_objects"] = step["_inventory"].hashes if "_inventory" in step else paths
+    if isinstance(pattern, str) or (not paths and "_inventory" not in step):
+        return _read(step, root, reader, limit, record, schema_only, pattern, paths)
+    inventory = step.get("_inventory")
+    try:
+        watched = inventory.stamps.copy() if inventory else {p: stamp(p) for p in paths}
+    except FileNotFoundError as exc:
+        raise formats.changed(exc.filename) from exc
+    watch = ReadWatch(
+        pattern, root, watched, {}, inventory.identities if inventory else None
+    )
+    if inventory:
+        watch.check()
+    track = inventory is not None or "_digests" in step
+    token = formats.capture.set(watch.hashes if track else None)
+    try:
+        result = _read(step, root, reader, limit, record, schema_only, pattern, paths)
+    finally:
+        formats.capture.reset(token)
+        # Very recent writes on a VM bind mount can initially return a
+        # consistent but stale length. Allow one short interval per batch.
+        if (
+            sys.platform == "linux"
+            and Path("/.dockerenv").exists()
+            and any(time.time_ns() - s[3] < 2_000_000_000 for s in watched.values())
+        ):
+            time.sleep(0.1)
+        watch.check()
+    if inventory:
+        for p, h in watch.hashes.items():
+            if h != inventory.hashes[p]:
+                raise formats.changed(p)
+        watch.hashes.update(inventory.hashes)
+    if "_digests" in step:
+        step["_digests"].update(
+            {str(p): watch.hashes[p] for p in paths if p in watch.hashes}
+        )
+    if "_watches" in step:
+        step["_watches"].append(watch)
+    return result
+
+
+@dataclass
+class ReadWatch:
+    pattern: Path
+    root: Path
+    stamps: dict
+    hashes: dict
+    identities: dict | None = None
+
+    def check(self):
+        if self.identities is not None:
+            if representatives(matches(self.pattern, self.root)) != self.identities:
+                raise formats.changed(self.pattern)
+        elif glob.has_magic(str(self.pattern)) and set(
+            matches(self.pattern, self.root)
+        ) != set(self.stamps):
+            raise formats.changed(self.pattern)
+        for path, expected in self.stamps.items():
+            try:
+                if stamp(path) != expected:
+                    raise formats.changed(path)
+            except OSError as exc:
+                raise formats.changed(path) from exc
+
+
+def _read(step, root, reader, limit, record, schema_only, pattern, paths):
+    if record is not None and (glob.has_magic(step["path"]) or step.get("only_new")):
+        record["files"] = [str(p) for p in paths]
+    bindings = step.get("_schemas", [])
+    previous = [
+        pa.ipc.read_schema(pa.BufferReader(base64.b64decode(x[pattern_key])))
+        for x, pattern_key in bindings
+        if pattern_key in x
+    ]
+    if not paths and previous:
+        return previous[0].empty_table()
+    if not paths:
+        raise RestoreError(f"No files match {pattern}")
+    settings = formats.options(step)
+    if "_digests" in step and isinstance(pattern, str):
+        settings["fingerprints"] = step["_digests"]
+    delimited = all(formats.extensions(p)[0] in (".csv", ".tsv") for p in paths)
+    sample = limit
+    if delimited:
+        # A late part may change how the first part must be read.
+        if len(paths) > 1:
+            limit = None
+        if step.get("_text_columns"):
+            settings["text_columns"] = step["_text_columns"]
+    batches = []
+    schema = None
+    for path in paths:
+        memory.check()
+        try:
+            if isinstance(path, Path) and path.suffix.lower() in {
+                ".md",
+                ".markdown",
+                ".txt",
+                ".pdf",
+            }:
+                from .documents import read as document
+
+                batch = document(path, root, formats.payload(path))
+            else:
+                batch = (
+                    reader(path, limit, **settings)
+                    if limit is not None
+                    else reader(path, **settings)
+                )
+            if not batch.num_columns:
+                raise ValueError(
+                    "Input has no columns. Include at least one named field"
+                )
+            if any(prev.names != batch.column_names for prev in previous):
+                raise ValueError(
+                    f"Columns differ from previously loaded files: {batch.column_names}"
+                )
+            if batches and batches[0].column_names != batch.column_names:
+                raise ValueError(
+                    f"Columns differ from {paths[0]}: expected {batches[0].column_names}, found {batch.column_names}"
+                )
+            if not delimited:
+                schema = (
+                    pa.unify_schemas([schema, batch.schema])
+                    if schema is not None
+                    else batch.schema
+                )
+            memory.check()
+            batches.append(batch)
+            if limit is not None:
+                limit -= len(batch)
+                if not limit:
+                    break
+        except memory.LimitExceeded:
+            raise
+        except Exception as e:
+            raise ValueError(f"{path}: {e}") from e
+    if delimited:
+        if len(batches) > 1:
+            # Decide all token overrides together. A whole-file reread after
+            # scale alignment would undo the casts on unrelated fields.
+            text = set(settings.get("text_columns", ()))
+            decimals = []
+            for name in batches[0].column_names:
+                if any(
+                    pa.types.is_string(t[name].type) and formats.identifier(t[name])
+                    for t in batches
+                ):
+                    text.add(name)
+                elif any(pa.types.is_decimal(t[name].type) for t in batches):
+                    decimals.append(name)
+            for i, batch in enumerate(batches):
+                if any(
+                    not pa.types.is_string(batch[k].type)
+                    for k in text
+                    if k in batch.column_names
+                ) or any(not pa.types.is_decimal(batch[k].type) for k in decimals):
+                    memory.check()
+                    options = dict(
+                        settings,
+                        text_columns=text,
+                        types={
+                            **settings.get("types", {}),
+                            **dict.fromkeys(decimals, "decimal"),
+                        },
+                    )
+                    batches[i] = reader(paths[i], **options)
+            for name in decimals:
+                scale = max(t[name].type.scale for t in batches)
+                for i, batch in enumerate(batches):
+                    try:
+                        column = batch[name].cast(pa.decimal128(38, scale))
+                    except pa.ArrowInvalid:
+                        raise ValueError(
+                            f"Column {name} exceeds decimal range. Use types: text or reduce the precision to 38 digits"
+                        ) from None
+                    batches[i] = batch.set_column(
+                        batch.schema.get_field_index(name), name, column
+                    )
+        try:
+            schema = (
+                pa.unify_schemas([batch.schema for batch in batches])
+                if len(batches) > 1
+                else batches[0].schema
+            )
+        except pa.ArrowTypeError as exc:
+            raise ValueError(f"{pattern}: {exc}") from exc
+        if not schema_only and not any(len(batch) for batch in batches):
+            unknown = [f.name for f in schema if pa.types.is_null(f.type)]
+            if unknown:
+                raise ValueError(
+                    f"{pattern}: CSV header only. Add rows or set types: for {', '.join(unknown)}"
+                )
+    if bindings:
+        step["_inventory"].check()
+        for schemas, key in bindings:
+            schemas[key] = base64.b64encode(
+                schema.remove_metadata().serialize()
+            ).decode()
+    result = (
+        pa.concat_tables(batches, promote_options="default")
+        if len(batches) > 1
+        else batches[0]
+    )
+    return result.slice(0, sample) if sample is not None else result
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def noop_key(run_id):
+    return "icebrewer.noop." + digest(run_id.encode())
+
+
+def manifest_key(table):
+    return f"{PROPERTY}.{table.metadata.current_snapshot_id}"
+
+
+def manifest(table):
+    snapshot = table.current_snapshot() if table else None
+    ref = table.properties.get(manifest_key(table)) if table else None
+    while snapshot or ref:
+        summary = snapshot.summary if snapshot and snapshot.summary else {}
+        # An external append may omit our pointer. A metadata-only receipt
+        # on its parent supersedes the original snapshot summary.
+        if snapshot:
+            ref = table.properties.get(
+                f"{PROPERTY}.{snapshot.snapshot_id}"
+            ) or summary.get(PROPERTY)
+        if ref:
+            expected, location = ref.split(" ", 1)
+            with table.io.new_input(location).open() as stream:
+                data = stream.read()
+            if digest(data) != expected:
+                raise ValueError(f"File manifest checksum mismatch: {location}")
+            return json.loads(data)
+        if (
+            summary.get("load-mode") == "overwrite"
+            or snapshot.parent_snapshot_id is None
+        ):
+            break
+        snapshot = table.snapshot_by_id(snapshot.parent_snapshot_id)
+        if not snapshot:
+            raise ValueError("Missing snapshot history for file tracking")
+    return {"hashes": {}, "schemas": {}}
+
+
+def stamp(path):
+    try:
+        s = path.stat()
+    except OSError:
+        present(path)  # Name a folder which cannot be read.
+        raise
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+
+@dataclass
+class Inventory:
+    hashes: dict
+    stamps: dict
+    identities: dict
+
+    @classmethod
+    def scan(cls, paths):
+        if paths and isinstance(paths[0], s3.Object):
+            # GET uses If-Match against the inventory, so a local quiet
+            # interval and filesystem checks aren't needed for objects.
+            return cls({p: p.identity for p in paths}, {}, {p: str(p) for p in paths})
+        # A symlink and its target are one resolved file.
+        paths = representatives(paths)
+        stamps = {p: stamp(p) for p in paths}
+        hashes = {}
+        for p in paths:
+            with p.open("rb") as stream:
+                hashes[p] = hashlib.file_digest(stream, "sha256").hexdigest()
+                if stream.tell() != stamps[p][2]:
+                    raise formats.changed(p)
+        # One quiet interval per inventory, never one sleep per file.
+        if stamps:
+            time.sleep(0.1)
+        result = cls(hashes, stamps, paths)
+        result.check()
+        return result
+
+    def check(self):
+        for path, before in self.stamps.items():
+            try:
+                if stamp(path) != before or canonical(path) != self.identities[path]:
+                    raise formats.changed(path)
+            except OSError as exc:
+                raise formats.changed(path) from exc
+
+
+@dataclass
+class Selection:
+    table: object
+    loaded: dict
+    inventories: list
+
+    def save(self, table):
+        for inventory in self.inventories:
+            inventory.check()
+        data = json.dumps(self.loaded, sort_keys=True, separators=(",", ":")).encode()
+        location = f"{table.location()}/metadata/icebrewer-{uuid4().hex}.json"
+        with table.io.new_output(location).create() as stream:
+            stream.write(data)
+        return f"{digest(data)} {location}"
+
+
+def ancestors(steps, key):
+    found = set()
+    todo = [key]
+    while todo:
+        current = todo.pop()
+        if current not in found:
+            found.add(current)
+            todo.extend(steps[current].get("inputs", []))
+    return found
+
+
+def validate(steps):
+    tracked_raw = {
+        key for key, s in steps.items() if s.get("only_new") and s.get("save_raw")
+    }
+    for key, step in steps.items():
+        if step["type"] != "load":
+            continue
+        if step.get("mode") == "replace_date" and any(
+            steps[k].get("only_new") and not steps[k].get("save_raw")
+            for k in ancestors(steps, key)
+        ):
+            # Later files of a day would replace the rows of its earlier files.
+            raise ValueError(f"{key}: only_new cannot feed a replace_date target")
+        if (
+            tracked_raw
+            and step.get("mode") == "append"
+            and tracked_raw.intersection(ancestors(steps, key))
+        ):
+            raise ValueError(
+                f"{key}: {step['table']} would append the whole saved table on every run with save_raw and only_new. Choose overwrite or upsert."
+            )
+        if step.get("mode") == "overwrite":
+            if any(
+                steps[k].get("only_new") and not steps[k].get("save_raw")
+                for k in ancestors(steps, key)
+            ):
+                raise ValueError(f"{key}: only_new cannot feed an overwrite target")
+
+
+def select(cat, name, run_id, steps, root, tracked, inventories):
+    # Pin the exact metadata used for selection. The later write must use
+    # this same table object so a racing append fails the main assertion.
+    table = cat.load_table(name) if cat and cat.table_exists(name) else None
+    state = manifest(table)
+    loaded = state["hashes"]
+    # Older macOS manifests used resolve(), which can retain the spelling
+    # supplied by the user. Only the filesystem may establish equivalence.
+    legacy = {}
+    if sys.platform == "darwin":
+        for name in loaded:
+            if name.startswith("/"):
+                legacy.setdefault(
+                    unicodedata.normalize("NFD", name).casefold(), []
+                ).append(name)
+    pending = {}
+    repeated = (
+        table
+        and run_id
+        and (
+            noop_key(run_id) in table.properties
+            or any(
+                snap and snap.summary and snap.summary.get("run-id") == run_id
+                for h in table.history()
+                if (snap := table.snapshot_by_id(h.snapshot_id))
+            )
+        )
+    )
+    for source in sorted(tracked):
+        pattern = pattern_for(root, steps[source]["path"])
+        if source not in inventories:
+            inventories[source] = Inventory.scan(matches(pattern, root))
+        paths = []
+        for p, sha in inventories[source].hashes.items():
+            identity = str(inventories[source].identities[p])
+            if legacy and identity not in loaded and isinstance(p, Path):
+                for alias in legacy.get(
+                    unicodedata.normalize("NFD", identity).casefold(), ()
+                ):
+                    try:
+                        if str(canonical(Path(alias))) == identity:
+                            identity = alias
+                            break
+                    except FileNotFoundError:
+                        continue
+            if identity in loaded:
+                if sha != loaded[identity]:
+                    raise ValueError(f"Previously loaded file changed: {p}")
+            elif not repeated:
+                paths.append(p)
+        pending[source] = tuple(paths)
+
+    for source, paths in pending.items():
+        inventory = inventories[source]
+        loaded.update(
+            {str(inventory.identities[p]): inventory.hashes[p] for p in paths}
+        )
+    return Selection(table, state, [inventories[k] for k in tracked]), pending, repeated
+
+
+def mentions(expression, name):
+    return re.search(rf"(?i)(?<!\w){re.escape(name)}(?!\w)", expression) is not None
+
+
+def only_carried(steps, key, name, child):
+    """The files to read ``name`` from as text, or None to leave it as it is.
+
+    A type declared as text after some steps must not change what those steps,
+    or their other readers, do with the column.
+    """
+    step = steps[key]
+    if any(
+        other != child and key in s.get("inputs", s.get("depends", ()))
+        for other, s in steps.items()
+    ):
+        return None
+    kind, inputs = step["type"], step.get("inputs", ())
+    if kind == "file":
+        return None if step.get("save_raw") else [(key, name)]
+    if kind == "filter":
+        if mentions(step["condition"], name):
+            return None
+    elif kind == "dedupe":
+        used = step["key"] if isinstance(step["key"], list) else [step["key"]]
+        if name in [*used, *step.get("keep", {}).values()]:
+            return None
+    elif kind == "join":
+        pairs = combine.pairs(step["key"])
+        if name in pairs or name in pairs.values():
+            return None
+    elif kind == "union":
+        # A typed input beside a text one would no longer union.
+        if not all(
+            str(steps[d].get("path", "")).lower().endswith((".csv", ".tsv"))
+            for d in inputs
+        ):
+            return None
+    elif kind == "tidy":
+        spec = step["columns"]
+        if name in spec and "sql" in spec[name]:
+            return []
+        source = spec.get(name, {}).get("from", name)
+        if spec.get(name, {}).get("type", "string") != "string" or any(
+            mentions(c["sql"], source) for c in spec.values() if "sql" in c
+        ):
+            return None
+        name = source
+    elif kind == "sql" and len(inputs) == 1:
+        from sqlglot import exp, parse_one
+        from sqlglot.errors import SqlglotError
+
+        try:
+            query = parse_one(step["query"])
+        except SqlglotError:
+            return None
+        if not isinstance(query, exp.Select) or query.args.get("distinct"):
+            return None
+        source, plain, star = None, 0, False
+        for item in query.expressions:
+            col = item.unalias()
+            if col.is_star:
+                star = True
+            elif isinstance(col, exp.Column) and item.alias_or_name == name:
+                source, plain = col.name, plain + 1
+        if source is None:
+            if not star:
+                return []
+            source = name
+        if sum(c.name == source for c in query.find_all(exp.Column)) != plain:
+            return None
+        name = source
+    else:
+        return None
+    found = []
+    for d in inputs:
+        more = only_carried(steps, d, name, key)
+        if more is None:
+            return None
+        found.extend(more)
+    return found
+
+
+def reading_hints(steps, cat, *, tolerant=False):
+    """The columns each file reads as text, decided from the whole job."""
+    return {
+        k: frozenset(s.get("_text_columns", ()))
+        for k, s in text_hints(steps, cat, tolerant=tolerant).items()
+        if s["type"] == "file"
+    }
+
+
+def with_hints(steps, hints):
+    """Read a part of a job as ``reading_hints`` says the whole job does."""
+    return {
+        k: dict(s, _text_columns=set(hints[k])) if hints.get(k) else s
+        for k, s in steps.items()
+    }
+
+
+def text_hints(steps, cat, *, tolerant=False):
+    """Preserve existing text fields across name-preserving operations.
+
+    ``tolerant`` passes over what an unfinished job in the editor cannot say yet.
+    """
+    unfinished = (
+        (KeyError, ValueError, TypeError, IndexError, AttributeError)
+        if tolerant
+        else ()
+    )
+    if not cat and not any(s.get("columns") for s in steps.values()):
+        return steps
+    steps = {k: dict(s) for k, s in steps.items()}
+    wanted, declared = [], []
+    for key, step in steps.items():
+        # A step that makes a column text reads its source as text.
+        if step["type"] == "tidy":
+            for name, c in step["columns"].items():
+                source = c.get("from", name)
+                if (
+                    c.get("type") == "string"
+                    and "sql" not in c
+                    and not any(
+                        mentions(other["sql"], source)
+                        for other in step["columns"].values()
+                        if "sql" in other
+                    )
+                ):
+                    declared.extend((d, source, key) for d in step.get("inputs", ()))
+        target = step.get("save_raw") or (
+            step.get("table") if step["type"] == "load" else None
+        )
+        if not target:
+            continue
+        load = step if step["type"] == "load" else {}
+        spec = load.get("columns", {})
+        # Read a column as text when its table column is or will be text, so
+        # the source spelling survives. Table names map back to incoming ones.
+        text = {name for name, c in spec.items() if c.get("type") == "string"}
+        back = {name: c.get("from", name) for name, c in spec.items()}
+        declared.extend((d, back[n], key) for n in text for d in step.get("inputs", ()))
+        names = set()
+        try:
+            if cat and cat.table_exists(target):
+                names.update(
+                    f.name
+                    for f in cat.load_table(target).schema().fields
+                    if str(f.field_type) == "string"
+                )
+        except unfinished:
+            pass
+        names = {back.get(n, n) for n in names - text}
+        wanted.append((key, names))
+    for key, name, child in declared:
+        try:
+            found = only_carried(steps, key, name, child)
+        except unfinished:
+            continue
+        for source, column in found or ():
+            steps[source].setdefault("_text_columns", set()).add(column)
+    seen = set()
+    for root_step in wanted:
+        todo = [root_step]
+        while todo:
+            k, names = todo.pop()
+            token = (k, frozenset(names))
+            if not names or token in seen:
+                continue
+            seen.add(token)
+            try:
+                current = steps[k]
+                if current["type"] == "file":
+                    current.setdefault("_text_columns", set()).update(names)
+                elif current["type"] == "sql" and len(current["inputs"]) == 1:
+                    # Fast path for a direct projection.
+                    if re.match(r"(?is)^\s*select\s+\*\s+from\s+", current["query"]):
+                        todo.append((current["inputs"][0], names))
+                        continue
+                    from sqlglot import exp, parse_one
+                    from sqlglot.errors import SqlglotError
+
+                    try:
+                        query = parse_one(current["query"])
+                    except SqlglotError:
+                        continue
+                    if isinstance(query, exp.Select):
+                        projected = set()
+                        for item in query.expressions:
+                            col = item.unalias()
+                            if col.is_star:
+                                projected.update(names)
+                            elif (
+                                isinstance(col, exp.Column)
+                                and item.alias_or_name in names
+                            ):
+                                projected.add(col.name)
+                        todo.append((current["inputs"][0], projected))
+                elif current["type"] == "tidy":
+                    spec = current["columns"]
+                    back = {
+                        name: c.get("from", name)
+                        for name, c in spec.items()
+                        if "sql" not in c
+                    }
+                    # Columns this step makes text were handled above.
+                    new = {
+                        name
+                        for name, c in spec.items()
+                        if "sql" in c or c.get("type") == "string"
+                    }
+                    todo.extend(
+                        (d, {back.get(n, n) for n in names - new})
+                        for d in current["inputs"]
+                    )
+                elif current["type"] == "join":
+                    left, right = current["inputs"]
+                    mapping = combine.pairs(current["key"])
+                    todo.extend(
+                        [(left, names), (right, {mapping.get(n, n) for n in names})]
+                    )
+                elif current["type"] in (
+                    "load",
+                    "check",
+                    "filter",
+                    "dedupe",
+                    "union",
+                ):
+                    todo.extend((d, names) for d in current["inputs"])
+            except unfinished:
+                continue
+    return steps
+
+
+def prepare(
+    steps,
+    keys,
+    cat,
+    root,
+    results,
+    run_id=None,
+    report=None,
+    *,
+    skipped=None,
+    hints=None,
+):
+    """Specialize only paths whose pending file sets differ between targets.
+
+    Keep original SQL relation names even if a shared node needs another copy.
+    """
+    # ``hints`` come from the whole job when ``steps`` are only a part of it.
+    steps = text_hints(steps, cat) if hints is None else with_hints(steps, hints)
+    sources = {
+        k for k, s in steps.items() if s.get("only_new") and not s.get("save_raw")
+    }
+    if not sources:
+        return steps
+    inventories = {}
+    output = {}
+    variants = {}
+    covered = set()
+    for key in keys:
+        load = steps[key]
+        if load["type"] != "load":
+            continue
+        path = ancestors(steps, key)
+        covered.update(path)
+        tracked = path & sources
+        if not tracked:
+            output.update({k: steps[k] for k in keys if k in path})
+            continue
+        name = load["table"]
+        try:
+            selection, pending, repeated = select(
+                cat, name, run_id, steps, root, tracked, inventories
+            )
+            table = selection.table
+            labels = {k: [str(p) for p in paths] for k, paths in pending.items()}
+            if not any(pending.values()):
+                if skipped is not None:
+                    skipped.update({k: inventories[k] for k in tracked})
+                count = table.scan().count() if table else 0
+                info = dict(
+                    files=labels,
+                    rows=count,
+                    preview=[],
+                    incoming=0,
+                    after=count,
+                    current=count,
+                    table=name,
+                    mode=load["mode"],
+                    step=key,
+                    status="already_loaded" if repeated else "no_new_files",
+                )
+                if load["mode"] == "upsert":
+                    info["account"] = dict(
+                        inserted=0, updated=0, unchanged=0, deleted=0
+                    )
+                    info.update(info["account"])
+                if table and table_step.differs(load.get("table_options"), table):
+                    info.setdefault("account", {})["warnings"] = [
+                        dict(kind="tableOptionsIgnored")
+                    ]
+                results[key] = info
+                if report is not None:
+                    info["partial"] = report["partial"]
+                    report["targets"][name] = info
+                continue
+        except Exception as exc:
+            results[key] = dict(
+                error=str(exc),
+                failure_code=failure_code(exc),
+                table=name,
+                mode=load["mode"],
+            )
+            if report is None:
+                raise ValueError(f"{key}: {exc}") from exc
+            report["targets"][name] = dict(
+                table=name,
+                mode=load["mode"],
+                step=key,
+                error=str(exc),
+                failure_code=failure_code(exc),
+            )
+            report["ok"] = False
+            report["errors"].append(f"{name}: {exc}")
+            continue
+        bound = {}
+        for k in keys:
+            if k not in path:
+                continue
+            step = steps[k]
+            deps = step.get("inputs", [])
+            inputs = tuple(bound[d] for d in deps)
+            signature = (k, pending.get(k), inputs)
+            if k in tracked:
+                binding = (
+                    selection.loaded["schemas"],
+                    str(key_for(root.absolute(), step["path"])),
+                )
+            if signature in variants:
+                bound[k] = variants[signature]
+                if k in tracked:
+                    output[bound[k]]["_schemas"].append(binding)
+                continue
+            alias = k
+            while alias in output and (k in tracked or tuple(deps) != inputs):
+                alias += "_batch"
+                while alias in steps:
+                    alias += "_"
+            bound[k] = variants[signature] = alias
+            node = dict(step)
+            if k in tracked:
+                node.update(
+                    _paths=pending[k],
+                    _inventory=inventories[k],
+                    _schemas=[binding],
+                    _source_key=k,
+                )
+            if tuple(deps) != inputs:
+                node["inputs"] = list(inputs)
+                if step["type"] not in ("check", "load"):
+                    node["_original"] = deps
+            if k == key:
+                node.update(_selection=selection, _files=labels)
+            output[alias] = node
+    for k in keys:
+        if k not in covered:
+            for dep in ancestors(steps, k):
+                output.setdefault(dep, steps[dep])
+    return output
+
+
+CONTENT = "icebrewer.file-sha256"
+
+
+def content_digest(path):
+    if isinstance(path, Path):
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+    return digest(path.read_bytes())
+
+
+def append_sources(steps, key):
+    if steps[key].get("mode") != "append":
+        return []
+    # A file that is only looked up cannot add its rows again: the other side of
+    # a left or right join, and the tables a check refers to.
+    found, todo = set(), [key]
+    while todo:
+        current = todo.pop()
+        if current in found:
+            continue
+        found.add(current)
+        step = steps[current]
+        inputs = step.get("inputs", [])
+        if step["type"] == "check" or step["type"] == "join" and step.get("how") == "left":
+            inputs = inputs[:1]
+        elif step["type"] == "join" and step.get("how") == "right":
+            inputs = inputs[1:]
+        todo.extend(inputs)
+    return [k for k in found if steps[k]["type"] == "file"]
+
+
+def repeated(table, hashes):
+    # Walk only the current branch. A rollback or replacement can discard rows.
+    current = table.current_snapshot()
+    while current and current.summary:
+        if current.summary.get("load-mode") in ("overwrite", "create"):
+            break
+        if hashes.intersection((current.summary.get(CONTENT) or "").split(",")):
+            return True
+        current = (
+            table.snapshot_by_id(current.parent_snapshot_id)
+            if current.parent_snapshot_id
+            else None
+        )
+    return False
+
+
+def append_risk(steps, base, cat):
+    receipt = []
+    warnings = []
+    named = {}
+    cache = {}
+    inventories = {}
+    for key, step in steps.items():
+        sources = append_sources(steps, key)
+        if not sources or not cat or not cat.table_exists(step["table"]):
+            continue
+        tracked = {k for k in sources if steps[k].get("only_new")}
+        pending = {}
+        if tracked:
+            _, pending, _ = select(
+                cat, step["table"], None, steps, base, tracked, inventories
+            )
+            if not any(pending.values()):
+                continue
+        hashes = set()
+        for k in sources:
+            if k in pending:
+                for p in pending[k]:
+                    value = (
+                        inventories[k].hashes[p]
+                        if isinstance(p, Path)
+                        else content_digest(p)
+                    )
+                    receipt.append((key, k, str(p), value))
+                    hashes.add(value)
+                continue
+            if k not in cache:
+                cache[k] = {
+                    str(path): content_digest(path)
+                    for path in matches(pattern_for(base, steps[k]["path"]), base)
+                }
+            receipt.extend((key, k, path, v) for path, v in cache[k].items())
+            hashes.update(cache[k].values())
+        if not hashes:
+            continue
+        table = cat.load_table(step["table"])
+        if repeated(table, hashes):
+            warnings.append(step["table"])
+            named[step["table"]] = sorted(
+                {
+                    Path(path).name
+                    for target, _, path, value in receipt
+                    if target == key and value in hashes and repeated(table, {value})
+                }
+            )
+    # Return one opaque comparison token, never paths or individual hashes.
+    return {
+        "repeated_appends": warnings,
+        "repeated_files": named,
+        "input_revision": digest(
+            json.dumps([sorted(receipt), sorted(warnings)]).encode()
+        ),
+    }

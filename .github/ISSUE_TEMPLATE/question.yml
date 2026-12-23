@@ -1,0 +1,13 @@
+name: Question
+description: Ask how to do something with Icebrewer.
+body:
+  - type: textarea
+    attributes:
+      label: Your question
+      description: This issue is public. Remove secrets, local paths and private data.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Icebrewer version
+      description: Run `icebrewer --version`, if installed.

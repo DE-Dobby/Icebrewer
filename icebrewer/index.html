@@ -1,0 +1,4265 @@
+<!doctype html>
+<html lang="@@lang@@">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Icebrewer</title>
+    <link rel="icon" href="/icebrewer.svg" type="image/svg+xml" />
+    <!-- fonts.html -->
+    <link rel="preload" href="/fonts/IBMPlexSansKR-Medium.woff2?v=1.1.0" as="font" type="font/woff2" crossorigin>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+      }
+      .app {
+        --o: #d4470c;
+        --od: #b0380a;
+        --o1: #fff6f0;
+        --o2: #ffe8da;
+        --o3: #f5b08a;
+        --ln: #eeebe9;
+        --tx: #221d1a;
+        --mu: #756d68;
+        color-scheme: light;
+        font: 500 13.5px/1.45 var(--sans);
+        color: var(--tx);
+        background: #fff;
+        overflow: hidden;
+      }
+      .app button,
+      .app input,
+      .app textarea,
+      .app select {
+        font: inherit;
+        letter-spacing: inherit;
+        color: inherit;
+      }
+      .app button {
+        cursor: pointer;
+      }
+      .app :focus-visible {
+        outline: 2px solid var(--o);
+        outline-offset: 2px;
+      }
+      .top {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--ln);
+      }
+      .wf {
+        padding-left: 12px;
+        border-left: 1px solid #e3dedb;
+      }
+      .mk {
+        width: 26px;
+        height: 26px;
+        margin-right: -4px;
+        flex: none;
+        color: var(--o);
+      }
+      .top b {
+        font-size: 15px;
+        font-weight: 700;
+      }
+      #draftKept {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
+      #draftNotice {padding:5px 16px;overflow-wrap:anywhere;color:var(--mu);font-size:13px}
+      #draftNotice button {border:0;background:none;color:var(--od);text-decoration:underline}
+      .sp {
+        flex: 1;
+      }
+      .mu {
+        color: var(--mu);
+      }
+      .bt {
+        background: #fff;
+        border: 0;
+        box-shadow: inset 0 0 0 1px #e3dedb;
+        border-radius: 8px;
+        padding: 6px 12px;
+      }
+      .bt:hover {
+        background: var(--o1);
+        box-shadow: inset 0 0 0 1px var(--o3);
+      }
+      .bt.p {
+        background: var(--o);
+        color: #fff;
+        font-weight: 600;
+        box-shadow: 0 1px 2px rgba(120, 40, 0, 0.3);
+        padding: 7px 18px;
+      }
+      .bt.p:hover {
+        background: var(--od);
+      }
+      .bt:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .mid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: "v" "i";
+      }
+      .lb {
+        position: absolute;
+        left: 12px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        z-index: 2;
+        background: #fff;
+        border: 0;
+        border-radius: 9px;
+        padding: 6px 8px 6px 11px;
+        font-weight: 600 !important;
+        box-shadow: 0 0 0 1px rgba(60, 30, 10, 0.09);
+      }
+      .lb i {
+        font-style: normal;
+      }
+      .lb i {
+        color: var(--o);
+        font-size: 16px;
+        line-height: 1;
+        width: 16px;
+        text-align: center;
+      }
+      .lb:hover {
+        background: var(--o1);
+        color: var(--od);
+      }
+      .lb:hover i {
+        color: var(--od);
+      }
+      .mn, #menuHint {
+        position: fixed;
+        z-index: 30;
+        padding: 6px;
+        border: 1px solid #eadfd7;
+        border-radius: 11px;
+        background: white;
+        box-shadow: 0 9px 26px #3016061a;
+        max-width: calc(100vw - 16px);
+        max-height: calc(100dvh - 16px);
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+      .mn { width: 210px; }
+      .mn.actions { width: 238px; }
+      .mn section + section {
+        border-top: 1px solid var(--ln);
+        margin-top: 5px;
+        padding-top: 5px;
+      }
+      .mn button {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 6px 10px;
+        min-height: 34px;
+        width: 100%;
+        border: 0;
+        border-radius: 7px;
+        background: none;
+        text-align: left;
+      }
+      .mn button.active { background: #fff1e7; }
+      .mn button:focus-visible { outline-offset: -2px; }
+      .mn svg { color: var(--o); }
+      .mn.actions svg, .mn small, #menuHint small { color: var(--mu); }
+      .mn small, #menuHint small { font-size: 12px; }
+      .mn.actions small { margin-left: auto; white-space: nowrap; }
+      #menuHint {
+        padding: 8px 12px;
+        pointer-events: none;
+        width: max-content;
+      }
+      #menuHint small, .mn.inline small { display: block; }
+      .mn.inline { width: 292px; }
+      .mn.inline button { min-height: 48px; }
+      @media (any-pointer: coarse) {
+        .mn.actions button { min-height: 44px; }
+      }
+      #more[aria-expanded=true] { background: #f6eee9; box-shadow: none; }
+      #save:disabled { box-shadow: none; background: none; }
+      #save:enabled { color: var(--od); box-shadow: inset 0 0 0 1px var(--o3); }
+      .fs details summary {cursor:pointer;color:var(--od);font-size:13px}
+      .fs details label {display:block;margin-top:10px}
+      .fieldError {display:block;color:#a33100;font-size:12px;margin-top:3px}
+      .pl {
+        opacity: 0;
+        cursor: pointer;
+        transition: opacity 0.12s;
+      }
+      .eg:hover .pl,
+      .pl:focus-visible,
+      .pl.on {
+        opacity: 1;
+      }
+      .pl circle {
+        fill: #fff;
+        stroke: var(--o);
+        stroke-width: 1.5;
+      }
+      .pl path {
+        stroke: var(--o);
+        stroke-width: 1.6;
+        fill: none;
+      }
+      svg.i {
+        flex: none;
+        width: 16px;
+        height: 16px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.4;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .vb {
+        grid-area: v;
+        position: relative;
+        min-width: 0;
+      }
+      .vw {
+        overflow: auto;
+        height: 376px;
+        background: #fff4ec;
+      }
+      #sz {
+        position: relative;
+        overflow: hidden;
+      }
+      #cv {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 2000px;
+        height: 1000px;
+        transform-origin: 0 0;
+      }
+      #cv > svg {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 100%;
+      }
+      .e {
+        fill: none;
+        stroke: #efbb9c;
+        pointer-events: none;
+        stroke-linecap: round;
+      }
+      .e.on {
+        stroke: var(--o);
+      }
+      .e.go {
+        stroke: var(--o);
+        stroke-dasharray: 3 7;
+        animation: m 0.45s linear infinite;
+      }
+      @keyframes m {
+        to {
+          stroke-dashoffset: -10;
+        }
+      }
+      .hit {
+        fill: none;
+        stroke: transparent;
+        stroke-width: 16;
+        cursor: pointer;
+      }
+      .n {
+        position: absolute;
+        width: 230px;
+        height: 46px;
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        padding: 0 12px;
+        background: #fff;
+        border-radius: 10px;
+        box-shadow: var(--card-shadow);
+        --card-shadow:
+          0 0 0 1px rgba(60, 30, 10, 0.09),
+          0 1px 2px rgba(60, 30, 10, 0.05),
+          0 6px 16px -6px rgba(60, 30, 10, 0.12);
+        cursor: grab;
+        touch-action: none;
+        user-select: none;
+        transition: box-shadow 0.15s;
+      }
+      .n:hover {
+        box-shadow:
+          0 0 0 1px var(--o3),
+          0 8px 20px -6px rgba(60, 30, 10, 0.18);
+      }
+      .n.s, .n.traced {
+        box-shadow:
+          0 0 0 2px var(--o),
+          0 10px 24px -8px rgba(212, 71, 12, 0.35);
+      }
+      .n.need {
+        box-shadow: 0 0 0 1.5px #b42318;
+      }
+      .n.sv {
+        background: var(--o);
+        color: #fff;
+      }
+      .n.sv.s, .n.sv.traced {
+        box-shadow:
+          0 0 0 2px #fff,
+          0 0 0 4px var(--o),
+          0 10px 24px -8px rgba(212, 71, 12, 0.5);
+      }
+      .n .l {
+        min-width: 0;
+        flex: 1;
+      }
+      .n b {
+        display: block;
+        font-weight: 600;
+        font-size: 13.5px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .n.sv b,
+      .n.co b {
+        white-space: normal;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow-wrap: anywhere;
+        line-height: 1.18;
+      }
+      .n small {
+        display: flex;
+        justify-content: space-between;
+        gap: 6px;
+        font-size: 12px;
+        color: var(--mu);
+        white-space: nowrap;
+      }
+      .n small span:first-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .n small span:last-child {
+        color: var(--tx);
+        font-variant-numeric: tabular-nums;
+      }
+      .n.sv small,
+      .n.sv small span:last-child {
+        color: #fff;
+      }
+      .n.need:not(.sv) small {
+        color: #b42318;
+      }
+      .n.run:after {
+        content: "";
+        position: absolute;
+        left: 14px;
+        right: 14px;
+        bottom: 5px;
+        height: 2px;
+        border-radius: 2px;
+        background: currentColor;
+        color: var(--o);
+        transform-origin: 0;
+        animation: g 0.34s linear;
+      }
+      .n.sv.run:after {
+        color: #fff;
+      }
+      @keyframes g {
+        from {
+          transform: scaleX(0);
+        }
+      }
+      .n.idle,
+      .n.run {
+        opacity: 0.72;
+      }
+      .n.run {
+        opacity: 1;
+      }
+      .pt {
+        position: absolute;
+        left: 50%;
+        width: 26px;
+        height: 22px;
+        margin-left: -13px;
+        display: grid;
+        place-items: center;
+        touch-action: none;
+      }
+      .pt:after {
+        content: "";
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #fff;
+        box-shadow: 0 0 0 1.5px var(--o3);
+        transition: transform 0.12s;
+      }
+      .pt.in {
+        top: -11px;
+        pointer-events: none;
+      }
+      .pt.out {
+        bottom: -11px;
+        cursor: crosshair;
+      }
+      .pt.out:after {
+        content: "+";
+        width: 18px;
+        height: 18px;
+        display: grid;
+        place-items: center;
+        font: 600 14px/1 var(--sans);
+        color: var(--o);
+        transform: scale(0.45);
+        color: transparent;
+      }
+      .pt.out.end:after,
+      .n:hover .pt.out:after {
+        transform: none;
+        color: var(--o);
+      }
+      .pt.out:hover:after {
+        background: var(--o);
+        color: #fff;
+      }
+      .zm {
+        position: absolute;
+        right: 12px;
+        bottom: 12px;
+        display: flex;
+        flex-direction: column;
+        background: #fff;
+        border-radius: 10px;
+        box-shadow:
+          0 0 0 1px rgba(60, 30, 10, 0.09),
+          0 6px 16px -6px rgba(60, 30, 10, 0.2);
+      }
+      .zm button {
+        background: none;
+        border: 0;
+        padding: 6px 10px;
+        border-radius: 10px;
+      }
+      .zm button:hover {
+        background: var(--o1);
+        color: var(--o);
+      }
+      .ins {
+        grid-area: i;
+        border-top: 1px solid var(--ln);
+        padding: 14px 16px 18px;
+        min-height: 262px;
+        min-width: 0;
+      }
+      .ih {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+      }
+      .ih input {
+        font-weight: 700;
+        font-size: 16px;
+        border: 0;
+        border-radius: 6px;
+        padding: 2px 6px;
+        margin-left: -6px;
+        background: none;
+        min-width: 0;
+        width: 200px;
+        text-overflow: ellipsis;
+      }
+      .ih input:hover {
+        background: var(--o1);
+      }
+      .tx {
+        background: none;
+        border: 0;
+        color: var(--mu) !important;
+        padding: 4px 6px;
+        border-radius: 6px;
+      }
+      .tx:hover {
+        color: #b42318 !important;
+      }
+      .tabs {
+        display: flex;
+        gap: 18px;
+        border-bottom: 1px solid var(--ln);
+        margin: 8px 0 12px;
+      }
+      .tabs button {
+        background: none;
+        border: 0;
+        padding: 6px 0 8px;
+        color: var(--mu);
+        border-bottom: 2px solid transparent;
+        margin-bottom: -1px;
+      }
+      .tabs [aria-selected="true"] {
+        color: var(--tx);
+        border-color: var(--o);
+        font-weight: 600;
+      }
+      .sc {
+        overflow-x: auto;
+      }
+      .app table {
+        border-collapse: collapse;
+        width: 100%;
+        font-variant-numeric: tabular-nums;
+      }
+      .app th,
+      .app td {
+        text-align: left;
+        padding: 7px 14px 7px 0;
+        border-bottom: 1px solid var(--ln);
+        white-space: nowrap;
+        font-size: 13px;
+      }
+      .app th {
+        color: var(--mu);
+        font-weight: 500;
+      }
+      .app .r {
+        text-align: right;
+      }
+      .fs {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+        gap: 12px 16px;
+      }
+      .fs label {
+        color: var(--mu);
+        font-size: 12.5px;
+      }
+      .fs input,
+      .fs textarea {
+        display: block;
+        width: 100%;
+        margin-top: 4px;
+        border: 0;
+        box-shadow: inset 0 0 0 1px #e3dedb;
+        border-radius: 8px;
+        padding: 8px 10px;
+        background: #fff;
+        font-size: 13.5px;
+        color: var(--tx);
+      }
+      .fs textarea {
+        font: 12.5px/1.6 var(--font-mono, ui-monospace, monospace);
+        height: 96px;
+        resize: vertical;
+        letter-spacing: 0;
+      }
+      .fs .w {
+        grid-column: 1/-1;
+      }
+      .tl {
+        display: grid;
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(172px, 1fr);
+        position: relative;
+        min-width: 100%;
+        width: max-content;
+      }
+      .tl:before {
+        content: "";
+        position: absolute;
+        left: 8px;
+        right: 10%;
+        top: 12px;
+        height: 2px;
+        background: var(--o2);
+      }
+      .sn {
+        position: relative;
+        background: none;
+        border: 0;
+        text-align: left;
+        padding: 28px 6px 6px 0;
+        border-radius: 8px;
+      }
+      .sn:before {
+        content: "";
+        position: absolute;
+        left: 2px;
+        top: 7px;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #fff;
+        box-shadow: 0 0 0 2px var(--o3);
+      }
+      .sn:hover:before {
+        background: var(--o2);
+      }
+      .sn.cur:before {
+        background: var(--o);
+        box-shadow:
+          0 0 0 2px #fff,
+          0 0 0 4px var(--o);
+      }
+      .sn.pk:not(.cur):before {
+        background: var(--o3);
+      }
+      .sn b {
+        white-space: nowrap;
+        display: block;
+        font-weight: 600;
+        font-size: 13px;
+      }
+      .sn small {
+        font-size: 12px;
+        color: var(--mu);
+      }
+      .sn.off {
+        opacity: 0.5;
+      }
+      .ft {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-top: 12px;
+        min-height: 33px;
+      }
+      .gh {
+        position: fixed;
+        z-index: 9;
+        pointer-events: none;
+        background: #fff;
+        border-radius: 11px;
+        padding: 10px 16px;
+        color: #d4470c;
+        font: 600 13.5px var(--sans);
+        box-shadow:
+          0 0 0 1.5px #d4470c,
+          0 12px 28px -8px rgba(60, 30, 10, 0.35);
+      }
+      @media (min-width: 1080px) {
+        .app {
+          /* Only the viewport and inspector scroll, including keyboard focus. */
+          overflow: clip;
+          height: 100vh;
+          height: 100dvh;
+          display: flex;
+          flex-direction: column;
+        }
+        .mid {
+          flex: 1;
+          min-height: 0;
+          grid-template-rows: minmax(0, 1fr);
+          grid-template-columns: minmax(0, 1fr) 340px;
+          grid-template-areas: "v i";
+        }
+        .vb {
+          min-height: 0;
+        }
+        .vw {
+          height: 100%;
+        }
+        .ins {
+          min-height: 0;
+          border-top: 0;
+          border-left: 1px solid var(--ln);
+        }
+        .tl {
+          width: auto;
+          display: block;
+          min-width: 0;
+        }
+        .tl:before {
+          left: 7px;
+          right: auto;
+          top: 14px;
+          bottom: 30px;
+          width: 2px;
+          height: auto;
+        }
+        .sn {
+          display: block;
+          width: 100%;
+          padding: 3px 0 14px 28px;
+        }
+      }
+      @media (max-width: 540px) {
+        .lb {
+          left: 6px;
+          flex-direction: column;
+          gap: 0;
+          padding: 5px 6px;
+          font-size: 12.5px !important;
+        }
+        .zm {
+          flex-direction: row;
+        }
+        .top {
+          gap: 8px;
+          padding: 12px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .app *,
+        .app *:after {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+
+      .fs select, #lineage select {
+        display: block;
+        padding: 8px;
+        border: 1px solid var(--ln);
+        border-radius: 8px;
+        background: white;
+        width: 100%;
+        margin-top: 4px;
+      }
+      .error {
+        color: #b42318;
+        overflow-wrap: anywhere;
+      }
+      .n.failed {
+        outline: 2px solid #b42318;
+      }
+      #alert:empty {
+        display: none;
+      }
+      #alert {
+        padding: 10px 16px;
+        background: #fff4ec;
+      }
+      .ins {
+        overflow: auto;
+      }
+      .n {
+        touch-action: none;
+      }
+      dialog {
+        border: none;
+        box-shadow: 0 12px 48px #30160633;
+        border-radius: 16px;
+        width: min(720px, 96vw);
+        max-height: 85dvh;
+        overflow: auto;
+      }
+      dialog::backdrop {
+        background: #27160740;
+      }
+      #logbody .logFailed { color:#b0123f; background:#fdeef1; border-radius:8px; padding:8px 12px; font-weight:700; }
+      #logbody .failedRow { background:#fdf4f5; }
+      #logbody .failedRow td:nth-child(2) { color:#b0123f; font-weight:700; }
+      #logbody td:first-child {
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      #logbody>button {
+        display: block;
+        margin: 8px 0;
+        width: 100%;
+        text-align: left;
+      }
+      .n:is(:focus-visible, :hover) {
+        z-index: 5;
+      }
+      @media (max-width: 680px) {
+        .top {
+          gap: 6px;
+        }
+        .top .bt {
+          font-size: 12px;
+          padding: 6px 8px;
+        }
+      }
+      #review { overflow-wrap:anywhere; max-height:25vh; overflow:auto; }
+      #notice, #review {
+        background: var(--o1);
+        color: var(--od);
+        padding: 8px 16px;
+      }
+      #report {
+        width: min(880px, 96vw);
+        overflow-wrap: anywhere;
+      }
+      #report .ih { flex-wrap: wrap; }
+      #previewRepeated { background:#fff7e6; border-radius:8px; padding:10px 12px; font-weight:700; }
+      #report .bt { flex-shrink: 0; white-space: nowrap; }
+      #report summary { cursor: pointer; padding: 6px 0; }
+      #report .options { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+      #report .options input { display: block; width: 160px; }
+      #targets .delta { display: grid; grid-template-columns: repeat(auto-fit,minmax(120px,1fr)); gap: 5px; margin: 8px 0; }
+      #targets .delta span { padding: 6px 9px; background: var(--o1); border-radius: 6px; }
+      #targets .delta b { float: right; }
+      #targets .sc { margin: 6px 0; }
+      #targets section {
+        padding: 14px 4px;
+        border-top: 1px solid var(--ln);
+        margin-top: 12px;
+      }
+      #targets h3 {
+        margin: 0 0 10px;
+      }
+      #targets td,
+      #targets th {
+        padding: 7px 12px;
+      }
+      #targets th {
+        background: var(--o1);
+      }
+      #targets .stats {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+        padding: 10px 0;
+      }
+      .previewing .n {
+        outline: 1px dashed var(--o3);
+      }
+      .previewing .n.ok small span:last-child:not(:empty):before {
+        content: "≈ ";
+      }
+      .rule {
+        margin: 12px 0;
+        border-top: 1px solid var(--ln);
+        padding-top: 10px;
+      }
+      .rule button {
+        justify-self: end;
+      }
+      .warn {
+        color: var(--od);
+      }
+      /* A warned step keeps a mark beside its row count and says why on focus. */
+      #cv:not(.previewing) .n.ok.warned:not(.failed) small span:last-child:not(:empty):before {content:"⚠ "}
+      #cv.previewing .n.ok.warned small span:last-child:not(:empty):before {content:"⚠ ≈ "}
+      #cv:not(.live) .n[data-warning]:focus-visible:after {content:attr(data-warning);position:absolute;left:0;bottom:calc(100% + 8px);width:max-content;max-width:230px;padding:4px 8px;font-size:12px;font-weight:600;color:var(--od);background:#fff4ec;border:1px solid #f5b08a;border-radius:8px;overflow-wrap:anywhere;text-align:left}
+      .chain, .chain ol {list-style:none;margin:8px 0;padding:0}
+      .chain ol {margin:0}
+      .chain :is(button, div) {display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:10px;width:100%;padding:4px 8px;border:0;border-radius:7px;background:none;text-align:left}
+      .app .chain button:hover {background:var(--o1)}
+      .chain .name {overflow-wrap:anywhere}
+      .chain .rows {text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+      .chain .change {grid-column:1/-1;text-align:right;color:var(--mu);font-size:12px}
+      .chain [aria-current] {background:var(--o1);box-shadow:inset 3px 0 var(--o);font-weight:700}
+      .chain [aria-current] .change {font-weight:500}
+      .chain summary {cursor:pointer;color:var(--mu);padding:4px 8px}
+      .n b, .n small {line-height:1.3}
+      .n b {font-size:13.5px}
+      .n small {font-size:12px}
+      .ins {padding:10px 14px 12px}
+      .tabs {margin:4px 0 8px;gap:16px}
+      .tabs button {padding:4px 0 7px}
+      .ih input {font-size:15px}
+      .sf {display:flex;gap:8px}
+      .sf input {flex:1;min-width:0;border:1px solid var(--ln);border-radius:8px;padding:6px 12px}
+      .hr,.piece {padding:6px 0;border-bottom:1px solid var(--ln);overflow-wrap:anywhere}
+      .hr {display:grid;grid-template-columns:42px minmax(0,1fr);gap:0 12px}
+      .hr b {color:var(--o)}
+      .hr small {grid-column:2;color:var(--mu)}
+      .piece summary {cursor:pointer}
+      #memoryOverride:empty { display: none; }
+      #receipt {padding:5px 16px;overflow-wrap:anywhere;max-height:90px;overflow:auto;font-size:13px}
+      #receipt button {margin-left:8px}
+      #unused:empty {display:none}
+      #priorError {overflow-wrap:anywhere;font-size:13px}
+      .memorySummary { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: center; overflow-wrap: anywhere; }
+      #live { padding: 24px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+      #live h3 { margin: 0 0 8px; }
+      #live progress { display: block; width: 100%; height: 10px; accent-color: var(--o); margin: 14px 0; }
+      #live .step { display: flex; gap: 10px; justify-content: space-between; border-top: 1px solid var(--ln); padding: 10px 0; }
+      #live .step span:last-child { flex-shrink: 0; text-align: right; }
+      #live .running { color: var(--od); font-weight: 700; }
+      #live .waiting { color: var(--mu); }
+      #cv.live .n small span:last-child:before { display: none; }
+      #cv.live .n.running:not(:focus-visible) { outline: 2px solid var(--o); box-shadow: 0 0 0 6px #ef710533; }
+      #cv.live .n.running:not(.sv) { background: #fff4ec; }
+      #cv.live .n small span:last-child { flex-shrink: 0; }
+      .exportBar {display:flex;align-items:center;gap:6px;margin:8px 0;flex-wrap:wrap}
+      .exportBar select {border:1px solid #e3dedb; border-radius:7px; background:white;padding:5px}
+      .exportBar .error {overflow-wrap:anywhere}
+      .rawBox { padding:12px; border-radius:10px; border:1px solid var(--o3); background:var(--o1); margin:14px 0 }
+      .rawBox .toggle {display:flex; align-items:center; justify-content:space-between; color:var(--tx);font-weight:600}
+      .rawBox input[type=checkbox] {appearance:none; flex:none; width:35px; height:21px; min-height:0; margin:0; padding:3px; border:none; border-radius:20px; background:#999; cursor:pointer}
+      .rawBox input[type=checkbox]:checked {background:var(--o)}
+      .rawBox input[type=checkbox]:before {content:"";display:block;background:white;height:15px;width:15px;border-radius:50%}
+      .rawBox input[type=checkbox]:checked:before {margin-left:auto}
+      #rawConflict {background:var(--o1);color:var(--od);padding:8px 16px;overflow-wrap:anywhere}
+      #rawConflict:empty {display:none}
+      .rawBadge {position:absolute;right:0;top:-12px;background:var(--o1);border:1px solid var(--o3);border-radius:7px;color:var(--od);font-size:11px;padding:1px 6px;max-width:65%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .wf,#st {max-width:15vw;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+      .identity { display: contents; }
+      #ins, #alert, #review, #notice, #report, #outcome {overflow-wrap:anywhere; min-width:0}
+      #ins :is(input, select, textarea, label, .fs, .ih, .ft, .ft span) {min-width:0;max-width:100%}
+      #ins .ft {flex-wrap:wrap}
+      /* Korean wraps between words, never inside one. */
+      #ins .ft span {word-break:keep-all}
+      #st.problem {color:var(--red)}
+      .top .home {display:flex;align-items:center;gap:inherit;color:inherit;text-decoration:none}
+      .top .home:hover {opacity:.7}
+      @media(max-width:900px) {
+        .br {display:none}
+        .top {gap:6px;padding:8px}
+        .identity {display:flex; align-items:center; gap:8px; order:3; width:100%; min-width:0}
+        .wf {flex:1; border:0; padding:0; max-width:none}
+        #st {max-width:60%}
+      }
+      /* The page scrolls here. A very low window keeps its whole height for content. */
+      @media(max-width:1079px) and (min-height:340px) {
+        .app {overflow:clip}
+        .top {position:sticky;top:0;z-index:20;background:white}
+      }
+      @media(max-width:580px){.top .mk,.top .sp,.top .home {display:none}.top{justify-content:flex-end}.top>a{margin-right:auto}#transformOnly{order:2}}
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <div class="top" data-bar="page">
+        <a href="/jobs" style="color:var(--od);white-space:nowrap">‹ @@jobs@@</a><a class="home" href="/jobs" aria-label="@@homeLink@@"><img class="mk" src="/icebrewer.svg" alt="" /><b class="br">Icebrewer</b></a><span class="identity"><span class="wf"></span
+        ><span id="st" class="mu"></span></span><span class="sp mu" id="draftKept" role="status"></span
+        ><button id="switchView" class="bt" hidden></button><button class="bt" id="gear" aria-label="@@jobSettings@@" aria-haspopup="menu">⚙</button><button id="more" class="bt" aria-label="@@stepMore@@" aria-haspopup="menu" aria-expanded="false">•••</button
+        ><button class="bt" id="save" disabled>@@save@@</button
+        ><button class="bt" id="verify">@@preview@@</button
+        ><button class="bt" id="transformOnly" hidden>@@transformOnly@@</button><button class="bt p" id="go">@@run@@</button>
+      </div>
+      <div id="menuHint" hidden aria-hidden="true"><b></b><small></small></div>
+      <div id="draftNotice" hidden><span id="draftMessage" role="status"></span>
+        <button id="discardDraft" hidden>@@draftDiscard@@</button></div>
+      <div id="rawConflict" role="alert"></div>
+      <div id="review" role="status" hidden>
+        <button class="bt" id="reviewed">@@reviewed@@</button>
+        @@fileReloaded@@ @@reviewAgain@@ <strong id="destinations"></strong>
+      </div>
+      <div id="notice" role="status" hidden></div>
+      <dialog id="conflict" aria-labelledby="changedTitle">
+        <h3 id="changedTitle">@@fileChanged@@</h3>
+        <p id="changedDetail"></p>
+        <p>@@replaceFile@@</p>
+        <button class="bt" id="loadFile">@@loadFile@@</button>
+        <button class="bt" id="keepEdits">@@keepEdits@@</button>
+      </dialog>
+      <dialog id="report">
+        <div class="ih" data-bar>
+          <b id="previewTitle">@@notLoaded@@</b><span class="sp"></span
+          ><button class="bt" id="closeReport">
+            @@close@@</button
+          ><small id="readAgain">@@readAgain@@</small>
+          <button class="bt p" id="loadNow" aria-describedby="readAgain">@@run@@</button>
+        </div>
+        <div id="unusedPreview"></div>
+        <div id="previewErrors" role="alert"></div>
+        <p id="previewRepeated" class="warn" hidden>@@previewRepeated@@</p>
+        <p id="previewReload" class="warn" hidden>@@fileReloaded@@</p>
+        <details>
+          <summary>@@diffOptions@@</summary>
+          <div class="options">
+            <label>@@mergeKeys@@<input id="diffKey"></label>
+            <label>@@tolerance@@<input id="diffTolerance" type="number" min="0" step="any" value="0"></label>
+            <label>@@baselineJob@@<input id="diffJob"></label>
+            <button class="bt" id="diffAgain">@@preview@@</button>
+          </div>
+        </details>
+        <div id="targets"></div>
+      </dialog>
+      <dialog id="log">
+        <div class="ih" data-bar>
+          <h3>@@runHistory@@</h3><span class="sp"></span>
+          <button class="bt" id="closeLog">@@close@@</button>
+        </div>
+        <div id="logbody"></div>
+      </dialog>
+      <dialog id="leave" aria-labelledby="leaveQuestion">
+        <h3 id="leaveQuestion">@@leaveQuestion@@</h3>
+        <button class="bt" id="stay" autofocus>@@connCancel@@</button>
+        <button class="bt" id="discard">@@discardChanges@@</button>
+        <button class="bt p" id="saveLeave">@@save@@</button>
+      </dialog>
+      <dialog id="appendConfirm" aria-labelledby="restartTitle" aria-describedby="appendRisk saferResume">
+        <h3 id="restartTitle">@@confirmRestart@@</h3>
+        <p id="appendRisk"></p>
+        <p id="saferResume">@@saferResume@@</p>
+        <div>
+          <button class="bt" id="cancelRestart" autofocus>@@connCancel@@</button>
+          <button class="bt" id="confirmRestart">@@startOver@@</button>
+          <button class="bt p" id="preferResume">@@resumeJob@@</button>
+        </div>
+      </dialog>
+      <div id="cardMessages">
+        <div id="receipt"><span id="plans"></span><button class="bt" id="addLoad" hidden>@@addTarget@@</button><div id="unused"></div></div>
+        <section id="outcome" hidden>
+          <span id="failedStep" role="alert"></span>
+          <b id="loadSummary" role="status"></b>
+          <button title="@@resumeHelp@@" id="resumeRun" class="bt p">@@resumeJob@@</button>
+          <button id="restartRun" class="bt">@@startOver@@</button>
+          <span id="resumeReason"></span>
+        </section>
+        <div role="status" id="removedEdit" hidden>@@removedEdit@@ <button class="bt" id="undoEdit">@@undoEdit@@</button></div>
+        <div role="alert" id="alert" class="error"></div>
+      </div>
+      <div class="mid">
+        <div class="vb">
+          <div id="overview" hidden>
+            <div id="finder"><input type="search" id="findStep" placeholder="@@findStep@@" aria-label="@@findStep@@"><span id="longest"></span></div>
+            <div id="delays"></div>
+          </div>
+          <div id="emptySteps" hidden>
+            <button class="emptyAdd">+ @@addSource@@</button>
+            <button class="emptyAdd" disabled>+ @@addTransform@@</button>
+            <button class="emptyAdd" disabled>+ @@addTarget@@</button>
+          </div>
+          <div class="vw" id="vw">
+            <div id="sz">
+              <div id="cv">
+                <svg id="sv"></svg>
+              </div>
+            </div>
+          </div>
+          <div id="lbs"></div>
+          <div class="zm">
+            <button id="zo" aria-label="@@zoomOut@@">−</button
+            ><button id="zf">@@fit@@</button
+            ><button id="zi" aria-label="@@zoomIn@@">+</button>
+          </div>
+        </div>
+        <div class="ins" id="ins"></div>
+        <aside class="ins" id="live" hidden aria-labelledby="liveHeading"></aside>
+      </div>
+      <!-- assist.html -->
+      <!-- table-step.html -->
+    </div>
+    <!-- lineage -->
+    <!-- studio.html -->
+    <!-- stations.svg -->
+    <!-- activation.html -->
+    <!-- preferences.html -->
+    <!-- connection-form.html -->
+    <!-- step-fields.html -->
+    <!-- conditions.html -->
+    <!-- combine.html -->
+    <!-- summary.html -->
+    <!-- tidy.html -->
+    <!-- checks.html -->
+    <!-- sql-step.html -->
+    <script>
+      const W = 230,
+        H = 84,
+        I = {
+          logs: "M2 2v4h4 M2 6a6 6 0 1 1 0 4 M8 4v4l3 2",
+          tidy: "M1 2h6v4H1z M10 4h5 M9 10h6v4H9z M1 12h5",
+          connectionsButton: "M6 6l3-3a3 3 0 0 1 4 4l-2 2 M10 10l-3 3a3 3 0 0 1-4-4l2-2 M6 10l4-4",
+          memoryButton: "M3 3h10v10H3z M6 6h4v4H6z M6 1v2 M10 1v2 M6 13v2 M10 13v2 M1 6h2 M1 10h2 M13 6h2 M13 10h2",
+          lang: "M1.5 8a6.5 6.5 0 1 0 13 0a6.5 6.5 0 1 0-13 0 M1.5 8h13 M8 1.5c-4 3-4 10 0 13c4-3 4-10 0-13",
+          cols: "M2 3h12v10H2z M2 6h12 M6 3v10 M10 3v10",
+
+        };
+      const T = {
+        file: [
+          "@@collect@@",
+          "@@file@@",
+          [
+            ["@@path@@", ""],
+            ["@@onlyNew@@", ""],
+            ["@@csvDelimiter@@", ""],
+            ["@@csvEncoding@@", ""],
+            ["@@csvHeader@@", ""],
+          ],
+          0,
+          "@@choosePath@@",
+        ],
+        db: [
+          "@@collect@@",
+          "@@database@@",
+          [
+            ["@@connection@@", ""],
+            ["@@dbTable@@", ""],
+            ["@@dbQuery@@", ""],
+            ["@@rowLimit@@", ""],
+          ],
+          0,
+          "@@chooseConnection@@",
+        ],
+        ice: [
+          "@@collect@@",
+          "Iceberg",
+          [
+            ["@@table@@", ""],
+            ["@@snapshot@@", ""],
+          ],
+          0,
+          "@@chooseTable@@",
+        ],
+        split: ["@@transform@@", "@@splitText@@", [["@@splitSize@@", "500"], ["@@overlapSentences@@", "1"]], 1, "500"],
+        embed: ["@@transform@@", "@@embedText@@", [["@@textField@@", "text"]], 1, "e5-small"],
+        cols: ["@@transform@@", "@@tidyStep@@", [], 1, "@@tidyStep@@"],
+        filt: [
+          "@@transform@@",
+          "@@filter@@",
+          [["@@condition@@", ""]],
+          1,
+          "@@condition@@",
+        ],
+        union: [
+          "@@transform@@",
+          "@@union@@",
+          [["@@missingColumns@@", "strict"]],
+          9,
+          "@@keepAll@@",
+        ],
+        join: [
+          "@@transform@@",
+          "@@join@@",
+          [
+            ["@@mode@@", "inner"],
+            ["@@key@@", ""],
+          ],
+          9,
+          "@@joinExample@@",
+        ],
+        agg: [
+          "@@transform@@",
+          "@@aggregate@@",
+          [
+            ["@@groupBy@@", ""],
+            ["@@metrics@@", "total: count(*)"],
+          ],
+          1,
+          "count(*)",
+        ],
+        dd: [
+          "@@transform@@",
+          "@@dedupe@@",
+          [["@@key@@", ""]],
+          1,
+          "@@summaryNoKey@@",
+        ],
+        sql: [
+          "@@transform@@",
+          "SQL",
+          [["SQL", "SELECT *\nFROM input"]],
+          9,
+          "@@custom@@",
+        ],
+        chk: [
+          "@@transform@@",
+          "@@check@@",
+          [
+            ["@@unique@@", ""],
+            ["@@minimum@@", ""],
+          ],
+          1,
+          "@@rules@@",
+        ],
+        load: [
+          "@@serve@@",
+          "Iceberg @@load@@",
+          [
+            ["@@table@@", ""],
+            ["@@mode@@", "overwrite"],
+            ["@@mergeKeys@@", ""],
+            ["@@replaceBy@@", ""],
+          ],
+          1,
+          "@@overwrite@@",
+        ],
+      };
+      const C = {
+          "@@collect@@": "co",
+          "@@transform@@": "tr",
+          "@@serve@@": "sv",
+        },
+        $ = (i) => document.getElementById(i),
+        ic = (t) =>
+          `<svg class="i" viewBox="0 0 16 16"><path d="${I[t]}"/></svg>`,
+        esc = (s) =>
+          String(s)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/"/g, "&quot;");
+
+      $("closeReport").onclick = () => $("report").close();
+      $("closeLog").onclick = () => $("log").close();
+
+      const schema = {
+        file: ["file", "path", "only_new", "delimiter", "encoding", "header"],
+        db: ["database", "connection", "table", "query", "row_limit"],
+        ice: ["iceberg", "table", "snapshot"],
+        split: ["split", "split", "overlap"],
+        embed: ["embed", "embed"],
+        filt: ["filter", "condition"],
+        cols: ["tidy"],
+        union: ["union", "fill_missing"],
+        join: ["join", "how", "key"],
+        agg: ["aggregate", "group_by", "metrics"],
+        dd: ["dedupe", "key"],
+        sql: ["sql", "query"],
+        chk: ["check", "unique", "min_rows"],
+        load: ["load", "table", "mode", "key", "replace_by"],
+      };
+      const modes = {
+        append: "@@append@@",
+        create: "@@create@@",
+        overwrite: "@@overwrite@@",
+        upsert: "@@upsert@@",
+        replace_date: "@@rdReplace@@",
+      };
+      let connections = [], connectionKinds = {};
+      // The rule {days_ago, timezone} or null, and the rule in the saved file.
+      let runDate=null, savedRunDate=null;
+      let N = Object.create(null),
+        E = [],
+        S = Object.create(null),
+        sel = null,
+        chainTable = null,
+        chainOpen = false,
+        tab = "main",
+        es = null,
+        busy = false,
+        z = 1,
+        pick = null,
+        msg = "",
+        B1 = 120,
+        B2 = 386,
+        mn = null;
+      const cv = $("cv"),
+        vw = $("vw"),
+        pos = (v) => {
+          const r = cv.getBoundingClientRect();
+          return [(v.clientX - r.left) / z, (v.clientY - r.top) / z];
+        },
+        clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+      let canvasW=2000, canvasH=1000, autoFit=true;
+      // Spread rows in the viewport without changing saved graph coordinates.
+      let rowScale=1;
+      const viewY=y=>18+(y-18)*rowScale;
+      const graphY=y=>18+(y-18)/rowScale;
+      const bandY=y=>y ? viewY(y-H/2)+H/2 : 0;
+      function zoom(v) {
+        vw.style.overflowX = "auto";
+        z = clamp(v, 0.3, 2.8);
+        cv.style.transform = `scale(${z})`;
+        // A large job's cards keep their text at screen size when zoomed out.
+        const far=!$("switchView").hidden && z<.83;
+        cv.style.setProperty("--z",z);
+        cv.classList.toggle("far",far);
+        cv.classList.toggle("tiny",far && z<.55);
+        if($("overview").hidden) fitCardNames();
+        $("sz").style.width = canvasW * z + "px";
+        $("sz").style.height = canvasH * z + "px";
+        place();
+      }
+      function keepVisible(){
+        if (N[sel] && $("overview").hidden) show(sel);
+      }
+      window.addEventListener("resize",()=>{studio();if(autoFit)fit();else keepVisible()});
+      $("zi").onclick = () => {autoFit=false; zoom(z + 0.1);keepVisible()};
+      $("zo").onclick = () => {autoFit=false; zoom(z - 0.1);keepVisible()};
+      // The bounds of the graph and the zoom at which all of it would fit.
+      function fitBox() {
+        const v = Object.values(N);
+        if (!v.length || !vw.clientWidth) return;
+        const gutter =
+          Math.max(
+            ...[...$("lbs").children].map((b) => b.offsetLeft + b.offsetWidth),
+          ) + 10;
+        const x = Math.min(...v.map((n) => n.x)),
+          y = Math.min(...v.map((n) => n.y)),
+          X = Math.max(...v.map((n) => n.x)) + W,
+          Y = Math.max(...v.map((n) => n.y)) + H;
+        const wide=X-x>=3*W, height=vw.clientHeight-48;
+        // Leave the last slot clear of the zoom controls, even when hidden during Run.
+        const rightGutter = vw.clientWidth < 600 ? 12 : wide ? 60 : gutter;
+        const scale=Math.min((vw.clientWidth-gutter-rightGutter)/(X-x), height/(Y-y));
+        return {gutter,x,y,X,Y,wide,height,scale};
+      }
+      function fit() {
+        autoFit=true;
+        const box=fitBox();
+        if (!box) return;
+        const {gutter,x,y,X,Y,wide,height,scale}=box;
+        // A very large job scrolls rather than shrinking its names away.
+        zoom(Math.max($("switchView").hidden ? 0 : .55, Math.min(1.35, scale)));
+        const stretch=(wide||z===1.35) && Y-y>H ? clamp((height/z-H)/(Y-y-H),1,2.6) : 1;
+        if(stretch!==rowScale){
+          rowScale=stretch;
+          bands();
+          lines();
+        }
+        // Keep horizontal scrolling if the minimum zoom still clips the graph.
+        if ((X - x) * z + gutter <= vw.clientWidth) vw.style.overflowX = "hidden";
+        vw.scrollTo(
+          x * z - Math.max(gutter, (vw.clientWidth - (X - x) * z) / 2),
+          viewY(y) * z - 20,
+        );
+      }
+      $("zf").onclick = fit;
+      new ResizeObserver(()=>{if(autoFit)fit();else keepVisible()}).observe(vw);
+      const grp = (k) => T[N[k].t][0];
+      function positionRows() {
+        let m = B1 + 120;
+        for (const k in N)
+          if (grp(k) == "@@transform@@") m = Math.max(m, N[k].y + H + 16);
+        B2 = m;
+        for (const k in N) {
+          if (grp(k) == "@@collect@@") N[k].y = 18;
+          if (grp(k) == "@@serve@@") N[k].y = B2 + 16;
+        }
+      }
+      function bands() {
+        positionRows();
+        for (const k in N) {
+          const e = cv.querySelector(`[data-k="${k}"]`);
+          if (e) e.style.top = viewY(N[k].y) + "px";
+        }
+        canvasW=Math.max(2000,...Object.values(N).map(n=>n.x+W+32));
+        canvasH=Math.max(1000,viewY(B2)+H+100);
+        cv.style.width=canvasW+"px";
+        cv.style.height=canvasH+"px";
+        $("sz").style.width=canvasW*z+"px";
+        $("sz").style.height=canvasH*z+"px";
+        // Paint all three bands together so fractional zoom cannot leave seams.
+        cv.style.setProperty("--transform-y",bandY(B1)+"px");
+        cv.style.setProperty("--serve-y",bandY(B2)+"px");
+        place();
+      }
+      function place() {
+        let top = 8;
+        [0, B1, B2].forEach((y, i) => {
+          const b = $("lbs").children[i];
+          if (!b) return;
+          top = Math.max(top, bandY(y) * z - vw.scrollTop + 12);
+          // Keep every add button reachable when a band extends below the viewport.
+          top = Math.min(top, Math.max(8, vw.clientHeight - (3-i)*(b.offsetHeight+4) - 8));
+          b.style.top = top + "px";
+          top += b.offsetHeight + 4;
+        });
+      }
+      document.querySelectorAll(".emptyAdd").forEach((b,i)=>b.insertAdjacentHTML("afterbegin",station(["file","sql","load"][i],"new")));
+      $("lbs").innerHTML = ["@@collect@@", "@@transform@@", "@@serve@@"]
+        .map(
+          (g) =>
+            `<button class="lb ${C[g]}" aria-haspopup="menu" data-g="${g}" aria-label="${g} @@addStep@@">${g}<i>+</i></button>`,
+        )
+        .join("");
+      vw.onscroll = () => {
+        place();
+        // A scroll queued before the menu opened can arrive on the next frame.
+        if (mn && (vw.scrollLeft !== mn.canvasLeft || vw.scrollTop !== mn.canvasTop)) shut();
+      };
+      document.querySelectorAll(".lb").forEach(
+        (b) =>
+          (b.onclick = () => {
+            if (busy||liveRun) return;
+            const r = b.getBoundingClientRect();
+            const createStep = (t) => {
+              const g = b.dataset.g;
+              add(
+                t,
+                (vw.scrollLeft + vw.clientWidth / 2) / z - W / 2,
+                g == "@@transform@@" ? B1 + 16 : 0,
+                sel && T[t][3] && N[sel].t !== "load" && (N[sel].t !== "chk" || t === "load") ? sel : undefined,
+              );
+            };
+            if(b.dataset.g==="@@serve@@") {
+              shut();
+              createStep("load");
+              $("ins").querySelector("[data-c]")?.focus();
+            } else menu(r.right+8,r.top,[b.dataset.g],createStep,b);
+          }),
+      );
+      const commands = {};
+      function shut(restore = false) {
+        if (!mn) return;
+        const {opener} = mn;
+        opener.setAttribute("aria-expanded", "false");
+        mn.remove();
+        mn = null;
+        $("menuHint").hidden = true;
+        if (restore) opener.focus({preventScroll:true});
+      }
+
+      function popup(opener, x, y, groups, chooseItem) {
+        if (mn?.opener === opener) return shut(true);
+        shut();
+        const actions = opener === $("more") || opener === $("gear");
+        const list = document.createElement("div");
+        mn = list;
+        list.opener = opener;
+        list.canvasLeft = vw.scrollLeft;
+        list.canvasTop = vw.scrollTop;
+        opener.setAttribute("aria-expanded", "true");
+        list.className = actions ? "mn actions" : "mn";
+        list.setAttribute("role", "menu");
+        list.setAttribute("aria-label", actions ? "@@stepMore@@" : "@@addStep@@");
+        list.innerHTML = groups.map(([title, items]) =>
+          `<section role="group" aria-label="${title}">${items.map(([k,label,hint,value]) =>
+            `<button role="menuitem" tabindex="-1" ${actions ? 'id="'+k+'"' : 'data-t="'+k+'" aria-describedby="hint-'+k+'"'}
+              data-label="${label}" data-key="${k}">${actions?ic(k):station(k,"new")}<span>${label}${hint ? '<small id="hint-'+k+'" hidden>'+hint+'</small>' : ''}</span>${value ? '<small>'+value+'</small>' : ''}</button>`
+          ).join("")}</section>`
+        ).join("");
+        document.querySelector(".app").append(list);
+        const hint = $("menuHint");
+        const left = () => clamp(actions ? x - list.offsetWidth : x, 8, innerWidth - list.offsetWidth - 8);
+        const space = Math.max(left(), innerWidth - left() - list.offsetWidth);
+        if (!actions && (space < 286 || matchMedia("(max-width:580px), (any-pointer:coarse), (hover:none)").matches)) {
+          list.classList.add("inline");
+          list.querySelectorAll("small").forEach(el => el.hidden = false);
+        }
+        if (actions && innerHeight - y > 100) list.style.maxHeight = innerHeight - y - 8 + "px";
+        list.style.left = left() + "px";
+        list.style.top = clamp(y, 8, innerHeight - list.offsetHeight - 8) + "px";
+
+        const buttons = [...list.querySelectorAll("button")];
+        let active, prefix = "", typedAt = 0;
+        function describe() {
+          if (actions || list.classList.contains("inline") || !active) return;
+          const box = list.getBoundingClientRect(), row = active.getBoundingClientRect();
+          hint.hidden = row.bottom <= box.top || row.top >= box.bottom;
+          if (hint.hidden) return;
+          hint.querySelector("b").textContent = active.dataset.label;
+          hint.querySelector("small").textContent = active.querySelector("small").textContent;
+          hint.style.maxWidth = space - 18 + "px";
+          const right = innerWidth - box.right;
+          hint.style.left = (right >= hint.offsetWidth + 18 ? box.right + 10 : box.left - hint.offsetWidth - 10) + "px";
+          hint.style.top = clamp(row.top - 6, 8, innerHeight - hint.offsetHeight - 8) + "px";
+        }
+        function highlight(button) {
+          active?.classList.remove("active");
+          active = button;
+          active.classList.add("active");
+          describe();
+        }
+        function focus(button) {
+          button.focus({preventScroll:true});
+          const top = button.offsetTop, bottom = top + button.offsetHeight;
+          if (top < list.scrollTop + 6) list.scrollTop = top - 6;
+          if (bottom > list.scrollTop + list.clientHeight - 6)
+            list.scrollTop = bottom - list.clientHeight + 6;
+          highlight(button);
+        }
+        for (const button of buttons) {
+          if (!actions) button.setAttribute("aria-label", button.dataset.label);
+          button.onpointermove = e => {
+            if (e.pointerType !== "touch" && button !== active) button.focus({preventScroll:true});
+          };
+          button.onfocus = () => highlight(button);
+          button.onclick = () => {
+            shut(true);
+            chooseItem(button.dataset.key);
+          };
+        }
+        list.onscroll = describe;
+        list.onkeydown = e => {
+          e.stopPropagation();
+          if (e.key === "Tab") return shut(true);
+          if (e.key === "Escape") { e.preventDefault(); return shut(true); }
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); return active.click(); }
+          const i = buttons.indexOf(active), count = buttons.length;
+          let next = {ArrowDown:i+1, ArrowUp:i-1, ArrowRight:i+1, ArrowLeft:i-1, Home:0, End:count-1}[e.key];
+          if (e.key.length === 1 && !e.altKey && !e.metaKey && !e.ctrlKey) {
+            const now = performance.now(), key = e.key.toLowerCase();
+            prefix = (now - typedAt < 750 ? prefix : "") + key;
+            typedAt = now;
+            const matches = b => b.dataset.label.toLowerCase().startsWith(prefix);
+            const ordered = buttons.slice(i+1).concat(buttons.slice(0,i+1));
+            let found = ordered.find(matches);
+            if (!found) { prefix = key; found = ordered.find(matches); }
+            if (found) next = buttons.indexOf(found);
+          }
+          if (next != null) {
+            e.preventDefault();
+            focus(buttons[(next + count) % count]);
+          }
+        };
+        focus(buttons[0]);
+      }
+      document.addEventListener("pointerdown", e => {
+        if (mn && !mn.contains(e.target) && !mn.opener.contains(e.target)) shut();
+      }, true);
+      window.addEventListener("resize", () => shut());
+      $("more").onclick = () => {
+        const r = $("more").getBoundingClientRect();
+        popup($("more"), r.right, r.bottom + 6, [
+          ["@@stepMore@@", [["logs","@@runHistory@@"],["tidy","@@tidy@@"]]],
+        ], k => commands[k]());
+      };
+      $("gear").onclick = () => {
+        const r = $("gear").getBoundingClientRect();
+        popup($("gear"), r.right, r.bottom + 6, [
+          ["@@settings@@", [["connectionsButton","@@connectionsTab@@ · @@saveWhere@@"],["memoryButton","@@memoryPanel@@",null,"…"]]],
+          ["@@languageLabel@@", [["lang","@@languageLabel@@",null,"@@currentLanguage@@"]]],
+        ], k => commands[k]());
+        const value = $("memoryButton")?.querySelector("small");
+        if (value) fetch("/memory", {
+          method:"POST", headers:{"Content-Type":"application/json"}, body:"{}",
+        }).then(r => readData(r)).then(d => {
+          value.textContent = d.limit_bytes ? memorySize(d.limit_bytes) : "—";
+        }).catch(() => value.textContent = "—");
+      };
+
+      function menu(cx, cy, gs, f, opener) {
+        const groups = {
+          "@@collect@@": [["@@collect@@",["file","db","ice"]]],
+          "@@transform@@": [["@@cleanSteps@@",["cols","filt","dd","chk"]],["@@combineSteps@@ · @@summariseSteps@@",["join","union","agg"]],["@@customSteps@@",["sql"]],["@@searchSteps@@",["split","embed"]]],
+          "@@serve@@": [["@@serve@@",["load"]]]
+        };
+        const titles = {file:"@@filesTitle@@",ice:"@@iceTitle@@",dd:"@@removeDups@@",embed:"@@vectorise@@"};
+        const hints = {file:"@@helpFileStep@@",db:"@@helpDbStep@@",ice:"@@helpIceStep@@",filt:"@@helpFilterStep@@",cols:"@@tidyHelp@@",dd:"@@helpDdStep@@",chk:"@@helpCheckStep@@",join:"@@helpJoinStep@@",union:"@@helpUnionStep@@",agg:"@@helpAggStep@@",sql:"@@helpSqlStep@@",split:"@@helpSplitStep@@",embed:"@@helpEmbedStep@@",load:"@@helpLoadStep@@"};
+        const rows = gs.flatMap(g => groups[g]).map(([title,types]) =>
+          [title, types.map(k => [k, titles[k] || T[k][1], hints[k]])]);
+        popup(opener, cx, cy, rows, t => {
+          f(t);
+          $("ins").querySelector("[data-c],select")?.focus({preventScroll:true});
+        });
+      }
+      function next(k, cx, cy, at) {
+        // A check only guards a load, so nothing else is offered after it.
+        menu(cx, cy, N[k].t === "chk" ? ["@@serve@@"] : ["@@transform@@", "@@serve@@"], (t) => {
+          const n = N[k];
+          add(t, at ? at[0] : n.x, at ? at[1] : Math.max(B1 + 16, n.y + 120), k);
+        }, cv.querySelector(`[data-k="${k}"]`));
+      }
+      function between(i, cx, cy, opener) {
+        menu(cx, cy, ["@@transform@@"], (t) => {
+          const [a, b] = E[i];
+          add(t, N[a].x, Math.max(B1 + 16, N[a].y + 120), a, true);
+          N[sel].insert={a,b,i};
+          draw();
+          show(sel);
+        }, opener);
+      }
+      const crv = (x, y, X, Y) => {
+        const m = Math.max(20, Math.abs(Y - y) / 2);
+        return `M${x} ${y}C${x} ${y + m} ${X} ${Y - m} ${X} ${Y}`;
+      };
+      // For edges spanning rows, use a clear vertical lane and turn in
+      // the gaps between rows. Keep the insert button on that lane.
+      function route(a, b) {
+        const x = a.x + W / 2, y = viewY(a.y) + H, X = b.x + W / 2, Y = viewY(b.y);
+        const middle = (y + Y) / 2;
+        const obstacles = Object.values(N).filter(n =>
+          n !== a && n !== b && viewY(n.y) < Y && viewY(n.y) + H > y);
+        if (Y - y > H && obstacles.length) {
+          const lanes = [x, X, ...obstacles.flatMap(n => [n.x - 16, n.x + W + 16])];
+          const lane = lanes
+            .filter(v => v >= 0 && v <= 2000)
+            .sort((u,v) => Math.abs(u-x) - Math.abs(v-x))
+            .find(v => obstacles.every(n => v <= n.x-12 || v >= n.x+W+12));
+          if (lane != null) {
+            const path = `M${x} ${y} C${x} ${y+12} ${lane} ${y+6} ${lane} ${y+18} V${Y-18} C${lane} ${Y-6} ${X} ${Y-12} ${X} ${Y}`;
+            return [path, lane, middle];
+          }
+        }
+        return [crv(x,y,X,Y), (x+X)/2, middle];
+      }
+      const thick = (k) => {
+        const n = +String(N[k].r || "").replace(/\D/g, "");
+        return n ? clamp(1 + Math.log10(n) * 0.65, 1.3, 4) : 1.8;
+      };
+      function lines(t) {
+        // A resize redraws the connectors at any moment. Keep the keyboard on one.
+        const held=document.activeElement?.closest(".pl")?.dataset.p;
+        $("sv").innerHTML =
+          E.map(([a, b], i) => {
+            const [p, mx, my] = route(N[a], N[b]);
+            return `<g class="eg"><path class="e ${S[a]==="ok"?"finished":""} ${es === i ? "on" : ""} ${busy && S[b] == "run" ? "go" : ""}" style="stroke-width:${thick(a)}" d="${p}"/><path class="hit" data-i="${i}" d="${p}"/>${N[a].t==="chk"?"":`<g class="pl ${es === i ? "on" : ""}" data-p="${i}" tabindex="0" role="button" aria-haspopup="menu" aria-label="${esc("@@beforeStep@@".replace("{name}",()=>N[b].n))}" transform="translate(${mx} ${my})"><circle r="10"/><path d="M-4 0H4M0-4V4"/></g>`}</g>`;
+          }).join("") +
+          (t ? `<path class="e on" style="stroke-width:2" d="${t}"/>` : "");
+        if(held!==undefined)$("sv").querySelector(`.pl[data-p="${held}"]`)?.focus({preventScroll:true});
+        $("sv")
+          .querySelectorAll(".hit")
+          .forEach(
+            (h) =>
+              (h.onclick = () => {
+                es = +h.dataset.i;
+                sel = null;
+                draw();
+                cv.querySelector(".pl.on")?.focus({preventScroll:true});
+              }),
+          );
+        $("sv").querySelectorAll(".pl").forEach(h => {
+          h.onclick = v => {
+            if (!busy) between(+h.dataset.p, v.clientX + 12, v.clientY - 20, h);
+          };
+          h.onkeydown = e => {
+            if (busy || !["Enter", " "].includes(e.key)) return;
+            e.preventDefault();
+            const box = h.getBoundingClientRect();
+            between(+h.dataset.p, box.right + 8, box.top, h);
+          };
+        });
+      }
+
+      function cardDetail(k) {
+        const n=N[k], v=n.c.map(f=>f[1]), value=v[0]||"";
+        let kind=T[n.t][1], detail=value || n.s;
+        switch(n.t){
+          case "filt": if(value)v[0]=detail=condWords(value); break;
+          case "cols": detail=tidySummary(n); v.push(detail); break;
+          case "file": {
+            const ext=value.match(/\.(csv|jsonl?|parquet|avro|tsv|xlsx|pdf|txt)(?:\.(?:gz|zst|bz2|xz))?$/i);
+            kind=ext ? ext[1].toUpperCase() : "@@cardFile@@";
+            detail=value.replace(/\{run_date(?::[^}]*)?\}/g,"@@rdName@@").split(/[\\/]/).pop() || n.s;
+            break;
+          }
+          case "db":
+            kind=({postgres:"Postgres",mysql:"MySQL"})[connectionKinds[value]] || "@@database@@";
+            break;
+          case "load": kind="@@table@@"; detail=loadWords(n); break;
+          case "join": detail=pairRows(n).filter(([a,b])=>a.trim()&&b.trim()).map(([a,b])=>a===b?a:a+" = "+b).join(", "); break;
+          case "union": detail=E.filter(e=>e[1]===k).map(e=>stepName(e[0])).join(", ") || n.s; break;
+          case "embed": kind="@@cardEmbed@@"; break;
+          case "split": kind="@@cardSplit@@"; detail="@@cardChars@@".replace("{count}",()=>value); break;
+          case "chk": {
+            const total=v.filter(x=>x!=="").length+(n.rules?.length||0);
+            detail=total===1?"@@oneRule@@":"@@rules@@".replace("{count}",num(total));
+            break;
+          }
+          case "agg": {
+            const sum=v[1].match(/^\s*(?:\w+\s*:\s*)?sum\((\w+)\)\s*$/i);
+            kind=sum?"@@cardSum@@":kind;
+            const metric=sum?sum[1]:v[1];
+            detail=value?"@@cardBy@@".replace("{metric}",()=>metric).replace("{group}",()=>value):metric;
+            break;
+          }
+          case "sql": {
+            // Only abbreviate a single unambiguous SELECT * comparison.
+            const simple=value.trim().match(/^select\s+\*\s+from\s+\w+\s+where\s+(\w+\s*(?:<=|>=|<>|!=|[=<>])\s*-?\d+(?:\.\d+)?)\s*;?$/i);
+            detail=simple?simple[1]:value.trim()||n.s;
+            break;
+          }
+        }
+        return {kind,detail,full:[kind,...v.filter(Boolean),...(n.rules||[]).map(r=>[r.kind,r.col,r.arg].join(" "))].join(" · ")};
+      }
+      const sub = (k,{kind,detail}) => {
+        const n=N[k];
+        return `<span><em>${esc(kind)}</em> ${esc(detail)}</span><span>${S[k] == "failed" ? esc(n.record?.short_error || n.error?.slice(0,30) || "@@stepIssue@@") : S[k] == "ok" ? esc(n.r || "@@success@@") : S[k]==="skipped" ? "@@notStarted@@" : S[k]==="blocked" ? "@@blockedStep@@" : S[k]==="already" ? "@@stepAlreadyDone@@" : S[k]==="no_new_files"?"@@noNewFiles@@":""}</span>`;
+      };
+      function draw() {
+        const active=document.activeElement;
+        const focused=active.closest(".n")?.dataset.k,edge=active.closest(".pl")?.dataset.p;
+        positionRows();
+        stale();
+        renderCards();
+        bands();
+        lines();
+        insp();
+        $("st").textContent = busy ? "@@running@@" : msg;
+        $("st").classList.toggle("problem", ["@@failed@@","@@previewFailed@@","@@partialRun@@"].includes(msg));
+        $("transformOnly").hidden = !Object.values(N).some(n => n.raw != null);
+        checkRawTargets();
+        studio();
+        if (liveRun) paintProgress();
+        if(autoFit)fit();
+        if(document.activeElement===document.body){
+          if(focused===sel)cv.querySelector(".n.s")?.focus({preventScroll:true});
+          if(edge===String(es))cv.querySelector(".pl.on")?.focus({preventScroll:true});
+        }
+      }
+      const shortened=name=>Array.from(name).length>26?Array.from(name).slice(0,12).join("")+"…"+Array.from(name).slice(-12).join(""):name;
+      function fitName(el,name){
+        const chars=Array.from(name);
+        el.title=name;
+        // One line can be a few pixels taller than its box when zoomed out.
+        const wraps=getComputedStyle(el).whiteSpace!=="nowrap";
+        for(let end=Math.min(12,Math.floor(chars.length/2));end>1 &&
+          (wraps&&el.scrollHeight>el.clientHeight+1||el.scrollWidth>el.clientWidth+1);end--){
+          el.textContent=chars.slice(0,end).join("")+"…"+chars.slice(-end).join("");
+        }
+      }
+      function fullName(){
+        const nm=$("nm");
+        if(!nm)return;
+        const full=$("fullName")||document.createElement("div");
+        full.id="fullName";
+        full.style.overflowWrap="anywhere";
+        nm.closest(".ih").after(full);
+        nm.title=full.textContent=nm.value;
+        full.hidden=nm.scrollWidth<=nm.clientWidth+1;
+      }
+      new ResizeObserver(() => fullName()).observe($("ins"));
+      let receipt=null, recoveryView=null;
+      function destinations(){
+        const keys=Object.keys(N);
+        const tables=keys.filter(k=>N[k].t==="load");
+        const raw=keys.filter(k=>N[k].raw);
+        const target=k=>N[k].t==="load" ? (N[k].c[0][1]||"@@chooseTable@@")+" ("+loadWords(N[k])+")"
+          : N[k].raw+" ("+(N[k].c[1][1]==="true"?modes.append:modes.overwrite)+")";
+        const plans=[...tables,...raw].map(target);
+        const ends=keys.filter(k=>!E.some(([a])=>a===k));
+        const unused=tables.length?ends.filter(k=>!["load","chk"].includes(N[k].t)&&!N[k].raw):[];
+        $("unused").textContent=[...unused.map(k=>"@@unusedResult@@".replace("{name}",()=>keys.some(j=>k!==j&&N[j].n===N[k].n)?N[k].n+" ("+k+")":N[k].n)),
+          ...(tables.length && newFilesIntoAggregate()?["@@tbNewAggregate@@"]:[])].join(" · ");
+        let line=!keys.length?"@@startWithSource@@":plans.length?"@@planned@@ · "+plans.join(", "):"@@addDestination@@";
+        if(receipt && !localRun && !liveRun){
+          const written=keys.filter(k=>{
+            const r=receipt[k];
+            return r && (r.raw_status==="rawSaved" || (r.committed!=null && !["unchanged","already_loaded"].includes(r.outcome)));
+          });
+          if(written.length)line="@@writes@@ · "+written.map(target).join(", ");
+          else if(!tables.length){
+            const counts=ends.map(k=>stepRows(receipt[k])).filter(v=>v!=null);
+            if(counts.length)line="@@noneLoaded@@".replace("{rows}",num(counts.reduce((a,b)=>a+b,0)));
+          }
+        }
+        $("plans").textContent=line;
+        $("addLoad").hidden=!keys.length||!!tables.length||localRun||!!liveRun;
+      }
+      $("addLoad").onclick=()=>{
+        const last=order().at(-1);
+        if(last&&!busy){
+          add("load",N[last].x,B2+16,last);
+          $("ins").querySelector('[data-c="0"]')?.focus();
+        }
+      };
+      function renderCards() {
+        destinations();
+        cv.querySelectorAll(".n").forEach((e) => e.remove());
+        for (const k in N) {
+          const n = N[k],
+            g = T[n.t],
+            e = document.createElement("div");
+          e.className = `n ${C[g[0]]} ${S[k]} ${k == sel ? "s" : ""}`;
+          e.dataset.k = k;
+          const acc = n.record?.account;
+          e.dataset.full =
+            n.t == "load" || n.t == "ice" ? n.c[0][1] || n.n : n.n;
+          const warnings = (acc?.warnings || []).map(w => warningText(acc, w)).join(" · ");
+          if (warnings && !liveRun && !localRun) {
+            e.dataset.full += " · " + warnings;
+            if (S[k]==="ok") { e.classList.add("warned"); e.dataset.warning = warnings; }
+          }
+          const info=cardDetail(k);
+          e.title = [n.n,e.dataset.full===n.n?"":e.dataset.full,info.full,n.record?.short_error].filter(Boolean).join(" · ");
+          e.tabIndex = 0;
+          if (g[0] !== "@@serve@@") e.setAttribute("aria-keyshortcuts", "+");
+          e.setAttribute("role", "button");
+          const stateLabel = S[k]==="blocked" ? phaseLabel(n.record) : S[k]==="already" ? "@@stepAlreadyDone@@" : S[k]==="skipped" ? "@@notStarted@@" : S[k]==="failed" ? "@@failed@@" : S[k]==="ok" ? "@@success@@ "+n.r : "";
+          e.setAttribute("aria-label", [e.title,stateLabel].filter(Boolean).join(" · "));
+          e.style.cssText = `left:${n.x}px;top:${viewY(n.y)}px`;
+          // Include wrap points on first paint, before measuring any card.
+          const title=esc(n.n).replace(/[._]/g,"$&<wbr>");
+          e.innerHTML = `${stepSlot(k,S[k])}<span class="l"><b>${title}</b><small>${sub(k,info)}</small></span>${g[3] ? '<i class="pt in"></i>' : ""}${g[0] != "@@serve@@" ? `<i class="pt out ${E.some((e) => e[0] == k) ? "" : "end"}"></i>` : ""}`;
+          if (n.raw != null) e.insertAdjacentHTML("beforeend",'<span class="rawBadge">↓ '+esc(n.raw)+'</span>');
+          cv.append(e);
+          bind(e, k);
+        }
+        if($("overview").hidden) fitCardNames();
+      }
+      // Measure after leaving the summary too. Hidden labels have zero height.
+      function fitCardNames(){
+        for(const card of cv.querySelectorAll(".n")) {
+          const name=N[card.dataset.k].n, b=card.querySelector("b");
+          // A new zoom level may have room for more of the name.
+          b.innerHTML=esc(name).replace(/[._]/g,"$&<wbr>");
+          // Zoomed out, only very long names lose their middle; the rest end in an ellipsis.
+          if(name.length>(cv.classList.contains("far")?26:12))fitName(b,name);
+        }
+      }
+      const csvPath = path => /\.(?:csv|tsv)(?:\.(?:gz|zst|bz2|xz))?$/i.test(path);
+      const rawLabels = {rawSaved:"@@rawSaved@@",rawUsed:"@@rawUsed@@",rawPreview:"@@rawPreview@@"};
+      const rawNote = r => r?.raw_status ? rawLabels[r.raw_status] + " · " + r.raw + (r.raw_status === "rawUsed" ? "" : " · " + num(r.raw_rows) + rowLabel(r.raw_rows)) : "";
+      const liveTitle = s => (s.title||s.name||"") + (s.raw ? " · " + (s.raw_status === "rawUsed" ? "@@rawUsed@@ " : "↓ ") + s.raw : "");
+      function exportBar(raw) {
+        return `<div class="exportBar"><select id="exportFormat" aria-label="@@exportFormat@@">
+          <option value="csv">@@formatCsv@@</option><option value="excel">@@formatExcel@@</option><option value="parquet">@@formatParquet@@</option>
+          </select><button class="bt" id="exportTable">${raw ? "@@exportRaw@@" : "@@exportButton@@"}</button>
+          <span role="status" class="error"></span></div>`;
+      }
+      async function downloadSnapshot(table,snapshot) {
+        const button=$("exportTable"), status=button.nextElementSibling;
+        const format=$("exportFormat").value;
+        button.disabled=true;
+        status.textContent="@@exportBusy@@";
+        try {
+          const response=await fetch("/export",{method:"POST", headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({table,snapshot,format})});
+          if (!response.ok || response.headers.get("Content-Type")!=="application/octet-stream")
+            throw Error((await readData(response)).error || "@@actionError@@");
+          const link=document.createElement("a");
+          link.href=URL.createObjectURL(await response.blob());
+          link.download=response.headers.get("Content-Disposition").split('"')[1];
+          link.click();
+          setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+          status.textContent="";
+        } catch(error) {
+          status.textContent=error.message;
+        } finally {
+          button.disabled=false;
+        }
+      }
+      function sourceOptions(n) {
+        if (!["db","file"].includes(n.t)) return "";
+        const on = n.raw != null;
+        const csv=n.t==="file" ? `<details data-csv id="csvTypes" style="display:${csvPath(n.c[0][1])?"":"none"}">
+          <summary>@@csvTypes@@</summary>
+          <div class="fs"><label>@@csvColumnName@@<input list="csvNames" id="csvColumn"></label>
+          <datalist id="csvNames"></datalist>
+          <select aria-label="@@csvTypes@@" id="csvKind" disabled>
+            <option value="">@@csvDetect@@</option><option value="text">@@csvTextType@@</option>
+            <option value="integer">@@csvInt@@</option><option value="decimal">@@csvExact@@</option>
+            <option value="float">@@csvFloat@@</option><option value="boolean">@@csvBool@@</option>
+            <option value="date">@@csvDate@@</option>
+          </select></div></details>` : "";
+        return `${csv}<div class="fs rawBox">
+          <label class="toggle">@@saveSource@@<input id="saveSource" role="switch" type="checkbox" ${on?"checked":""}></label>
+          ${on ? `<label>@@rawTable@@<input id="rawTable" required value="${esc(n.raw)}" placeholder="raw.${sel}"></label>
+                 <small class="mu">@@rawWhole@@</small>` : ""}
+        </div>`;
+      }
+      function checkRawTargets() {
+        const tracked = Object.keys(N).filter(k => N[k].t === "file" && N[k].raw != null && N[k].c[1][1] === "true");
+        const conflicts = tracked.length ? Object.keys(N).filter(k =>
+          N[k].t === "load" && N[k].c[1][1] === "append" && tracked.some(a => reach(a,k))) : [];
+        const names = conflicts.map(k => N[k].c[0][1] || N[k].n);
+        $("rawConflict").textContent = names.length ? "@@rawAppendBlocked@@".replace("{table}", () => names.join(", ")) : "";
+        for (const id of ["go","transformOnly","verify"])
+          $(id).disabled = !Object.keys(N).length || busy || checkingInsert || !!liveRun ||
+            !!names.length || (id !== "verify" && reviewReload);
+        updateSave();
+        updateOutcome();
+      }
+      function updateSave() {
+        $("save").disabled = $("verify").disabled || !baseline || baseline === graphKey();
+      }
+      function requiredFields(n) {
+        return {file:[0],db:[0],ice:[0],split:[0],embed:[0],filt:[0],join:[1],
+          agg:[1],dd:[0],sql:[0],load:n.c[1]?.[1] === "upsert" ? n.byGroup ? [0,2,3] : [0,2] : [0]}[n.t] || [];
+      }
+      let validating=false;
+      function incomplete(key,n) {
+          const missing = requiredFields(n).some(i => !String(n.c[i][1]).trim())
+            || (n.t === "join" && !validPairs(n))
+            || (n.t === "db" && !n.c[1][1].trim() && !n.c[2][1].trim())
+            || (n.raw != null && !n.raw.trim())
+            || (n.t === "load" && n.c[0][1].endsWith("."))
+            || (n.t === "load" && n.c[1][1] === "replace_date" && !n.dateColumn)
+            || n.rules?.some(r => !r.col.trim() || (r.kind !== "not_null" && !r.arg.trim()));
+          const needed = ["join","union"].includes(n.t) ? 2 : Number(!!T[n.t][3]);
+          return missing || E.filter(e => e[1] === key).length < needed;
+      }
+      const integerFields = {min_rows:"@@badMin@@", row_limit:"@@dbPositive@@",
+        split:"@@badSplit@@", overlap:"@@badSplit@@"};
+      function invalidDraft(n) {
+        const badQuote = text => tokens(text).some(x => x.includes('"') && quotedValue(x).invalidQuote);
+        const badList = text => badQuote(text) || columnsFrom(text).some(x => !x);
+        const unfinished = stepProblems[n.t]?.(Object.keys(N).find(k => N[k] === n), n);
+        if (unfinished) return [unfinished.selector, unfinished.message];
+        for (const [i,[label,value]] of n.c.entries()) {
+          const field = schema[n.t][i+1], selector = n.t==="load" && i>1 ? `[data-pick="${i}"]` : `[data-c="${i}"]`;
+          if (!value) continue;
+          if (Object.hasOwn(integerFields,field) && !/^\d+$/.test(value))
+            return [selector,integerFields[field]];
+          if ((field==="unique" || (n.t==="load" && field==="key" && n.c[1][1]==="upsert")) && badList(value))
+            return [selector,"@@badString@@".replace("{key}",label)];
+          if (field==="metrics" && !n.metricMap) {
+            const names = new Set();
+            for (const line of value.split("\n")) {
+              if (line.startsWith("  ") && names.size) continue;
+              const name = line.split(":",1)[0].trim();
+              if (names.has(name)) return [selector,"@@badCols@@"];
+              names.add(name);
+            }
+          }
+        }
+        if (n.pendingColumns) return ["#openColumns","@@tbFixColumns@@"];
+        for (const [i,{kind,col,arg}] of (n.rules || []).entries()) {
+          const field = role => `[data-rule="${i}"][data-field="${role}"]`;
+          if (!col.trim()) return [field("col"),"@@requiredValue@@"];
+          if (kind!=="not_null" && !arg.trim()) return [field("arg"),"@@requiredValue@@"];
+          if (kind==="not_null" ? badList(col) : kind!=="exists_in" && badQuote(arg))
+            return [field(kind==="not_null"?"col":"arg"),"@@badString@@".replace("{key}",ruleLabels[kind])];
+        }
+      }
+      function focusMissing() {
+        for (const [key, n] of Object.entries(N)) {
+          const invalid=invalidDraft(n);
+          if (invalid) {
+            const [selector,message]=invalid;
+            selectStep(key,true);
+            const field=$("ins").querySelector(selector);
+            const details=field?.closest("details");
+            if (details) details.open=true;
+            $("alert").textContent=message;
+            field?.focus();
+            return true;
+          }
+          const duplicate=duplicateRule(n);
+          if (duplicate>=0) {
+            selectStep(key,true);
+            $("alert").textContent="@@duplicateRule@@";
+            $("ins").querySelector(`[data-rule="${duplicate}"]`)?.focus();
+            return true;
+          }
+          if(!incomplete(key,n))continue;
+          sel = key;
+          es = null;
+          tab = "cfg";
+          validating=true;
+          draw();
+          validating=false;
+          show(key);
+          const field = $("ins").querySelector('[aria-invalid="true"]') || $("parentStep");
+          if (!field) { $("alert").textContent="@@requiredValue@@"; return true; }
+          const label = field.closest("label")?.firstChild.textContent || field.getAttribute("aria-label");
+          $("alert").textContent = n.n + " (" + key + ") · " + "@@emptyField@@".replace("{field}", () => label);
+          const details = field.closest("details");
+          if (details) details.open = true;
+          field.focus();
+          return true;
+        }
+        return false;
+      }
+      function configurePanel(b,n) {
+        const form = b.querySelector(".fs"), t = n.t;
+        const parents = E.filter(e => e[1] === sel).map(e => e[0]);
+        const needed = ["join","union"].includes(t) ? 2 : Number(!!T[t][3]);
+        if (parents.length < needed) {
+          const options = Object.keys(N).filter(k => !reach(sel,k) && N[k].t !== "load" && (N[k].t !== "chk" || t === "load"));
+          form.insertAdjacentHTML("afterbegin",`<label>@@input@@<select id="parentStep"><option value="">@@chooseParent@@</option>${options.map(k => `<option value="${k}">${esc(N[k].n)} · ${k}</option>`).join("")}</select><small class="fieldError">${validating?"@@missing@@":""}</small></label>`);
+          $("parentStep").onchange = e => {if(e.target.value){link(e.target.value,sel);draw();}};
+        }
+        const folded = document.createElement("details");
+        folded.innerHTML="<summary>@@stepMore@@</summary>";
+        const columns = parents.flatMap(k => N[k].h || []);
+        const tables = Object.values(N).flatMap(m => [m.raw, ["ice","load"].includes(m.t) && m.c[0][1]]).filter(Boolean);
+        const choices = (id,items) => {
+          const list=document.createElement("datalist");
+          list.id=id;
+          for(const value of new Set(items)) list.append(new Option(value,value));
+          b.append(list);
+        };
+        choices("knownColumns",columns);
+        choices("knownTables",tables);
+        const required = requiredFields(n);
+        const optional = {file:[1,2,3,4],db:[3],ice:[1],split:[1],join:[0],union:[0]}[t] || [];
+        const fields = [...b.querySelectorAll("[data-c], #rawTable, [data-rule]")];
+        for(const field of fields) {
+          const i=Number(field.dataset.c);
+          if(t==="filt" && i===0) field.placeholder="@@filterExample@@";
+          if(t==="join" && i===1) field.placeholder="@@joinExample@@";
+          if(optional.includes(i)) folded.append(field.closest("label"));
+          if((["ice","load"].includes(t) && i===0) || field.id==="rawTable") field.setAttribute("list","knownTables");
+          if(({dd:[0],join:[1],agg:[0],embed:[0],chk:[0],load:[2,3]}[t] || []).includes(i) || field.dataset.field==="col")
+            field.setAttribute("list","knownColumns");
+          if(required.includes(i) || field.id==="rawTable" || field.hasAttribute("data-rule"))
+            field.required=true;
+          const hint=document.createElement("small");
+          hint.className="fieldError";
+          hint.id="hint"+fields.indexOf(field);
+          field.after(hint);
+          field.setAttribute("aria-describedby",hint.id);
+        }
+        if(folded.children.length>1) form.append(folded);
+        if($("addRule")) $("addRule").setAttribute("aria-label","@@rulesPlus@@");
+      }
+      async function snapshotRows(box, table, snapshot) {
+        try {
+          const response=await fetch("/snapshot_rows", {
+            method:"POST", headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({table,snapshot})
+          });
+          const {rows,types}=await readData(response);
+          // Rendering a new selection detaches the previous request's box.
+          if (!box.isConnected) return;
+          const cols=Object.keys(rows[0] || {});
+          expandSample(N[sel],rows,N[sel].sn[pick??N[sel].cur].rows,types);
+          box.innerHTML=rows.length ? `<table><tr>${cols.map(c=>`<th>${esc(c)}</th>`).join("")}</tr>${
+            rows.map(r=>`<tr>${cols.map(c=>`<td>${esc(compact(c,r[c]))}</td>`).join("")}</tr>`).join("")
+          }</table>` : "0"+rowLabel(0);
+        } catch {
+          box.textContent="@@snapshotUnavailable@@";
+        }
+      }
+      // Puts Deduplicate before the table, with the repeated key filled in.
+      function offerDedupe(box, table, columns) {
+        let i=E.findIndex(e=>e[1]===table);
+        while(i>=0 && N[E[i][0]]?.t==="chk") i=E.findIndex(e=>e[1]===E[i][0]);
+        if(!box || !columns || i<0)return;
+        const button=document.createElement("button");
+        button.type="button";
+        button.className="bt dupAdd";
+        button.textContent="@@dupAdd@@";
+        button.onclick=()=>{
+          const [a,b]=E[i];
+          add("dd", N[a].x, Math.max(B1+16, N[a].y+120), a, true);
+          N[sel].insert={a,b,i};
+          N[sel].c[0][1]=columnText(columns);
+          if(columns.length>1) N[sel].listKey=true;
+          $("alert").textContent="";
+          draw();
+          show(sel);
+        };
+        box.append(" ",button);
+      }
+      let checkingInsert=false;
+      async function finishInsert(key){
+        const n=N[key], {a,b,i}=n.insert;
+        const current=graphKey();
+        const steps=serialize();
+        if(E[i]?.[0]!==a||E[i][1]!==b||reach(b,key)||!steps[key].inputs.includes(a)) {
+          $("alert").textContent="@@stale@@";
+          return;
+        }
+        const pos=E.slice(0,i).filter(e=>e[1]===b).length;
+        steps[b].inputs[pos]=key;
+        // The step is not part of the graph until the check returns.
+        checkingInsert=true;
+        checkRawTargets();
+        const response=await editorRead("validate-insert",{steps,key,revision,job}).catch(()=>null);
+        checkingInsert=false;
+        checkRawTargets();
+        if(n!==N[key]||current!==graphKey()||busy||liveRun)return;
+        if(!response?.ok){
+          $("alert").textContent=response?.error||"@@checkInsert@@";
+          return;
+        }
+        // Undo the insertion as one edit. Keep changes to unrelated nodes.
+        const [nodes,edges]=parseData(configuration());
+        const rest=runDate ? [runDate] : [];
+        const before=JSON.stringify([nodes.filter(([k])=>k!==key),edges.filter(e=>!e.includes(key)),...rest]);
+        while(previousEdits.length){
+          const [v,links]=parseData(previousEdits.at(-1));
+          if(!v.some(([k])=>k===key)||JSON.stringify([v.filter(([k])=>k!==key),links.filter(e=>!e.includes(key)),...rest])!==before)break;
+          previousEdits.pop();
+        }
+        if(previousEdits.at(-1)===before)previousEdits.pop();
+        present=before;
+        delete n.insert;
+        E[i]=[key,b];
+        tidy();
+      }
+      function showPreviousError(){
+        const previous=N[sel]?.previousError;
+        if (!previous || $("priorError")) return;
+        const note=document.createElement("p");
+        note.id="priorError";
+        note.textContent="@@editedPending@@ · @@attempt@@ · "+previous;
+        $("ins").querySelector("[data-bar]")?.after(note);
+      }
+      // A save makes the inspector inert, then replaces its controls.
+      // Restore the field only on the same step and never steal a later focus.
+      function rememberField(){
+        const el=document.activeElement;
+        if(!$("ins").contains(el)||!el.matches("input,textarea,select,button"))return;
+        const attrs=[...el.attributes].filter(a=>a.name.startsWith("data-")||a.name==="id");
+        if(!attrs.length)return;
+        // Boolean markers such as data-right have empty values.
+        const matching=()=>[...$("ins").querySelectorAll(el.tagName)].filter(field=>
+          attrs.every(({name,value})=>field.getAttribute(name)===value));
+        const index=matching().indexOf(el);
+        const column=$("csvTypes")?.open ? $("csvColumn").value : null;
+        const key=sel, start=el.selectionStart, end=el.selectionEnd, direction=el.selectionDirection;
+        return ()=>{
+          if(sel!==key||document.activeElement!==document.body||document.querySelector("dialog[open]"))return;
+          if(column!==null && $("csvTypes")){
+            $("csvTypes").open=true;
+            $("csvColumn").value=column;
+            $("csvColumn").oninput();
+          }
+          const field=matching()[index];
+          if(!field||field.disabled)return;
+          field.focus({preventScroll:true});
+          if(start!=null && field.selectionStart!=null)field.setSelectionRange(start,end,direction);
+          field.scrollTop=el.scrollTop;
+          field.scrollLeft=el.scrollLeft;
+        };
+      }
+      function insp(){
+        const restore=rememberField();
+        renderInspector();
+        restore?.();
+      }
+      function renderInspector() {
+        markLineage();
+        const b = $("ins");
+        if (es !== null && E[es]) {
+          b.innerHTML = `<div class="ih"><b>${esc(N[E[es][0]].n)} → ${esc(N[E[es][1]].n)}</b><span class="sp"></span>${N[E[es][0]].t==="chk"?"":`<button class="bt" id="bt">${esc("@@beforeStep@@".replace("{name}",()=>N[E[es][1]].n))}</button>`}<button class="tx" id="del">@@disconnect@@</button></div>`;
+          $("del").onclick = del;
+          if ($("bt")) $("bt").onclick = () => {
+            const p = vw.getBoundingClientRect();
+            between(es, p.left + p.width / 2, p.top + 80, $("bt"));
+          };
+          return;
+        }
+        const n = N[sel];
+        if (!n) {
+          b.innerHTML = '<p class="mu">@@help@@</p>';
+          return;
+        }
+        const sn = n.t == "load";
+        const searchable = sn && Object.keys(N).some(k => N[k].t == "embed" && reach(k, sel));
+        let q;
+
+        if (tab == "search" && searchable)
+          q = `<form id="searchForm" class="sf"><input required aria-label="@@searchQuery@@" placeholder="@@searchQuery@@"><button class="bt p">@@findText@@</button></form>
+            <p class="mu">@@distanceHint@@</p><div id="hits" aria-live="polite"></div>`;
+        else if (tab == "cfg")
+          q = `${E.some((e) => e[1] == sel) ? `<p class="mu" id="stepInputs">${esc("@@stepInputs@@".replace("{names}", () => E.filter((e) => e[1] == sel).map((e) => N[e[0]].n).join(", ")))}</p>` : ""}<div class="fs">${(sn ? [] : n.c)
+            .map(([label, val], i) => {
+              if (n.t == "db" && i == 0) {
+                const names = new Set(["", ...connections, val]);
+                const choices = [...names].map((name) =>
+                  `<option value="${esc(name)}" ${name === val ? "selected" : ""}>${esc(name || "@@chooseConnection@@")}</option>`,
+                );
+                return `<label>${label}<select data-c="0">${choices.join("")}<option value="+">@@connAdd@@…</option></select></label>`;
+              }
+              let opts =
+                n.t == "file" && i == 4
+                  ? {"": "@@csvDefault@@", true: "@@csvFirst@@", false: "@@csvGenerate@@"}
+                  : i == 1 && n.t == "file"
+                  ? {"": "@@allFiles@@", true: "@@newFiles@@"}
+                  : i == 0 && n.t == "join"
+                    ? {
+                        inner: "INNER",
+                        left: "LEFT",
+                        right: "RIGHT",
+                        full: "FULL",
+                      }
+                    : n.t == "union"
+                      ? { strict: "@@strictColumns@@", fill: "@@fillNull@@" }
+                      : null;
+              let field = opts
+                ? `<select data-c="${i}">${Object.entries(opts)
+                    .map(
+                      ([k, v]) =>
+                        `<option value="${k}" ${k == val ? "selected" : ""}>${v}</option>`,
+                    )
+                    .join("")}</select>`
+                : (n.t == "db" && i == 2) || n.t == "sql" || n.t == "filt" || (n.t == "agg" && i == 1)
+                  ? `<textarea data-c="${i}">${esc(val)}</textarea>`
+                  : `<input data-c="${i}" value="${esc(val)}">`;
+              if (n.t == "file" && i >= 2)
+                return `<label data-csv style="display:${csvPath(n.c[0][1]) ? "" : "none"}">${label}${field}</label>`;
+              return `<label>${label}${field}</label>`;
+            })
+            .join("")}${sn ? tableStepHTML() : ""}</div>`;
+        // A table that was not written this time still has its earlier snapshots.
+        else if (S[sel]==="blocked" && !(sn && n.sn)) q="";
+        else if (S[sel]==="already" && !(sn && n.sn)) q="<p>@@stepAlreadyDone@@</p>";
+        else if (!n.v && !n.sn && !n.error && stepRows(n.record)==null) q = '<p class="mu">@@empty@@</p>';
+        else if (n.sn) {
+          const p = pick ?? n.cur,
+            x = n.sn[p];
+          const buttons = n.sn
+            .map((s, i) => {
+              const state = [
+                i === n.cur ? "cur" : "",
+                i === p ? "pk" : "",
+                i > n.cur ? "off" : "",
+              ].join(" ");
+              const label =
+                s.mode === "append"
+                  ? `@@append@@ · +${num(s.added)}${rowLabel(s.added)}`
+                  : `${modes[s.mode] || (s.mode === "delete" ? "@@deleted@@" : "@@snapshot@@")} · @@total@@ ${num(s.rows)}${rowLabel(s.rows)}`;
+              const day = s.run_date ? "<small><b>@@rdName@@ " + esc(s.run_date) + "</b></small>" : "";
+              return `<button class="sn ${state}" data-s="${i}" title="${esc(s.id)}"><b>#${num(i + 1)} · ${snapTime(s.time)}</b>${day}<small>${esc(label)}</small></button>`;
+            })
+            .join("");
+          const time = `<b>#${num(p + 1)} · ${snapTime(x.time)}</b>`;
+          const caption =
+            p === n.cur ? `@@current@@${time} @@at@@` : `${time} @@selected@@`;
+          const restore =
+            p === n.cur
+              ? ""
+              : `<button class="bt" id="rb">@@move@@${p < n.cur ? "@@rollback@@" : "@@forward@@"}</button>`;
+          q = (S[sel]==="already" ? "<p>@@stepAlreadyDone@@</p>" : "") + `<div class="sc"><div class="tl">${buttons}</div></div><div class="ft"><span>${caption}${num(x.rows)}${x.rows === 1 ? "@@rowEnd@@" : "@@rowsEnd@@"}</span>${restore}</div>`;
+        } else q = "";
+        if (tab == "cfg") q += sourceOptions(n);
+        if (tab == "cfg" && n.t == "chk") q += ruleEditor(n);
+        const rawCopy = n.raw && n.raw === n.record?.raw && n.record.snapshot != null;
+        const selected = n.sn?.[pick ?? n.cur];
+        const showSample = !sn || (selected && selected.id === n.record?.sample_snapshot);
+        if (tab == "main") {
+          if (sn) chainTable = sel;
+          const way = sn ? "" : chainList(chainSteps(N[chainFor(sel)]?.record || {}));
+          const stats = selected && !selected.current ? "" : way + details(n.record, true);
+          const heading = (sn && stats) || way ? `<b>${previewGraph ? "@@preview@@" : "@@lastRun@@"}</b>` : "";
+          q = heading + stats + (selected || rawCopy ? exportBar(rawCopy) : "") + q;
+          if (selected && !showSample) q += '<div class="sc" id="snapshotRows" role="status">@@snapshotLoading@@</div>';
+        }
+        if (n.error)
+          q = `<p class="error">${esc(n.error)}</p>` + q;
+        const repeated=repeatedKey(n.error);
+        if (tab == "main" && n.v && n.record?.account?.pieces != null)
+          q += n.record.preview.map(p => `<details class="piece"><summary>${num(p.position + 1)} · ${esc(p.path || p.document_id)} · ${num(p.char_start)}–${num(p.char_end)}</summary>${esc(p.text)}</details>`).join("");
+        else if (tab == "main" && n.v && showSample)
+          q += `<div class="sc"><table><tr>${n.h.map((x) => `<th><button class="trace" title="@@lineTitle@@">${esc(x)}</button></th>`).join("")}</tr>${n.v.map((r) => `<tr>${r.map((x) => `<td>${esc(x)}</td>`).join("")}</tr>`).join("")}</table></div>`;
+        b.innerHTML = `<div data-bar><div class="ih"><input id="nm" aria-label="@@stepName@@" value="${esc(n.n)}"><span class="sp"></span><button class="tx" id="del">@@remove@@</button></div><div class="tabs" role="tablist">${searchable ? `<button role="tab" data-b="search" aria-selected="${tab == "search"}">@@trySearch@@</button>` : ""}<button role="tab" data-b="main" aria-selected="${tab == "main"}">${sn ? "@@snapshot@@" : "@@result@@"}</button><button role="tab" data-b="cfg" aria-selected="${tab == "cfg"}">@@settings@@</button></div></div>${q}`;
+        watchBar(b.firstElementChild);
+        showPreviousError();
+        if (sn) offerDedupe(b.querySelector("p.error"), sel, repeated);
+        if(tab==="main" && showSample && n.record?.preview?.length) expandSample(n,n.record.preview,selected?.rows??stepRows(n.record));
+        if ($("snapshotRows")) snapshotRows($("snapshotRows"), n.c[0][1], selected.id);
+        if(n.record?.status==="blocked") {
+          const why=document.createElement("p");
+          why.textContent=phaseLabel(n.record);
+          b.querySelector("[data-bar]").after(why);
+        }
+        if(tab==="main" && stepRows(n.record)!=null && !sn)
+          b.querySelector("[data-bar]").insertAdjacentHTML("afterend",`<p>@@exactRows@@ · ${numRows(stepRows(n.record))}</p>${!n.v?"<small>@@sampleHint@@</small>":""}`);
+        if ($("exportTable")) $("exportTable").onclick = () =>
+          rawCopy ? downloadSnapshot(n.raw,n.record.snapshot) : downloadSnapshot(n.c[0][1],n.sn[pick ?? n.cur].id);
+        if (tab == "main") setupLineage(b);
+        // Once open, the middle stays open while the user walks the chain.
+        const fold = b.querySelector(".chain details");
+        if (fold) fold.ontoggle = () => chainOpen = fold.open;
+        b.querySelectorAll(".chain [data-step]").forEach(button => button.onclick = () => {
+          const k = button.dataset.step;
+          choose(k);
+          draw();
+          selectStep(k);
+          ($("overview").hidden ? cv.querySelector(".n.s") : $("overview").querySelector("[aria-pressed=true]"))?.focus();
+        });
+        if (tab == "cfg" && sn) tableStepSetup(n);
+        if (tab == "cfg") { configurePanel(b,n); stepEditors[n.t]?.(b,n); }
+        if ($("searchForm")) $("searchForm").onsubmit = async (event) => {
+          event.preventDefault();
+          const form = event.target, hits = $("hits");
+          hits.textContent = "@@running@@";
+          form.querySelector("button").disabled = true;
+          try {
+            const response = await fetch("/search", {
+              method: "POST", headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({table: n.c[0][1], query: form.elements[0].value}),
+            });
+            const data = await readData(response);
+            if (data.error) throw Error(data.error);
+            hits.innerHTML = data.hits.map(h =>
+              `<div class="hr"><b>${h.distance.toFixed(3)}</b><span>${esc(h.text)}</span><small>${esc(h.path || "")}</small></div>`
+            ).join("") || "@@empty@@";
+          } catch (e) {
+            hits.textContent = e.message;
+          } finally {
+            form.querySelector("button").disabled = false;
+          }
+        };
+        if ($("addRule")) {
+          $("addRule").onchange = (e) => {
+            if (e.target.value)
+              n.rules.push({ kind: e.target.value, col: "", arg: "" });
+            insp();
+            stale();
+          };
+          b.querySelectorAll("[data-drop]").forEach(
+            (x) =>
+              (x.onclick = () => {
+                n.rules.splice(+x.dataset.drop, 1);
+                insp();
+                stale();
+              }),
+          );
+          b.querySelectorAll("[data-rule]").forEach(
+            (x) =>
+              (x.oninput = () =>
+                (n.rules[+x.dataset.rule][x.dataset.field] = x.value)),
+          );
+        }
+        b.querySelectorAll("[data-b]").forEach(
+          (x) =>
+            (x.onclick = () => {
+              tab = x.dataset.b;
+              insp();
+            }),
+        );
+        b.querySelectorAll("[data-s]").forEach(
+          (x) =>
+            (x.onclick = () => {
+              pick = +x.dataset.s;
+              insp();
+            }),
+        );
+        b.querySelectorAll("[data-c]").forEach(
+          (x) =>
+            (x.oninput = () => {
+              if (n.t === "db" && x.dataset.c === "0" && x.value === "+") {
+                x.value=n.c[0][1];
+                addDatabase(name => {
+                  if (!name) return;
+                  connections.push(name);
+                  n.c[0][1]=name;
+                  draw();
+                  $("ins").querySelector('[data-c="0"]')?.focus();
+                });
+                return;
+              }
+                            n.c[+x.dataset.c][1] = x.value;
+              // A new source that the user has not renamed follows its file or table name.
+              if (grp(sel) === "@@collect@@" && (n.n === T[n.t][1] || n.n === n.autoTitle) && sourceTitle(n)) {
+                n.n = n.autoTitle = sourceTitle(n);
+                $("nm").value = n.n;
+                cv.querySelector(`[data-k="${sel}"] b`).textContent = n.n;
+              }
+              if (n.suggestId && !E.some(([a])=>a===sel)) suggestSourceId(n);
+              if (sn || (n.t === "file" && x.dataset.c === "1")) checkRawTargets();
+              if (n.t == "file" && x.dataset.c == "0")
+                b.querySelectorAll("[data-csv]").forEach(label =>
+                  label.style.display = csvPath(x.value) ? "" : "none"
+                );
+              if (sn && x.dataset.c == "0") {
+                if(n.defaultTitle) {
+                  n.n = x.value || T.load[1];
+                  $("nm").value = n.n;
+                  cv.querySelector(`[data-k="${sel}"] b`).textContent = n.n;
+                }
+                n.sn = null;
+                pick = null;
+              }
+            }),
+        );
+        if ($("saveSource")) $("saveSource").onchange = e => {
+          n.autoRaw = e.target.checked;
+          n.raw = n.autoRaw ? "raw." + sel : undefined;
+          n.overwriteRaw = undefined;
+          draw();
+          ($("rawTable") || $("saveSource")).focus();
+        };
+        if ($("rawTable")) $("rawTable").oninput = e => {
+          n.autoRaw = false;
+          n.raw = e.target.value;
+          n.overwriteRaw = undefined;
+          cv.querySelector(`[data-k="${sel}"] .rawBadge`).textContent = "↓ " + n.raw;
+          stale();
+        };
+        if ($("rb"))
+          $("rb").onclick = () =>
+            action("rollback", {
+              key: sel,
+              table: n.c[0][1],
+              snapshot: n.sn[pick].id,
+            });
+        if (tab==="cfg") {
+          const parents=E.filter(e=>e[1]===sel).map(e=>e[0]);
+          suggestFields(b,n,parents);
+          if(n.insert){
+            const button=document.createElement("button");
+            button.id="applyInsertion";
+            button.className="bt p";
+            button.textContent="@@beforeStep@@".replace("{name}",()=>N[n.insert.b]?.n||n.insert.b);
+            const key=sel;
+            button.onclick=()=>finishInsert(key);
+            b.append(button);
+          }
+        }
+        fullName();
+        $("nm").oninput = (v) => {
+          n.defaultTitle = false;
+          n.n = v.target.value;
+          cv.querySelector(`[data-k="${sel}"] b`).textContent = n.n;
+        };
+        $("del").onclick = del;
+      }
+      function choose(k) {
+        if (sel != k) {
+          tab = "main";
+          pick = null;
+        }
+        // With no result yet, a step opens on its settings.
+        const n=N[k];
+        if (n && !(n.record || n.sn?.length || n.v || n.error)) tab = "cfg";
+        sel = k;
+        es = null;
+      }
+      function del() {
+        if (busy) return;
+        if (es !== null) {
+          E.splice(es, 1);
+          es = null;
+        } else if (sel) {
+          E = E.filter((e) => !e.includes(sel));
+          delete N[sel];
+          delete S[sel];
+          sel = null;
+        }
+        msg = "";
+        draw();
+        $("removedEdit").hidden=false;
+        clearTimeout(undoTimer);
+        undoTimer=setTimeout(()=>$("removedEdit").hidden=true,6000);
+      }
+      const reach = (a, b) =>
+        a == b || E.some((e) => e[0] == a && reach(e[1], b));
+      function link(a, b) {
+        if (a == b || !T[N[b].t][3] ||
+            (N[b].t != "union" && N[b].t != "join" &&
+             E.some((e) => e[0] == a && e[1] == b)))
+          return;
+        if (N[a].t === "chk" && N[b].t !== "load") {
+          msg = "@@badLink@@";
+          return;
+        }
+        if (reach(b, a)) {
+          msg = "@@cycle@@";
+          return;
+        }
+        if (T[N[b].t][3] == 1) E = E.filter((e) => e[1] != b);
+        E.push([a, b]);
+        msg = "";
+        if (S[b] == "need") S[b] = "new";
+      }
+      function bind(e, k) {
+        e.onclick = () => { if (liveRun) selectStep(k); };
+        e.onkeydown = (v) => {
+          if (liveRun||localRun) {
+            if (liveRun && ["Enter"," "].includes(v.key)) {v.preventDefault();selectStep(k)}
+            return;
+          }
+          if (v.key === "+" && grp(k) !== "@@serve@@") {
+            v.preventDefault();
+            const r = e.getBoundingClientRect();
+            return next(k, r.right + 8, r.top);
+          }
+          if (v.key == "Enter" || v.key == " ") {
+            v.preventDefault();
+            choose(k);
+            draw();
+            $("lineage")?.querySelector("button")?.focus();
+          }
+        };
+        e.onpointerdown = (v) => {
+          if (busy||liveRun) return;
+          v.preventDefault();
+          let mv = 0;
+          const out = v.target.classList.contains("out"),
+            [px, py] = pos(v),
+            n = N[k],
+            ox = px - n.x,
+            oy = py - viewY(n.y);
+          e.setPointerCapture(v.pointerId);
+          e.onpointermove = (w) => {
+            const [x, y] = pos(w);
+            if (Math.hypot(x - px, y - py) > 6) {mv = 1; if(!out)autoFit=false;}
+            if (out) lines(crv(n.x + W / 2, viewY(n.y) + H, x, y));
+            else {
+              vw.style.overflowX = "auto";
+              ((mv = 1), (n.x = clamp(x - ox, 6, canvasW-W-6)));
+              if (grp(k) == "@@transform@@") n.y = clamp(graphY(y - oy), B1 + 16, graphY(canvasH-200));
+              e.style.left = n.x + "px";
+              bands();
+              lines();
+            }
+          };
+          e.onpointerup = (w) => {
+            e.onpointermove = null;
+            if (out) {
+              const t = document
+                .elementFromPoint(w.clientX, w.clientY)
+                ?.closest(".n");
+              if (!mv) {
+                draw();
+                return next(k, w.clientX + 14, w.clientY - 10);
+              }
+              if (t) link(k, t.dataset.k);
+              else {
+                const [x, y] = pos(w);
+                draw();
+                return next(k, w.clientX, w.clientY, [
+                  x - W / 2,
+                  Math.max(B1 + 16, graphY(y)),
+                ]);
+              }
+            } else choose(k);
+            draw();
+            cv.querySelector(".n.s")?.focus({preventScroll:true});
+          };
+          e.onpointercancel = () => draw();
+        };
+      }
+      const stepNames = {cols:"tidy", file:"file", db:"database", ice:"iceberg", filt:"filtered", dd:"unique_rows",
+        chk:"checked", join:"joined", union:"combined", agg:"summary", sql:"query", split:"passages",
+        embed:"vectors", load:"publish"};
+      function freeId(base, current) {
+        let key = base, i = 2;
+        while (key !== current && Object.hasOwn(N,key)) key = base + "_" + i++;
+        return key;
+      }
+      // The file's or table's own name, as the user wrote it.
+      function sourceTitle(n) {
+        const value = (n.t === "db" ? n.c[1]?.[1] : n.c[0]?.[1]) || "";
+        if (n.t !== "file") return n.t === "db" || n.t === "ice" ? value.split(".").pop() : "";
+        const parts = value.split(/[\\/]/);
+        const name = parts.pop().replace(/\.(gz|zst|bz2|xz)$/i,"").replace(/\.[^.]*$/,"");
+        if (name.includes("*") && !name.includes("[*]")) return parts.pop() || "";
+        // A path writes a literal [ * or ? in brackets; a title does not.
+        return name.replace(/\[([\[\]*?])\]/g,"$1");
+      }
+      function suggestSourceId(n) {
+        // Only a fresh, unreferenced source can change ID. Saved graphs never opt in.
+        let name = n.c[0][1];
+        if (n.t === "file") {
+          const parts = name.split(/[\\/]/);
+          name = parts.pop().replace(/\.(gz|zst|bz2|xz)$/i,"").replace(/\.[^.]*$/,"");
+          if (!/[a-z0-9]/i.test(name)) name = parts.pop() || "";
+        } else {
+          name = (n.t === "db" ? n.c[1][1] || name : name).split(".").pop();
+        }
+        let base = name.toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_+|_+$/g,"");
+        if (/^\d/.test(base)) base = stepNames[n.t] + "_" + base;
+        const key = freeId(base || stepNames[n.t],sel);
+        if (key === sel) return;
+        const card = cv.querySelector(`[data-k="${sel}"]`);
+        N[key] = n;
+        S[key] = S[sel];
+        delete N[sel];
+        delete S[sel];
+        sel = key;
+        card.dataset.k = key;
+        bind(card,key);
+        if (n.autoRaw) {
+          n.raw = $("rawTable").value = "raw." + key;
+          card.querySelector(".rawBadge").textContent = "↓ " + n.raw;
+        }
+      }
+      function add(t, x, y, from, inserting=false) {
+        vw.style.overflowX = "auto";
+        const k = freeId(stepNames[t]),
+          g = T[t][0];
+        if (from && g === "@@transform@@" && grp(from) === g)
+          y = Math.max(y, N[from].y + 120);
+        if (g == "@@collect@@") y = 18;
+        if (g == "@@serve@@") y = B2 + 16;
+        x = clamp(x, 6, canvasW-W-6);
+        const hit = () =>
+          Object.values(N).some(
+            (n) =>
+              (g == "@@serve@@"
+                ? T[n.t][0] == g
+                : Math.abs(n.y - y) < H + 12) && Math.abs(n.x - x) < W + 12,
+          );
+        let w = 0;
+        while (hit() && w++ < 9) x = x + 248 > canvasW-W-6 ? 12 : x + 248;
+        if (hit()) x=Math.max(...Object.values(N).map(n=>n.x))+248;
+        N[k] = {
+          t,
+          n: t == "chk" ? "@@checksTitle@@" : T[t][1],
+          defaultTitle: t == "chk" || t == "load",
+          suggestId: g === "@@collect@@",
+          s: T[t][4],
+          x,
+          y,
+          c: T[t][2].map((f) => [...f]),
+        };
+        if(t==="load" && from && Object.keys(N).some(k=>N[k].raw && reach(k,from))) N[k].c[1][1]="overwrite";
+        if (t == "sql" && from) N[k].c[0][1] = "SELECT * FROM " + from;
+        S[k] = "new";
+        if (from) E.push([from, k]);
+        sel = k;
+        es = null;
+        tab = "cfg";
+        msg = "";
+        autoFit=true;
+        if (inserting) return;
+        draw();
+        show(k);
+      }
+      function show(k) {
+        const n = N[k],
+          r = (n.x + W) * z + 20,
+          b = (viewY(n.y) + H) * z + 20;
+        if (r > vw.scrollLeft + vw.clientWidth)
+          vw.scrollLeft = r - vw.clientWidth;
+        if (n.x * z < vw.scrollLeft + 80) vw.scrollLeft = n.x * z - 80;
+        if(viewY(n.y)*z<vw.scrollTop)vw.scrollTop=viewY(n.y)*z-20;
+        if (b > vw.scrollTop + vw.clientHeight)
+          vw.scrollTop = b - vw.clientHeight;
+        const control=document.querySelector(".zm").getBoundingClientRect();
+        const card=cv.querySelector(".n.s")?.getBoundingClientRect();
+        if(card && control.width && card.right>=control.left && card.bottom>=control.top)
+          vw.scrollLeft+=card.right-control.left+10;
+      }
+      function order() {
+        const o = [],
+          D = new Set(Object.keys(N));
+        while (D.size) {
+          const before = D.size;
+          for (const k of [...D])
+            if (!E.some((e) => e[1] == k && D.has(e[0]))) {
+              o.push(k);
+              D.delete(k);
+            }
+          if (before == D.size) throw Error("@@cycle@@");
+        }
+        return o;
+      }
+      function tidy() {
+        const L = Object.create(null),
+          R = Object.create(null),
+          o = order();
+        o.forEach(
+          (k) =>
+            (L[k] = Math.max(
+              0,
+              ...E.filter((e) => e[1] == k).map((e) => L[e[0]] + 1),
+            )),
+        );
+        o.forEach((k) => {
+          const l =
+            grp(k) == "@@collect@@" ? 0 : grp(k) == "@@serve@@" ? "serve" : Math.max(1,L[k]);
+          (R[l] ??= []).push(k);
+        });
+        for (const l in R) {
+          const position = (k) =>
+            Number.isFinite(N[k].x)
+              ? N[k].x
+              : l == "serve"
+                ? N[E.find((e) => e[1] === k)?.[0]]?.x
+                : 0;
+          R[l].sort((a, b) => position(a) - position(b));
+          const w = R[l].length * 248 - 18,
+            s = Math.max(12, 915 - w / 2);
+          R[l].forEach((k, i) => {
+            N[k].x = s + i * 248;
+            N[k].y = l==="serve"?B2+16:l == 0 ? 18 : B1 + 16 + (Number(l) - 1) * 120;
+          });
+        }
+        draw();
+        fit();
+      }
+      commands.tidy = () => {
+        if (!busy) tidy();
+      };
+
+      const ruleLabels = {
+        unique: "@@unique@@",
+        min_rows: "@@minimum@@",
+        not_null: "@@not_null@@",
+        values: "@@values@@",
+        range: "@@range@@",
+        exists_in: "@@exists_in@@",
+      };
+      const measures = {
+        removed: "@@removed@@",
+        null_removed: "@@null_removed@@",
+        duplicates_removed: "@@duplicates_removed@@",
+        grouped: "@@grouped@@",
+        groups: "@@groups@@",
+        unmatched_left: "@@unmatched_left@@",
+        unmatched_right: "@@unmatched_right@@",
+        added_left: "@@added_left@@",
+        added_right: "@@added_right@@",
+        dropped: "@@dropped@@",
+      };
+      // Two files are both named "File" at first; their keys tell them apart.
+      function stepName(k) {
+        const name = N[k]?.n;
+        return name && !Object.keys(N).some(j => j !== k && N[j].n === name) ? name : k || "";
+      }
+      function rowLabel(n) {
+        return n === 1 ? "@@row@@" : "@@rows@@";
+      }
+      const numRows = n => num(n) + rowLabel(n);
+      const itemCount = n => "@@itemCount@@".replace("{count}", num(n));
+      // A measure in words, with its unit.
+      const measureText = (k, n, join) => k === "removed"
+        ? "@@rowsRemoved@@".replace("{count}", numRows(n))
+        : measures[k] + join + (k === "groups" ? itemCount(n) : numRows(n));
+      const rowCount = n => shortCount(n) + rowLabel(n);
+      function snapTime(ms) {
+        return new Date(ms).toLocaleString("@@lang@@", {
+          month: "short",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hourCycle: "h23",
+        });
+      }
+      // A changed row as "name value", not as JSON.
+      function rowWords(row) {
+        return Object.entries(row).map(([key, value]) => key + " " + (value === null ? "—"
+          : typeof value === "object" || key === "vector" ? JSON.stringify(value, (k, v) => compact(k || key, v))
+          : value)).join(", ");
+      }
+      function compact(key, value) {
+        return key == "vector" && Array.isArray(value) ? `[${value.length}]` : value;
+      }
+      // A final check also validates the whole staged table. Its graph output
+      // remains the incoming batch, including in previously saved runs.
+      const stepRows = r => r?.lineage?.length ? r.rows : r?.account?.output ?? r?.rows;
+      function netRows(r, mode) {
+        // Load account.delta compares the total with the batch, not the prior table.
+        if (r.after != null && r.current != null) return r.after - r.current;
+        if (r.committed == null) return;
+        const a = r.account || {};
+        if (a.inserted != null && a.deleted != null) return a.inserted - a.deleted;
+        if (mode === "append") return Object.values(a.inputs || {})[0];
+      }
+      function warningText(a, w) {
+        if (w.kind === "rawAppend") return "@@rawAppend@@";
+        if (w.kind === "tableOptionsIgnored") return "@@tableOptionsIgnored@@";
+        if (w.kind === "manyPartitions") return "@@manyPartitions@@ · " + num(w.count);
+        const parts = w.kind === "dropped"
+          ? ["@@dropped@@", numRows(a.dropped)]
+          : ["@@multiplied@@", ...["added_left", "added_right"]
+              .filter(k => a[k]).map(k => measureText(k, a[k], " "))];
+        if (w.keys?.length) parts.push("@@exampleKeys@@", w.keys.map(String).join(", "));
+        return parts.join(" · ");
+      }
+      function checkSummary(c) {
+        if (c.ok || c.rule === "min_rows") return "";
+        if (!c.new && !c.existing && c.error) return "<br>" + esc(c.error);
+        const plain = v => v === null ? "—" : Array.isArray(v) ? v.map(plain).join(" / ")
+          : typeof v === "object" ? Object.values(v).map(plain).join(" / ") : String(v);
+        const values = (items, count) => !items?.length ? "" : " · " + esc(items.map(plain).join(", ")
+          + (count > items.length ? "@@andMore@@".replace("{n}", num(count - items.length)) : ""));
+        const missing = (c.new && !c.new_examples?.length) || (c.existing && !c.existing_examples?.length);
+        return `<br>@@newFailures@@ ${numRows(c.new)}${values(c.new_examples, c.new)}
+          <br>@@existing@@ ${numRows(c.existing)}${values(c.existing_examples, c.existing)}${missing ? '<br><span class="examples">@@previewExamples@@</span>' : ""}`;
+      }
+      // What each step on the way to this record produced, and its change in words.
+      function chainSteps(r) {
+        return (r.lineage || []).map((x, i, all) => {
+          const step = N[x.step]?.t;
+          // A table's change is against what it held. An aggregate's groups
+          // are not rows added or removed.
+          const delta = step === "agg" ? 0 : i === all.length - 1 && step === "load" ? r.net ?? netRows(r) : x.delta;
+          return {
+            key: x.step, title: N[x.step]?.n === x.title ? stepName(x.step) : x.title,
+            rows: x.rows == null ? "—" : num(x.rows) + rowLabel(x.rows),
+            change: delta ? (delta > 0 ? "@@rowsAdded@@" : "@@rowsRemoved@@")
+              .replace("{count}", num(Math.abs(delta)) + rowLabel(Math.abs(delta))) : "",
+          };
+        });
+      }
+      function chainList(steps) {
+        const current = steps.find(x => x.key === sel);
+        const item = x => {
+          const text = `<span class="name">${esc(x.title)}</span> <span class="rows">${x.rows}</span>` +
+            (x.change ? ` <span class="change">${x.change}</span>` : "");
+          return "<li>" + (N[x.key]
+            ? `<button data-step="${esc(x.key)}"${x === current ? ' aria-current="step"' : ""}>${text}</button>`
+            : `<div>${text}</div>`) + "</li>";
+        };
+        // Long chains keep both ends in view and fold the middle.
+        const middle = steps.length > 8 ? steps.slice(3, -3) : [];
+        const shown = middle.length
+          ? steps.slice(0, 3).map(item).join("") +
+            `<li><details${chainOpen || middle.includes(current) ? " open" : ""}><summary>${"@@foldedSteps@@".replace("{count}", num(middle.length))}</summary><ol>${middle.map(item).join("")}</ol></details></li>` +
+            steps.slice(-3).map(item).join("")
+          : steps.map(item).join("");
+        return steps.length ? `<ol class="chain" aria-label="@@rowChain@@">${shown}</ol>` : "";
+      }
+      // The table whose chain a step before it is read in: the one the user
+      // came from, else the first that uses the step.
+      function chainFor(k) {
+        const uses = t => N[t]?.t === "load" && N[t].record?.lineage?.some(x => x.step === k);
+        return uses(chainTable) ? chainTable : Object.keys(N).find(uses);
+      }
+      function details(r, listed = false) {
+        if (!r) return "";
+        const a = r.account || {};
+        const warned = new Set(a.warnings?.map(w => w.kind));
+        const steps = chainSteps(r);
+        const line = listed ? chainList(steps) : steps.length ? "<p>" + steps.map(x =>
+          esc(x.title) + " " + x.rows + (x.change ? " (" + x.change + ")" : "")).join(" → ") + "</p>" : "";
+        return (
+          (r.raw_status ? "<p>" + esc(rawNote(r)) + "</p>" : "") +
+          (a.embedded != null ? `<p>@@embedded@@ ${itemCount(a.embedded)} · @@skipVectors@@ ${itemCount(a.skipped)}</p>` : "") +
+          line +
+          (Object.keys(a.inputs || {}).length
+            ? `<p>@@input@@ · ${Object.entries(a.inputs)
+                .map(([key, v]) => esc(stepName(key)) + " " + num(v) + rowLabel(v))
+                .join(", ")}</p>`
+            : "") +
+          (a.inserted != null
+            ? `<p>@@inserted@@ ${numRows(a.inserted)} · @@rowsUpdated@@ ${numRows(a.updated)} · @@sameRows@@ ${numRows(a.unchanged)} · @@deleted@@ ${numRows(a.deleted)}</p>`
+            : "") +
+          (r.changes || []).map(change =>
+            `<div style="overflow-wrap:anywhere;margin-bottom:6px">${[["@@beforeValue@@",change.before],["@@afterValue@@",change.after]]
+              .filter(([,row])=>row).map(([word,row])=>word+" · "+esc(rowWords(row))).join("<br>")}</div>`
+          ).join("") +
+          (a.renamed
+            ? `<p>@@renamedColumns@@ · ${Object.entries(a.renamed)
+                .map(([key, alias]) => esc(key) + " → " + esc(alias))
+                .join(", ")}</p>`
+            : "") +
+          // Said only when it differs from the rows already shown.
+          (r.committed != null && r.committed !== stepRows(r)
+            ? `<p>@@committed@@ · ${num(r.committed)}${rowLabel(r.committed)}</p>`
+            : "") +
+          (a.warnings || [])
+            .map(w => `<p class="warn">⚠ ${esc(warningText(a, w))}</p>`)
+            .join("") +
+          Object.entries(measures)
+            .filter(([k]) => a[k] > 0 && !warned.has(k) && !(k.startsWith("added_") && warned.has("multiplied")))
+            .map(([k]) => `<div>${measureText(k, a[k], " · ")}</div>`)
+            .join("") +
+          (r.checks || [])
+            .map(
+              (c) =>
+                `<p>${ruleLabels[c.rule]} ${esc(c.columns.join(", "))} · ${c.ok ? "@@success@@" : "@@failed@@"}${checkSummary(c)}</p>`,
+            )
+            .join("")
+        );
+      }
+      function readRules(s) {
+        const rows = s.pendingRules ?? ["not_null", "values", "range", "exists_in"].flatMap(kind =>
+          kind === "not_null" ? (s[kind] ? [[kind,s[kind]]] : [])
+            : Object.entries(s[kind] || {}).map(([col,v]) => [kind,col,v]));
+        return rows.map(([kind,col,v]) => ({
+          kind,
+          col: kind==="not_null" ? columnText(col) : col,
+          arg: Array.isArray(v)
+            ? v.map(x => x?.number ?? x?.invalidQuote ?? JSON.stringify(x)).join(", ")
+            : v ?? "",
+        }));
+      }
+      // Split only between literals. Escaped quotes and backslashes inside
+      // JSON strings don't start or end a field.
+      function tokens(text) {
+        let start=0, quoted=false;
+        const values=[];
+        for(let i=0;i<text.length;i++) {
+          if(quoted && text[i]==="\\") i++;
+          else if(text[i]==='"') quoted=!quoted;
+          else if(!quoted && text[i]===","){
+            values.push(text.slice(start,i).trim());
+            start=i+1;
+          }
+        }
+        return [...values,text.slice(start).trim()];
+      }
+      function columnText(names) {
+        return [].concat(names).map(name=>name?.invalidQuote ?? (/[,"\r\n]|^\s|\s$/.test(name)?JSON.stringify(name):name)).join(", ");
+      }
+      function columnsFrom(text) {
+        return tokens(text).map(token=>{
+          if(token.includes('"')) return quotedValue(token);
+          return token;
+        });
+      }
+      function quotedValue(token) {
+        // Preserve unfinished input separately from a valid quoted string.
+        try {
+          const value=JSON.parse(token);
+          if(typeof value==="string")return value;
+        } catch {}
+        return {invalidQuote:token};
+      }
+      function literal(v) {
+        if(v.includes('"'))return quotedValue(v);
+        if (!v) return null;
+        try {
+          const value=JSON.parse(v);
+          if(typeof value==="number" && (!Number.isSafeInteger(value)||/[.eE]/.test(v)))
+            return {number:v};
+          return value;
+        } catch {
+          return v;
+        }
+      }
+      function duplicateRule(n) {
+        const seen=new Set();
+        return n.rules?.findIndex(({kind,col})=>{
+          if(kind==="not_null" || !col.trim())return false;
+          const key=kind+":"+col;
+          if(seen.has(key))return true;
+          seen.add(key);
+          return false;
+        }) ?? -1;
+      }
+      function writeRules(s, n) {
+        // Decode every row before deciding whether a map can represent it.
+        // A draft keeps ordered typed rows for duplicate or unfinished rules.
+        const rows = (n.rules || []).map(({kind,col,arg}) =>
+          kind==="not_null" ? [kind,columnsFrom(col)] :
+          [kind,col,kind==="exists_in" ? arg : arg.trim() ? tokens(arg).map(literal) : []]);
+        if (duplicateRule(n)>=0 || rows.some(([kind,col,v]) =>
+          kind==="not_null" ? col.some(x=>!x || x.invalidQuote) :
+          !col.trim() || !v.length || (Array.isArray(v) && v.some(x=>x?.invalidQuote)))) {
+          s.pendingRules=rows;
+        } else {
+          for (const [kind,col,v] of rows) {
+            if (kind==="not_null") (s.not_null ??= []).push(...col);
+            else (s[kind] ??= Object.create(null))[col]=v;
+          }
+        }
+      }
+      function ruleEditor(n) {
+        n.rules ??= [];
+        const html = n.rules
+          .map(
+            (
+              { kind, col, arg },
+              i,
+            ) => `<div class="fs rule"><label>${ruleLabels[kind]}<input data-rule="${i}" data-field="col" value="${esc(col)}" placeholder="@@column@@"></label>
+ ${kind == "not_null" ? "" : `<input data-rule="${i}" data-field="arg" aria-label="${ruleLabels[kind]}" value="${esc(arg)}" placeholder="${kind == "range" ? "@@rangeHint@@" : kind == "values" ? "@@listHint@@" : "@@keyHint@@"}">`}<button class="tx" data-drop="${i}">@@remove@@</button></div>`,
+          )
+          .join("");
+        return (
+          html +
+          `<div class="fs"><select id="addRule"><option value="">+ @@rulesPlus@@</option>${Object.keys(
+            ruleLabels,
+          )
+            .slice(2)
+            .map((k) => `<option value="${k}">${ruleLabels[k]}</option>`)
+            .join("")}</select></div>`
+        );
+      }
+
+      // Drafts retain inactive fields. Only project the applicable ones into YAML.
+      function serialize(draft=false) {
+        return nameMap(
+          Object.entries(N).map(([key, n]) => {
+            const [type, ...fields] = schema[n.t];
+            const s = {
+              type,
+              name: n.defaultTitle ? undefined : n.n,
+              x: n.x,
+              y: n.y,
+              inputs: E.filter((e) => e[1] == key).map((e) => e[0]),
+            };
+            fields.forEach((f, i) => {
+              let v = n.c[i][1];
+              if (n.t == "load" && i >= 2) {
+                if (!draft && (s.mode !== "upsert" || !v.trim() || i===3 && !n.byGroup)) return;
+              }
+              if ((f==="unique" || (n.t==="load" && f==="key")) && v) {
+                const names=columnsFrom(v);
+                v=names.length===1 && !n.listKey ? names[0] : names;
+              }
+              if (f == "fill_missing") {
+                s[f] = v == "fill";
+                return;
+              }
+              if ((v === "" && f !== "group_by") || (!draft && n.t == "file" && i >= 2 && !csvPath(s.path))) return;
+              if (f == "delimiter" && v == "\\t") v = "\t";
+              s[f] = f == "only_new" || f == "header" ? String(v) == "true"
+                : Object.hasOwn(integerFields,f)
+                  ? /^\d+$/.test(v) ? literal(String(v).replace(/^0+(?=\d)/,"")) : {invalidNumber:v}
+                  : v;
+            });
+            if(n.t==="join" && n.pairs) {
+              const [[a,b]]=n.pairs;
+              if(!validPairs(n)){s.pendingPairs=n.pairs; s.mappedKey=n.mappedKey;}
+              else s.key=n.pairs.length===1 && a===b && !n.mappedKey ? a : nameMap(n.pairs);
+            }
+            if(n.t==="join" && n.take) s.take=n.take;
+            // Aggregate names that are not text, and dedupe's key list and keep.
+            if(n.groupMap) s.group_by=nameMap(n.groupMap);
+            if(n.metricMap) s.metrics=nameMap(n.metricMap);
+            if(n.t==="dd") {
+              const names=columnsFrom(n.c[0][1]);
+              if(n.c[0][1]) s.key=names.length===1 && !n.listKey ? names[0] : names;
+              if(n.keep) s.keep=n.keep;
+            }
+            if(n.types && (draft || csvPath(s.path))) s.types=n.types;
+            // Rows being edited, unfinished ones included. Never written to YAML.
+            if(n.build && draft) s.build=n.build;
+            if(n.read && (draft || n.raw != null || n.t==="ice")) s.read=n.read;
+            if (n.raw != null) {
+              s.save_raw = n.raw;
+              if (n.overwriteRaw != null) s.overwrite_raw = n.overwriteRaw;
+            }
+            if (n.t == "chk") writeRules(s, n);
+            if (n.t == "load") writeTableSettings(s, n, draft);
+            if (n.dateColumn && (draft || n.t==="db" || s.mode==="replace_date")) s.date_column=n.dateColumn;
+            if (n.t == "cols") tidyWrite(s, n);
+            return [key, s];
+          }),
+        );
+      }
+      // Default names in the other language. A step nobody renamed still has one.
+      const otherNames = @@otherNames@@;
+      function openGraph(steps) {
+        for (const [k, s] of Object.entries(steps)) {
+          const t = Object.keys(schema).find((t) => schema[t][0] == s.type);
+          if (!t) throw Error("@@unknown@@");
+          const pairs=s.pendingPairs ?? (t==="join" && s.key && typeof s.key==="object" ? Object.entries(s.key) : undefined);
+          const pairsOf=value=>value && typeof value==="object" ? Object.entries(value) : undefined;
+          const groupMap=t==="agg" ? pairsOf(s.group_by) : undefined, metricMap=t==="agg" ? pairsOf(s.metrics) : undefined;
+          const c = T[t][2].map(([l, v], i) => [
+            l,
+            pairs && i===1 ? pairs[0][0] :
+            groupMap && i===0 ? groupMap.map(([name])=>name).join(", ") :
+            metricMap && i===1 ? metricMap.map(([name,expr])=>name+": "+expr).join("\n") :
+            t == "dd" && s.key ? columnText(s.key) :
+            t == "load" && i == 2 && s.key ? columnText(s.key) :
+            t == "union" ? (s.fill_missing ? "fill" : "strict") :
+            (t == "chk" && i === 0 && s.unique
+              ? columnText(s.unique)
+              : t == "file" && i == 1 ? (s.only_new ? "true" : "")
+              : t == "file" && i == 2 && s.delimiter === "\t" ? "\\t"
+              : t == "file" && i == 4 && s.header != null ? String(s.header)
+              : s[schema[t][i + 1]]?.number ?? s[schema[t][i + 1]]?.invalidNumber ?? s[schema[t][i + 1]]) ?? (t == "join" && i == 0 ? v : ""),
+          ]);
+          N[k] = {
+            t,
+            c,
+            build:s.build, take:s.take, dateColumn:s.date_column,
+            groupMap, metricMap, keep:s.keep,
+            mappedKey:s.pendingPairs ? s.mappedKey : !!pairs, listKey:Array.isArray(s.unique ?? s.key), pairs, types:s.types, read:s.read, raw:s.save_raw, overwriteRaw:s.overwrite_raw,
+            n: s.name != null && s.name === otherNames[t] ? T[t][1]
+              : s.name ?? (t == "load" ? s.table || T[t][1] : s.table ?? (t == "chk" ? "@@checksTitle@@" : k)),
+            defaultTitle: (t == "chk" || t == "load") && s.name==null,
+            rules: t == "chk" ? readRules(s) : [],
+            x: s.x,
+            y: s.y,
+            s: T[t][4],
+            ...(t === "load" ? readTableSettings(s) : {}),
+          };
+          if (t === "cols") tidyRead(N[k], s);
+          for (let input of s.inputs || []) {
+            if (!Object.hasOwn(steps, input)) throw Error("@@missing@@");
+            E.push([input, k]);
+          }
+        }
+        order();
+        sel = Object.keys(N).at(-1);
+        // Layouts saved with narrower cards can overlap at the new width.
+        const nodes = Object.values(N);
+        if (nodes.some((n, i) =>
+          !Number.isFinite(n.x) || !Number.isFinite(n.y) ||
+          nodes.slice(0, i).some(m => Math.abs(n.x - m.x) < W && Math.abs(n.y - m.y) < H)
+        )) tidy();
+      }
+      const params = new URLSearchParams(location.search);
+      let job = params.has("file")
+        ? {filename: params.get("file"), fresh: params.has("new")}
+        : params.get("job");
+      function memorySize(bytes) {
+        const gb = bytes / 1e9;
+        const digits = gb > 0 && gb < .01 ? Math.ceil(-Math.log10(gb)) + 1 : 2;
+        return num(gb, {minimumFractionDigits: digits, maximumFractionDigits: digits}) + " GB";
+      }
+      function memorySummary(m) {
+        if (!m) return "";
+        const step = m.peak_step;
+        return `<span class="memorySummary">
+          <span>@@memoryPeak@@ <b>${memorySize(m.peak_bytes)}</b> @@memoryOf@@ ${memorySize(m.limit_bytes)}</span>
+          ${step ? '<span class="mu">· @@memoryAt@@ ' + esc(N[step]?.n || step) + '</span>' : ""}
+        </span>`;
+      }
+      // Keep the base graph in memory. The disk draft contains editable fields
+      // only, and its revision stays pinned until conflict review succeeds.
+      let savedSteps, draftPath=null, draftRef=null, keptGraph=null, draftTimer, writing;
+      let draftError="", draftLocked=false, restored=false, editedSinceRestore=false, draftName="", draftCode="";
+      const currentDraftId=()=>new URL(location.href).searchParams.get("draft");
+      const draftPair=()=>draftRef && ({id:draftRef.id,token:draftRef.token});
+      function draftNotice() {
+        const kept=draftRef && keptGraph===graphKey();
+        $("draftMessage").textContent=draftError || (restored ?
+          editedSinceRestore && kept ? "@@draftKept@@" : "@@draftRestored@@" : "");
+        $("draftNotice").hidden=!$("draftMessage").textContent;
+        $("draftMessage").classList.toggle("error",!!draftError);
+        $("discardDraft").hidden=!draftRef || draftLocked;
+        $("draftKept").textContent=!restored && !draftError && kept ? "@@draftKept@@" : "";
+      }
+      function draftFailure(e) {
+        draftCode=e.error;
+        draftLocked=draftCode==="draft_changed";
+        draftError=draftLocked ? "@@draftChanged@@" :
+          e.error==="draft_secret" ? "@@draftSecret@@ "+[e.step,e.field].filter(Boolean).join(" · ") :
+          "@@draftUnavailable@@ "+(e.reason||"");
+        draftNotice();
+      }
+      async function draftRequest(route,body,exiting=false) {
+        const text=JSON.stringify(body);
+        const r=await fetch("/draft_"+route,{method:"POST",headers:{"Content-Type":"application/json"},
+          body:text,keepalive:exiting && new Blob([text]).size<64000,signal:AbortSignal.timeout(10000)});
+        const data=await readData(r);
+        if(!r.ok || data.error)throw data;
+        return data;
+      }
+      function clearDraft(){
+        draftRef=keptGraph=null;
+        restored=draftLocked=false;
+        draftCode=draftError="";
+        clearTimeout(draftTimer);
+        if(new URL(location.href).searchParams.has("draft")){
+          const url=new URL(location.href);
+          url.searchParams.delete("draft");
+          if(job?.filename)url.searchParams.set("file",job.filename);
+          if(job?.fresh)url.searchParams.set("new","");
+          history.replaceState(null,"",url);
+        }
+        draftNotice();
+      }
+      function draftState() {
+        return {steps:serialize(true),sel,tab,reviewReload,filename:job?.filename,
+          ...(runDate||savedRunDate ? {run_date:runDate} : {}),
+          automatic:Object.entries(N).filter(([,n])=>n.autoRaw||n.suggestId).map(([k,n])=>[k,!!n.autoRaw,!!n.suggestId]),
+          pendingInsert:Object.entries(N).filter(([,n])=>n.insert).map(([key,n])=>[key,n.insert])};
+      }
+      function unconfirmed(){
+        return baseline && (dirty() ? graphKey()!==keptGraph || draftLocked : !!draftRef || !!writing);
+      }
+      function queueDraft(){
+        clearTimeout(draftTimer);
+        $("draftKept").textContent="";
+        if(restored){
+          editedSinceRestore=true;
+          if(!draftError)$("draftMessage").textContent="@@draftLabel@@";
+        }
+        if(!draftLocked)draftTimer=setTimeout(()=>flushDraft(),900);
+      }
+      // Serialize writes, including a clean undo that arrives during a put.
+      async function flushDraft(exiting=false,renew=false){
+        clearTimeout(draftTimer);
+        if(writing)return writing;
+        if(!baseline || draftLocked)return false;
+        writing=(async()=>{
+          try{
+            while(true){
+              const graph=graphKey();
+              if(graph===baseline){
+                if(draftRef)await draftRequest("drop",draftPair(),exiting);
+                clearDraft();
+              } else if(graph!==keptGraph || renew){
+                const data=await draftRequest("put",{path:draftPath,id:null,token:null,...draftPair(),
+                  name:draftName,revision:job?.fresh ? null : revision,state:draftState()},exiting);
+                draftRef=data;
+                keptGraph=graph;
+                if(job?.fresh){
+                  const url=new URL(location.href);
+                  url.searchParams.set("draft",data.id);
+                  history.replaceState(null,"",url);
+                }
+              }
+              if(graph===graphKey())break;
+            }
+            draftCode=draftError="";
+            draftNotice();
+            return true;
+          }catch(e){
+            draftFailure(e);
+            if(!draftLocked && e.error!=="draft_secret" && !exiting)
+              draftTimer=setTimeout(()=>flushDraft(),5000);
+            return false;
+          }
+        })();
+        try{return await writing}finally{writing=null}
+      }
+      async function discardDraft(){
+        clearTimeout(draftTimer);
+        if(writing)await writing;
+        try{
+          if(draftRef)await draftRequest("drop",draftPair());
+          clearDraft();
+          return true;
+        }catch(e){draftFailure(e);return false}
+      }
+      $("discardDraft").onclick=async()=>{
+        if(busy || !confirm("@@draftDiscardQuestion@@"))return;
+        const fresh=job?.fresh;
+        document.querySelector(".app").inert=true;
+        if(await discardDraft()){
+          leaving=true;
+          if(fresh)location.replace("/jobs");
+          else location.reload();
+        }else document.querySelector(".app").inert=false;
+      };
+      async function transferDraft(){
+        if(unconfirmed() && !await flushDraft())return false;
+        sessionStorage.setItem("editorReturn",JSON.stringify({url:location.href,sel,tab,reviewReload}));
+        leaving=true;
+        return true;
+      }
+      async function openConnections(mode) {
+        if(!await transferDraft())return;
+        sessionStorage.setItem("connectionReturn",JSON.stringify({url:location.href}));
+        location.assign("/connections?" + mode);
+      }
+      let initialDraft, readRetry;
+      function retryDraft(){
+        clearTimeout(readRetry);
+        readRetry=setTimeout(async()=>{
+          if(draftCode!=="unreadable")return;
+          // Never open a recovered draft over newer edits in this tab.
+          // Reopening rebuilds the inspector. Wait for blur even before
+          // the first keystroke, including while the draft request is in flight.
+          const idle=()=>!busy && !dirty() && !document.querySelector("dialog[open]") &&
+            !document.activeElement?.matches("input,textarea,select") &&
+            !document.activeElement?.isContentEditable;
+          if(!idle())return retryDraft();
+          if(!baseline)return startEditor();
+          const data=await draftRequest("get",{path:draftPath}).catch(()=>null);
+          if(draftCode!=="unreadable")return;
+          if(!data || data.ignored || !idle())return retryDraft();
+          if(data.draft){
+            initialDraft=data.draft;
+            draftCode=draftError="";
+            draftLocked=false;
+            return action("open");
+          }
+          draftCode="";
+          draftLocked=false;
+          draftError=data.aside ? "@@draftAside@@ "+data.aside : "";
+          draftNotice();
+        },2000);
+      }
+      async function startEditor(){
+        clearTimeout(readRetry);
+        const draftId=currentDraftId();
+        if(draftId){
+          try{
+            const data=await draftRequest("get",{id:draftId,path:null});
+            initialDraft=data.draft;
+            if(!initialDraft)throw data;
+            draftCode="";
+            const {path,state,name}=initialDraft;
+            if(path && /^[^/]+\.ya?ml$/i.test(path))job={filename:path};
+            else {
+              const suggestion=await editorRead("suggest",{name:state.filename||name});
+              if(!suggestion.filename)throw suggestion;
+              job={filename:suggestion.filename,fresh:true};
+            }
+          } catch(e){
+            if(e.unreadable){draftCode="unreadable"; retryDraft()}
+            $("alert").textContent=e.aside ? "@@draftAside@@ "+e.aside : "@@draftIgnored@@";
+            return;
+          }
+        }
+        await action("open");
+      }
+      async function restoreDraft(d){
+        draftName=d.file;
+        draftPath=job?.fresh ? null : d.draft_path;
+        if(!initialDraft && (draftRef || draftError)){
+          draftRef=keptGraph=null;
+          restored=draftLocked=false;
+          draftError=draftCode="";
+          draftNotice();
+        }
+        const transfer=JSON.parse(sessionStorage.getItem("editorReturn")||"null");
+        const view=transfer?.url===location.href ? transfer : null;
+        if(view){
+          sessionStorage.removeItem("editorReturn");
+          sessionStorage.removeItem("connectionReturn");
+        }
+        try{
+          const data=initialDraft ? {draft:initialDraft} :
+            draftPath ? await draftRequest("get",{id:null,path:draftPath}) : {};
+          initialDraft=null;
+          if(data.ignored)throw data;
+          if(data.aside){
+            draftError="@@draftAside@@ "+data.aside;
+            draftNotice();
+          }
+          const record=data.draft;
+          if(record){
+            if(!record.state?.steps || Array.isArray(record.state.steps) ||
+               typeof record.state.steps!=="object")throw {ignored:true};
+            draftRef={id:record.id,token:record.token};
+            draftPath=record.path;
+            editedSinceRestore=false;
+            restored=true;
+            // A suggested filename is not a file version. A fresh save uses exclusive create.
+            return {...record.state,...view,revision:job?.fresh && record.path==null ? d.revision : record.revision};
+          }
+        }catch(e){
+          if(e.ignored){
+            draftLocked=true;
+            draftError="@@draftIgnored@@";
+            if(e.unreadable){draftCode="unreadable"; retryDraft()}
+          }
+          else draftFailure(e);
+          draftNotice();
+        }
+        return view;
+      }
+      commands.memoryButton = openMemory;
+      commands.connectionsButton = () => openConnections("back");
+      let runs = [];
+      const statusText = {
+        success: "@@success@@",
+        done: "@@success@@",
+        partial: "@@partialRun@@",
+        blocked: "@@blockedStep@@",
+        failed: "@@failed@@",
+        running: "@@running@@",
+        interrupted: "@@interrupted@@",
+        skipped: "@@skipped@@",
+        waiting: "@@waiting@@",
+        no_new_files: "@@noNewFiles@@",
+        unchanged: "@@sameRows@@",
+        already_loaded: "@@already_loaded@@",
+      };
+      function tableRows(tables){
+        return (tables||[]).map(t=>{
+          const parts=[t.table];
+          if(t.rows!=null)parts.push("@@rowCount@@ "+numRows(t.rows));
+          else if(t.status)parts.push(phaseLabel(t));
+          for(const [key,title] of [["added","@@inserted@@"],["updated","@@rowsUpdated@@"],["deleted","@@deleted@@"]])
+            if(t[key]!=null)parts.push(title+" "+numRows(t[key]));
+          return "<br>"+esc(parts.join(" · "));
+        }).join("");
+      }
+      commands.logs = () => {
+        const body = $("logbody");
+        body.innerHTML =
+          runs
+            .map(
+              (r, i) =>
+                `<button class="bt" data-index="${i}">${r.run_date ? "<b>@@rdName@@ "+esc(r.run_date)+"</b> · " : ""}${new Date(r.started).toLocaleString("@@lang@@")} · ${statusText[r.status]} · ${num(r.duration)}@@sec@@${memorySummary(r.memory)}${tableRows(r.tables)}</button>`,
+            )
+            .join("") || "@@never@@";
+        if(runs.some(r=>r.run_date))body.insertAdjacentHTML("beforeend",'<p class="mu">@@rdHistoryNote@@</p>');
+        body.onclick = e => {
+          const run = runs[e.target.closest("button")?.dataset.index];
+          if(run)showRun(run);
+        };
+        $("log").showModal();
+      };
+      async function showRun(r) {
+          if (!r) return;
+          const d = await readData(
+            await fetch("/past", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ job, run_id: r.run_id }),
+            })
+          );
+          $("logbody").onclick = null;
+          const day=d.run_date||r.run_date;
+          const failed=Object.entries(d.steps).filter(([,s])=>s.status==="failed").map(([k])=>N[k]?.n||k);
+          $("logbody").innerHTML = `${failed.length ? '<p class="logFailed">@@failed@@: '+esc(failed.join(", "))+"</p>" : ""}${day ? "<p><b>@@rdName@@ "+esc(day)+"</b></p>" : ""}${esc(tableSummary(d))} ${esc(uncertainTables(d))} ${esc(["partial","failed","interrupted"].includes(d.status)?resumeReason(d.resume):"")}${memorySummary(d.memory || r.memory)}<div class="sc"><table><tr><th>@@step@@</th><th>@@status@@</th><th class="r">@@rowCount@@</th><th class="r">@@duration@@</th></tr>${Object.entries(
+            d.steps,
+          )
+            .map(
+              ([k, s]) =>
+                `<tr${s.status==="failed"?' class="failedRow"':""}><td>${esc(N[k]?.n || k)}${details(s)}</td><td>${esc(s.status==="skipped"&&!d.tables_total?statusText.skipped:phaseLabel(s))} ${esc(s.error || "")}</td><td class="r">${num(stepRows(s))}</td><td class="r">${num(s.duration)}@@sec@@</td></tr>`,
+            )
+            .join("")}</table></div>`;
+          // The past run keeps no example values. Preview reads them again, for that run's date.
+          for(const line of $("logbody").querySelectorAll(".examples")){
+            const open=document.createElement("button");
+            open.className="bt";open.textContent="@@preview@@";
+            open.disabled=$("verify").disabled;
+            open.onclick=()=>{
+              $("log").close();
+              previewChoice=runDate&&day||null;
+              action("verify",{steps:serialize()});
+            };
+            line.append(" ",open);
+          }
+      }
+      let leaving = false;
+      const dirty = () => baseline && graphKey() !== baseline;
+      window.addEventListener("beforeunload", e => {
+        if (!leaving && unconfirmed()) {
+          flushDraft(true);
+          e.preventDefault();
+          e.returnValue = true;
+        }
+      });
+      window.addEventListener("pageshow", () => leaving = false);
+      window.addEventListener("pagehide",()=>{if(!leaving && unconfirmed())flushDraft(true)});
+      document.addEventListener("visibilitychange",()=>{
+        if(document.hidden && !leaving && unconfirmed())flushDraft(true);
+      });
+      const jobsLink = document.querySelector('a[href="/jobs"]');
+      $("stay").onclick = () => $("leave").close();
+      $("discard").onclick = async () => {
+        $("leave").close();
+        // Discard only the unconfirmed edits. Removing a confirmed draft
+        // requires the separate Discard draft confirmation.
+        clearTimeout(draftTimer);
+        leaving = true;
+        location.assign(jobsLink.href);
+      };
+      $("saveLeave").onclick = async () => {
+        $("leave").close();
+        await action("save", {steps:serialize()});
+        if (!dirty() && !document.querySelector("dialog[open]")) location.assign(jobsLink.href);
+      };
+      commands.lang = async () => {
+        if(!await transferDraft())return;
+        document.cookie = "lang=@@nextLang@@; Path=/; Max-Age=31536000; SameSite=Strict";
+        leaving = true;
+        location.reload();
+      };
+      let previewGraph = null;
+      // Keep only editable state in memory, never samples, run history or errors.
+      const previousEdits=[], futureEdits=[];
+      let present, typing, undoTimer;
+      function configuration() {
+        const nodes=Object.entries(N).map(([k,{t,c,n,s,x,y,rules,insert,pairs,listKey,mappedKey,raw,read,types,overwriteRaw,autoRaw,defaultTitle,suggestId,columns,skip,table_options,pendingColumns,byGroup,build,take,groupMap,metricMap,keep,dateColumn,autoTitle}]) =>
+          [k,{t,c,n,s:t==="chk"?null:s,x,y,rules,insert,pairs,listKey,mappedKey,raw,read,types,overwriteRaw,autoRaw,defaultTitle,suggestId,columns,skip,table_options,pendingColumns,byGroup,build,take,groupMap,metricMap,keep,dateColumn,autoTitle}]);
+        return JSON.stringify(runDate ? [nodes,E,runDate] : [nodes,E]);
+      }
+      function checkpoint(field) {
+        if (busy || !present) return;
+        const state=configuration();
+        if (state===present) return;
+        if (!field || typing!==field) previousEdits.push(present);
+        if (previousEdits.length>60) previousEdits.shift();
+        typing=field;
+        present=state;
+        queueDraft();
+        futureEdits.length=0;
+        $("removedEdit").hidden=true;
+        clearResults();
+        return true;
+      }
+      function clearResults() {
+        cv.querySelectorAll(".eg .e.finished").forEach(line=>line.classList.remove("finished"));
+        writtenSteps.clear();
+        receipt=null;
+        msg=$("st").textContent=$("alert").textContent="";
+        S=Object.create(null);
+        for (const n of Object.values(N)) {
+          if (n.error) n.previousError=n.error;
+          for (const key of ["record","v","r","h","error","sn","cur"]) delete n[key];
+        }
+        cv.classList.remove("previewing");
+        if (!previewGraph) $("notice").hidden=true;
+
+      }
+      function undoEdit(redo=false) {
+        const source=redo?futureEdits:previousEdits;
+        if (!source.length || busy || liveRun) return;
+        (redo?previousEdits:futureEdits).push(present);
+        const [nodes,edges,rule]=parseData(source.pop());
+        runDate=rule??null;
+        N=nameMap(nodes);
+        E=edges;
+        S=Object.create(null);
+        if (!N[sel]) sel=null;
+        es=pick=typing=null;
+        clearResults();
+        $("removedEdit").hidden=true;
+        present=configuration();
+        queueDraft();
+        if(!dirty())flushDraft();
+        if(recoveryView && graphKey()===recoveryView.graph) applyResults(recoveryView.d,"open");
+        draw();
+      }
+      $("undoEdit").onclick=()=>undoEdit();
+      document.addEventListener("focusout",()=>typing=null);
+      function stale(event) {
+        const changed=checkpoint(event?.target);
+        // A change made by a click shows on the card at once, like a typed one.
+        if (changed) renderCards();
+        if (changed && event) {
+          fullName();
+          if (tab==="main" && event.target.id==="nm") {
+            const panel=$("ins");
+            while (panel.lastElementChild && !panel.lastElementChild.hasAttribute("data-bar"))
+              panel.lastElementChild.remove();
+          }
+          $("ins").querySelector("p.error")?.remove();
+          showPreviousError();
+          studio();
+        }
+        if (reviewReload) showTargets();
+        updateSave();
+        updateOutcome();
+        if (liveRun && liveGraph && liveGraph !== graphKey()) {
+          liveGraph = null;
+          paintProgress();
+        }
+        if (previewGraph && graphKey() !== previewGraph)
+          $("notice").textContent = "@@stale@@";
+      }
+      document.addEventListener("input", stale);
+      function comparison(t) {
+        const row = (values, tag, right) =>
+          "<tr>" + values.map((v,i) => `<${tag}${right.includes(i) ? ' class="r"' : ""}>${esc(v)}</${tag}>`).join("") + "</tr>";
+        return (t.summary || []).map(({ labels, note, tables, edit }) =>
+          `${edit ? "<small>" + esc(note) + "</small>" : ""}<div class="delta">${labels.map(([k,v]) => `<span>${esc(k)} <b>${esc(v)}</b></span>`).join("")}</div>
+          ${edit ? "" : "<small>" + esc(note) + "</small>"}${tables.length ? `<details><summary>@@diffDetails@@</summary>
+            ${tables.map(([head,rows,right=[]]) => `<div class="sc"><table>${row(head,"th",right)}${rows.map(v => row(v,"td",right)).join("")}</table></div>`).join("")}
+          </details>` : ""}`
+        ).join("");
+      }
+      function previewStatus(errors) {
+        const failed = errors.length > 0;
+        $("previewTitle").textContent = failed ? "@@previewFailed@@" : "@@notLoaded@@";
+        $("report").querySelector("details").hidden=failed;
+        $("loadNow").disabled = $("loadNow").hidden = $("readAgain").hidden = failed;
+        $("previewErrors").innerHTML = errors.map(e => `<p class="error">${esc(e)}</p>`).join("");
+      }
+      function previewReport(d) {
+        previewStatus(d.errors);
+        $("previewRepeated").hidden=!d.repeated_appends?.length;
+        $("unusedPreview").textContent=$("unused").textContent;
+        previewGraph = graphKey();
+        $("notice").hidden = !d.ok&&!reviewReload;
+        $("previewReload").hidden = !reviewReload;
+        $("notice").textContent = (reviewReload ? "@@fileReloaded@@ " : "") + $("previewTitle").textContent;
+        cv.classList.add("previewing");
+        $("targets").innerHTML =
+          Object.values(d.targets)
+            .map((t) => {
+              if (!d.ok)
+                return t.checks?.length ? `<section><h3>${esc(t.table)}</h3>${details({checks:t.checks})}</section>` : "";
+              const schema = Object.entries(t.schema || {});
+              const head = schema
+                .map(
+                  ([key, type]) =>
+                    `<th>${esc(key)}<br><small>${esc(typeName(type))}</small></th>`,
+                )
+                .join("");
+              const rows = (t.preview || [])
+                .map(
+                  (row) =>
+                    `<tr>${schema.map(([key]) => `<td>${esc(compact(key, row[key]))}</td>`).join("")}</tr>`,
+                )
+                .join("");
+              const stats = [
+                ["@@now@@", t.current],
+                ["@@incoming@@", t.incoming],
+                ["@@afterLoad@@", t.after],
+              ];
+              if (t.mode == "overwrite")
+                stats.push(["@@replaced@@", t.replaced]);
+              // The day table and the row chain already say all of these numbers.
+              const inDays = t.day && [[t.current,t.day.now],[t.incoming,t.day.after],[t.after,t.day.after]].every(([a,b])=>a===b);
+              const inputs = Object.values(t.account?.inputs || {});
+              const shown = inDays && inputs.every(v=>v===t.incoming) ? {...t.account, inputs:{}} : t.account;
+              return `<section><h3>${esc(t.table)} · ${modes[t.mode]} ${t.new_table ? "· @@newTable@@" : ""}</h3>${comparison(t)}
+          ${rdDayTable(t.day)}
+          ${head ? `<details><summary>@@batchPreview@@</summary><div class="sc"><table><tr>${head}</tr>${rows}</table></div></details>` : ""}
+          ${inDays ? "" : `<div class="stats">${stats.map(([label, v]) => `<span>${label} <b>${num(v)}</b></span>`).join("")}</div>`}
+          ${t.status === "no_new_files" ? "<p>@@noNewFiles@@</p>" : t.files ? `<details><summary>@@selectedFiles@@ (${num(Object.values(t.files).flat().length)})</summary>${Object.values(t.files).flat().map(path => `<div style="overflow-wrap:anywhere">${esc(path)}</div>`).join("")}</details>` : ""}
+          ${details({...t, account: shown, changes: []})}
+          ${t.duplicates?.length ? `<p class="error">@@duplicates@@ · ${esc(t.duplicates.join(", "))}</p>` : ""}
+          ${
+            Object.keys(t.differences || {}).length
+              ? "@@differences@@ " +
+                Object.entries(t.differences)
+                  .map(
+                    ([column, v]) =>
+                      esc(column) +
+                      " · " +
+                      esc(v.incoming ?? "—") +
+                      " → " +
+                      esc(v.target ?? "—"),
+                  )
+                  .join(", ")
+              : ""
+          }</section>`;
+            })
+            .join("");
+        for (const [k, r] of Object.entries(d.results))
+          if (r.raw_status || r.account?.embedded != null || r.account?.pieces != null || (!r.table && r.account?.warnings?.length) || r.account?.renamed || N[k]?.t == "union")
+            $("targets").insertAdjacentHTML(
+              "beforeend",
+              `<h4>${esc(N[k]?.n || k)}</h4>${details(r)}
+              ${r.account?.pieces ? r.preview.slice(0,3).map(p => `<p>${esc(p.text)}</p>`).join("") : ""}`,
+            );
+        $("report").showModal();
+      }
+      // Preview is disabled while it runs, so the dialog has nothing to return focus to.
+      $("report").addEventListener("close", () => {
+        if (document.activeElement === document.body) $("verify").focus();
+      });
+      $("diffAgain").onclick = $("verify").onclick = () => {
+        $("report").close();
+        action("verify", {
+          steps: serialize(), key: $("diffKey").value.trim(),
+          tolerance: $("diffTolerance").value, against: $("diffJob").value.trim(),
+        });
+      };
+      $("loadNow").onclick = () => {
+        $("report").close();
+        if (liveRun) {
+          following = true;
+          $("alert").textContent = "@@jobRunning@@";
+          return;
+        }
+        if (previewGraph !== graphKey()) {
+          $("notice").hidden = false;
+          $("notice").textContent = "@@stale@@";
+          return;
+        }
+        // The successful preview shows the current destinations and modes.
+        if (reviewReload) reviewed();
+        startRun(false, $("loadNow"));
+      };
+      let liveRun = null, liveGraph = null, localRun = false, following = false;
+      let pollTimer, pollRequest, lastProgress;
+      const seconds = value => num(Math.floor(value || 0)) + "@@sec@@";
+      // The run date rule is part of the job. Step ids cannot start with "$".
+      const graphKey = () => {
+        const steps=serialize(true);
+        if(runDate)steps.$run_date=runDate;
+        return JSON.stringify(steps);
+      };
+
+      function paintProgress() {
+        destinations();
+        const r = liveRun, panel = $("live");
+        panel.hidden = !r;
+        $("ins").hidden = !!r;
+        cv.classList.toggle("live", !!r);
+        checkRawTargets();
+        if (!r) {inspectLive=null;return;}
+        studio();
+        const matched = liveGraph === graphKey();
+        const active = Object.keys(r.steps).filter(k=>r.steps[k].status==="running");
+        const selected = matched && r.steps[inspectLive] ? inspectLive : active[0];
+        const current = r.steps[selected];
+        const needs = matched && ["join","union"].includes(N[selected]?.t) && current?.status==="waiting"
+          ? E.filter(([a,b])=>b===selected&&!stepReady(r.steps[a])).map(([a])=>N[a].n) : [];
+        cv.querySelectorAll(".eg .e").forEach((line,i)=>line.classList.toggle("finished",matched&&stepReady(r.steps[E[i][0]])));
+        $("st").textContent = "@@running@@ · " + num(r.completed) + "/" + num(r.total) + " · " + seconds(r.duration);
+        panel.innerHTML = `<h3 id="liveHeading">@@running@@</h3>
+          ${matched ? "" : '<p class="warn">@@liveDifferent@@</p>'}
+          <div role="status">${active.length ? esc("@@liveCurrent@@".replace("{step}", () => active.map(k=>liveTitle(r.steps[k])).join(", "))) : ""}</div>
+          ${tableSummary(r)?'<p>'+esc(tableSummary(r))+'</p>':""}
+          ${current?.error?'<p class="error">'+esc(current.error)+'</p>':""}
+          ${needs.length?"<p>@@needsSteps@@ "+esc(needs.join(", "))+"</p>":""}
+          <progress aria-label="@@running@@" value="${Number(r.completed)}" max="${Number(r.total) || 1}"></progress>
+          ${Object.entries(r.steps).filter(([k,s])=>k===selected||s.status==="running").map(([,s]) => {
+            const done = ["done","success"].includes(s.status), active = s.status === "running";
+            const time = num(s.duration ?? 0) + "@@sec@@";
+            const value = done && s.rows != null ? num(s.rows) + rowLabel(s.rows) + " · " + time
+              : done ? time : active ? seconds(s.duration) : phaseLabel(s);
+            return `<div class="step ${esc(s.status)}"><span>${done ? "✓ " : active ? "● " : ""}${esc(liveTitle(s))}</span><span>${esc(value)}</span></div>`;
+          }).join("")}`;
+        cv.querySelectorAll(".n").forEach(e => {
+          const k = e.dataset.k, s = matched && r.steps[k];
+          const state = s ? phase(s) : "new";
+          e.classList.remove("ok","failed","skipped","blocked","already");
+          if(["failed","blocked","already"].includes(state))e.classList.add(state);
+          if (e.dataset.phase!==state || N[k].t==="load" && state==="ok") {
+            e.dataset.phase=state;
+            e.querySelector(".station").outerHTML=stepSlot(k,state,s);
+          }
+          if (N[k].record?.account?.warnings?.length) e.dataset.full = N[k].n;
+          e.classList.remove("warned");
+          delete e.dataset.warning;
+          e.classList.toggle("running", s?.status === "running");
+          e.classList.toggle("waiting", s?.status === "waiting");
+          const label = !s ? "" : state==="failed" ? s.short_error || s.error?.slice(0,30) || "@@stepIssue@@" : state === "ok" ? "✓ " + (s.rows == null ? statusText.success : rowCount(s.rows))
+            : s.status === "running" ? "● " + seconds(s.duration) : phaseLabel(s);
+          const inputs=state==="waiting"?E.filter(([,b])=>b===k):[];
+          const waitingFor=inputs.filter(([a])=>!stepReady(r.steps[a])).map(([a])=>N[a].n);
+          e.querySelector("small span:last-child").textContent = inputs.length>1
+            ? "@@waitInputs@@".replace("{ready}",num(inputs.length-waitingFor.length)).replace("{total}",num(inputs.length)) : label;
+          e.title=[N[k].n,cardDetail(k).full,waitingFor.length?"@@needsSteps@@ "+waitingFor.join(", "):s?.rows!=null?rowCount(s.rows):""].filter(Boolean).join(" · ");
+          e.setAttribute("aria-label", [e.title,e.querySelector("small span:last-child").textContent].filter(Boolean).join(" · "));
+        });
+      }
+
+      function scheduleProgress(delay) {
+        clearTimeout(pollTimer);
+        pollRequest?.abort();
+        if (!document.hidden && (!busy || localRun))
+          pollTimer = setTimeout(pollProgress, delay);
+      }
+      document.addEventListener("visibilitychange", () => scheduleProgress(0));
+
+      async function pollProgress() {
+        const request = pollRequest = new AbortController();
+        const steps = serialize(), graph = graphKey();
+        const post = async (path, body) => {
+          const response = await fetch(path, {
+            method: "POST", signal: request.signal,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          if (!response.ok) throw Error(response.status);
+          return readData(response);
+        };
+        try {
+          const {run, same_version, waiting} = await post("/progress", {job, steps, run_date: runDate});
+          if (request.signal.aborted || graph !== graphKey() || run === undefined) return;
+          if (waiting && (localRun || following)) {
+            $("st").textContent = "@@waiting@@";
+            $("live").hidden = false;
+            $("ins").hidden = true;
+            $("live").textContent = "@@waitOperation@@";
+            return;
+          }
+          const key = JSON.stringify([run, same_version, graph], (name, value) =>
+            name === "duration" && typeof value === "number" ? Math.floor(value) : value);
+          if (lastProgress === key) return;
+          if (run?.status === "running") {
+            cv.classList.remove("previewing");
+            previewGraph = null;
+            $("notice").hidden = true;
+            liveRun = run;
+            liveGraph = same_version ? graph : null;
+            $("alert").textContent = following ? "@@jobRunning@@" : "";
+            paintProgress();
+          } else if (!localRun) {
+            // A CLI run can start and finish entirely between two polls.
+            const changed = run && (runs[0]?.run_id !== run.run_id || runs[0]?.started !== run.started || runs[0]?.status !== run.status);
+            if (changed && !same_version) {
+              clearResults();
+              outcome=recoveryView=lastFailure=null;
+              $("notice").textContent="@@earlierCounts@@";
+              $("notice").hidden=false;
+              draw();
+              runs = [run, ...runs.filter(item => item.run_id !== run.run_id)];
+            }
+            if (changed && same_version) {
+              const d = await post("/open", {job});
+              if (request.signal.aborted || graph !== graphKey() ||
+                  d.runs?.[0]?.run_id !== run.run_id || d.runs[0].status !== run.status) return;
+              runs = d.runs;
+              cv.classList.remove("previewing");
+              previewGraph = null;
+              $("notice").hidden = true;
+              applyResults(d, "open", true);
+              $("alert").textContent = "";
+              msg = run.status === "success" ? "@@completed@@" : statusText[run.status];
+            }
+            if (following || liveRun || (changed && same_version)) {
+              if (following && $("alert").textContent === "@@jobRunning@@")
+                $("alert").textContent = "";
+              if (following && !liveRun && !changed) msg = "";
+              following = false;
+              if (liveRun && !same_version) msg = run ? statusText[run.status] : "";
+              liveRun = null;
+              paintProgress();
+              draw();
+            }
+          }
+          lastProgress = key;
+        } catch {
+          // Transient polling errors must not replace the run's own error.
+        } finally {
+          if (!request.signal.aborted) {
+            pollRequest = null;
+            scheduleProgress(liveRun || localRun ? 1000 : 3000);
+          }
+        }
+      }
+
+      function applyResults(d, op, finished=op==="run") {
+        if (finished) tablesChanged();
+        stepStale();
+        pick = null;
+        writtenSteps.clear();
+        receipt=finished&&!d.counts_version&&d.status==="success"?d.results:null;
+        if(op==="open"||op==="run"){
+          rememberOutcome(d);
+          // Only the exact failed definition may restore its receipt on Undo.
+          recoveryView=lastFailure && !dirty() ? {graph:graphKey(),d:{...d,results:nameMap(
+            Object.entries(d.results).map(([k,{preview,...rest}])=>[k,rest]))}} : null;
+        }
+        if (d.counts_version) {
+          const note = d.counts_version === "earlier" ? "@@earlierCounts@@" : "@@legacyCounts@@";
+          $("notice").textContent = $("notice").hidden ? note : $("notice").textContent + " " + note;
+          $("notice").hidden = false;
+        }
+        for (let [k, n] of Object.entries(N)) {
+          const prior = d.last_load?.steps[k] ?? d.results[k],
+            result = op === "verify" && !d.ok && n.t === "load"
+              ? {error: prior?.error, checks: prior?.checks, status:prior?.status,short_error:prior?.short_error,blocked_by:prior?.blocked_by}
+              : d.counts_version ? undefined : prior,
+            sn = op == "verify" ? n.sn : d.history[k];
+          if (n.t === "load" && result)
+            result.net = netRows(result, d.counts_version ? undefined : d.steps[k]?.mode);
+          delete n.previousError;
+          if(finished && !d.counts_version && wasWritten(d.results[k])) writtenSteps.add(k);
+          n.record = result;
+          n.sn = sn;
+          n.cur = sn?.findIndex((x) => x.current);
+          n.v = result?.preview?.map((row) =>
+            Object.entries(row).map(([key,v]) =>
+              typeof v == "object" ? JSON.stringify(compact(key,v)) : v,
+            ),
+          );
+          n.h = Object.keys(result?.preview?.[0] || {});
+          n.r = stepRows(result) == null ? "" : rowCount(stepRows(result));
+          n.error = result?.error && result.error;
+          S[k] = result?.status==="blocked" ? "blocked"
+            : n.error || result?.status==="failed" ? "failed"
+            : result?.outcome==="no_new_files" ? "no_new_files"
+            : result?.status==="skipped" ? (outcome?.tables_total && outcome?.status!=="interrupted" ? "already" : "skipped")
+            : result?.rows!=null || result?.status==="done" ? "ok"
+            : op==="run" && d.error && !d.resume_refusal && !result ? "skipped" : "new";
+          if (!d.counts_version && d.failure?.step===k && !result?.status) {S[k]="failed"; n.error=d.error}
+        }
+      }
+
+      let revision, baseline, pending, checking;
+      // Focus can finish reloading before the click handler even starts.
+      let reviewReload = false;
+      function showTargets() {
+        const targets = [];
+        for (const [k, s] of Object.entries(serialize())) {
+          if (s.save_raw) targets.push([s.save_raw, modes[s.only_new ? "append" : "overwrite"]]);
+          if (s.type === "load") targets.push([s.table, loadWords(N[k])]);
+        }
+        $("destinations").textContent = targets.map(([name, words]) =>
+          name + " (" + words + ")").join(" · ");
+      }
+      function reviewed() {
+        reviewReload = false;
+        $("review").hidden = true;
+        checkRawTargets();
+      }
+      $("reviewed").onclick = reviewed;
+      const disk = () => fetch("/revision", {
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({job}),
+      }).then(r => readData(r));
+
+      function conflict(current, error = "") {
+        if(job?.fresh && !draftPath){
+          $("alert").textContent="@@jobTaken@@";
+          return;
+        }
+        pending = current;
+        $("changedDetail").textContent = error || (current.missing ? "@@fileGone@@" : "");
+        $("loadFile").disabled = !!job?.fresh || !!current.missing;
+        $("conflict").showModal();
+      }
+      $("loadFile").onclick = async () => {
+        if(job?.fresh || !await discardDraft())return;
+        $("conflict").close();
+        action("open", {refresh:true});
+      };
+      $("keepEdits").onclick = () => {
+        $("conflict").close();
+        action("save", {steps:serialize(), revision:pending.revision, replace:true});
+      };
+
+      let recheck = false;
+      function refresh(focused = false) {
+        // A post-run check may have read the file before focus returned.
+        // A button activated by this focus event must await both reads.
+        if (checking) {
+          if (focused) recheck = true;
+          return checking;
+        }
+        if (busy || !revision || document.querySelector("dialog[open]")) return false;
+        checking = (async () => {
+          do {
+            recheck = false;
+            if (!await checkRevision()) return false;
+          } while (recheck);
+          return true;
+        })().finally(() => { checking = null; });
+        return checking;
+      }
+
+      async function checkRevision() {
+        try {
+          const current = await disk();
+          if(job?.fresh && current.suggestion){
+            const next={filename:current.suggestion,fresh:true};
+            const info=await editorRead("revision",{job:next});
+            if(!info.revision || !info.missing)throw Error("@@jobTaken@@");
+            job=next;
+            revision=info.revision;
+            draftName=next.filename;
+            const title=document.querySelector(".wf");
+            title.textContent=next.filename;
+            fitName(title,next.filename);
+            $("alert").textContent="@@draftRenamed@@ "+next.filename;
+            return false;
+          }
+          if (current.error || !current.revision) throw Error(current.error || "@@actionError@@");
+          if (current.revision === revision) return true;
+          if (current.missing || baseline !== graphKey()) {
+            conflict(current);
+            return false;
+          }
+          await action("open", {refresh:true});
+          if ($("conflict").open) return false;
+          if (revision !== current.revision) throw Error("@@fileChanged@@");
+          return true;
+        } catch (e) {
+          $("alert").textContent = e.message || "@@actionError@@";
+          return false;
+        }
+      }
+      window.addEventListener("focus", () => refresh(true));
+      window.addEventListener("pageshow", e => {
+        if(!e.persisted)return;
+        if(!unconfirmed())return startEditor();
+        refresh();
+      });
+
+      async function action(op, payload = {}) {
+        const restore=op==="save"?rememberField():null;
+        if (!busy && ["save", "verify", "run"].includes(op)) {
+          const pending=Object.keys(N).find(k=>N[k].insert);
+          if(pending){
+            selectStep(pending,true);
+            $("alert").textContent="@@finishInsert@@";
+            return;
+          }
+          if(focusMissing())return;
+        }
+        if (op !== "open" && !payload.replace) {
+          const requested = revision;
+          if (!await refresh()) {
+            if (!document.querySelector("dialog[open]"))
+              $("alert").textContent ||= busy ? "@@actionBusy@@" : "@@actionError@@";
+            return;
+          }
+          if (op !== "verify" && revision !== requested) return;
+          if (reviewReload && (op === "run" || op === "rollback")) {
+            $("reviewed").focus();
+            return;
+          }
+          if (op === "run" && $("rawConflict").textContent) return;
+          if (payload.resume && (!canResume() || payload.run_id!==outcome?.run_id)) {
+            $("alert").textContent="@@resumeEdited@@";
+            return;
+          }
+          if (payload.steps) payload.steps = serialize();
+          payload.unchanged = baseline === graphKey();
+        }
+        payload.revision ??= revision;
+        payload.job = job;
+        if (payload.steps) {
+          payload.run_date = runDate;
+          // A resumed run keeps the date it was started with.
+          const date = payload.resume ? null : runDateFor(op);
+          if (date) payload.date = date;
+        }
+        if (op === "run" && !payload.resume) payload.run_id = crypto.randomUUID().replaceAll("-", "");
+        if (busy) {
+          $("alert").textContent = "@@actionBusy@@";
+          return;
+        }
+        busy = true;
+        if (!checking) checkRawTargets();
+        localRun = op === "run";
+        if(localRun){ writtenSteps.clear(); receipt=null; destinations(); }
+        lastProgress = null;
+        // Give the run request time to register before the first progress read.
+        scheduleProgress(localRun ? 100 : 0);
+        shut();
+        pick = null;
+        $("alert").textContent = "";
+        $("alert").removeAttribute("title");
+        $("st").textContent = op == "run" ? "@@running@@" : "";
+        document.querySelector(".vb").inert = !localRun;
+        $("ins").inert = true;
+        if (localRun) {
+          studio();
+          cv.classList.remove("previewing");
+          previewGraph = null;
+          $("notice").hidden = true;
+          cv.classList.add("live");
+          cv.querySelectorAll(".finished").forEach(e=>e.classList.remove("finished"));
+          cv.querySelectorAll(".n").forEach(e=>{
+            e.classList.remove("ok","failed","skipped","blocked","already","warned");
+            delete e.dataset.warning;
+            // Nothing from the last run stays readable while this one starts.
+            e.title = N[e.dataset.k].n;
+            e.setAttribute("aria-label", e.title);
+            e.classList.add("waiting");
+            e.querySelector(".station").outerHTML=station(N[e.dataset.k].t,"waiting");
+          });
+          cv.querySelectorAll(".n small span:last-child").forEach(e => e.textContent = "");
+          $("ins").hidden = true;
+          $("live").hidden = false;
+          $("live").innerHTML = '<h3 id="liveHeading">@@running@@</h3>';
+        }
+        try {
+          if(op==="save" || op==="run"){
+            // Run does not take a draft token. Renew it before publishing an
+            // edited draft so a superseded tab cannot run a stale definition.
+            const renew=op==="run" && dirty() && !!draftRef;
+            if(unconfirmed() || renew)await flushDraft(false,renew);
+            if(draftCode==="draft_changed" || draftCode==="draft_secret" || (renew && draftError))return;
+            if(draftRef && op==="save")payload.draft=draftPair();
+          }
+          const r = await fetch("/" + op, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+          let d = await readData(r);
+          if(op==="open" && initialDraft && !d.steps && !job.fresh){
+            const suggestion=await editorRead("suggest",{name:job.filename});
+            if(suggestion.filename){
+              job={filename:suggestion.filename,fresh:true};
+              d=await editorRead("open",{job});
+            }
+          }
+          if (d.error?.startsWith?.("draft_")) {draftFailure(d);return}
+          if (d.already_running) {
+            following = true;
+            $("alert").textContent = d.error;
+            msg = "@@running@@";
+            return;
+          }
+          if (d.conflict) {
+            conflict(await disk());
+            return;
+          }
+          if (d.duplicate !== undefined) {
+            $("alert").textContent = d.error;
+          }
+          if (!d.steps) {
+            if (op === "verify" && (payload.against || payload.tolerance)) {
+              $("previewReload").hidden = !reviewReload;
+              previewStatus([d.error]);
+              $("targets").textContent = "";
+              $("report").querySelector("details").open = true;
+              $("report").showModal();
+            }
+            // "publish: …" or "serve.checked: …" means nothing to a reader:
+            // name the step as its card does, and show it.
+            const at=/^(?:serve\.)?([^:\s]+): /.exec(d.error);
+            if (at && N[at[1]]) {
+              sel=at[1]; es=null; draw();
+              // A check's message already says which kind of step it is.
+              d.error=(N[sel].t==="chk"?"":N[sel].n+": ")+d.error.slice(at[0].length);
+            }
+            $("alert").textContent ||= d.error;
+            if (at && N[at[1]]) offerDedupe($("alert"), sel, repeatedKey(d.error));
+            throw Error(d.error);
+          }
+          if (op == "run" || op == "save") {
+            if (job?.fresh || (currentDraftId() && job?.filename)) {
+              job.fresh = false;
+              history.replaceState(null, "", "/?file=" + encodeURIComponent(job.filename));
+            }
+            revision = d.revision;
+            draftPath=d.draft_path;
+            runDate=savedRunDate=rdRuleOf(d.run_date);
+            const selected = d.remap?.[sel] ?? sel;
+            N = Object.create(null);
+            E = [];
+            S = Object.create(null);
+            es = null;
+            openGraph(d.steps);
+            if (selected && N[selected]) sel = selected;
+            baseline = graphKey();
+            if(op==="run" && draftRef)await discardDraft();
+            else if(draftCode!=="unreadable")clearDraft();
+            if(d.draft_warning){draftError="@@draftCleanup@@";draftNotice()}
+          }
+          if (["open","run","save"].includes(op))savedSteps=d.steps;
+          if (op != "verify") {
+            runs = d.runs || [];
+            previewGraph = null;
+            $("notice").hidden = true;
+            cv.classList.remove("previewing");
+          }
+          let diskUndo;
+          if (op == "open") {
+            connections = d.connections || [];
+            connectionKinds = d.connection_kinds || {};
+            document.querySelector(".wf").textContent =
+              d.catalog == "local" ? d.file : d.file + " · " + d.catalog;
+            const title=document.querySelector(".wf");
+            fitName(title,title.textContent);
+            const draft=await restoreDraft(d);
+            if (payload.refresh && d.missing) {
+              conflict(d);
+              return;
+            }
+            N = Object.create(null);
+            E = [];
+            S = Object.create(null);
+            es = null;
+            revision = d.revision;
+            reviewReload = !!(payload.refresh || draft?.reviewReload || (draft?.steps && draft.revision !== revision));
+            openGraph(d.steps);
+            runDate=savedRunDate=rdRuleOf(d.run_date);
+            baseline=graphKey();
+            const edited=!!draft?.steps;
+            if(edited){
+              const diskNodes=N,diskEdges=E;
+              // A new job has nothing on disk, so the draft is where undo starts.
+              if(draft.revision===revision && !job?.fresh)diskUndo=configuration();
+              try{
+                N=Object.create(null);
+                E=[];
+                openGraph(draft.steps);
+                runDate=draft.run_date??null;
+                for(const [key,autoRaw,suggestId] of draft.automatic||[]){
+                  if(Object.hasOwn(N,key))Object.assign(N[key],{autoRaw,suggestId});
+                }
+                for(const [key,edge] of draft.pendingInsert||[]){
+                  if(N[key])N[key].insert=edge;
+                }
+                keptGraph=graphKey();
+              }catch{
+                N=diskNodes;E=diskEdges;runDate=savedRunDate;sel=Object.keys(N).at(-1);draftRef=null;
+                draftLocked=true;
+                draftError="@@draftIgnored@@";
+                restored=false;
+              }
+              draftNotice();
+            }
+            if (!draftLocked && draft && draft.sel in N) {
+              sel = draft.sel;
+              tab = draft.tab;
+            }
+            $("review").hidden = !reviewReload;
+            if (reviewReload) showTargets();
+            if (restored && draft.revision !== revision) {
+              baseline="changed";
+              present=configuration();
+              revision = draft.revision || "unknown";
+              conflict(d);
+              return;
+            }
+          }
+          if (["open","run","save"].includes(op)) {
+            if (op==="open") {
+              previousEdits.length=futureEdits.length=0;
+              if(diskUndo)previousEdits.push(diskUndo);
+            }
+            present=configuration();
+            typing=null;
+            $("removedEdit").hidden=true;
+          }
+          if (d.no_new_files) {
+            $("notice").hidden = false;
+            $("notice").textContent = d.last_load
+              ? "@@noNewSince@@".replace("{time}", new Date(d.last_load.started).toLocaleString("@@lang@@"))
+              : "@@noNewFiles@@";
+          }
+          // Live rows require a version match from /progress first.
+          if (op === "open" && runs[0]?.status === "running") d.results = Object.create(null);
+          applyResults(d, op);
+          if (op==="open" && dirty()) clearResults();
+          if(op==="open" && !payload.refresh && !d.counts_version)
+            sel=Object.keys(N).find(k=>S[k]==="failed") ?? sel;
+          if (op === "run") {
+            const notes = [...(d.skip_notes||[]),...Object.values(d.results).map(rawNote).filter(Boolean)];
+            if (notes.length) {
+              $("notice").hidden = false;
+              $("notice").textContent = notes.join(" · ");
+            }
+          }
+          if (op == "verify") {
+            previewReport(d);
+            msg = d.ok ? "@@preview@@" : "";
+            return;
+          }
+          if (op == "run" || op == "rollback") tab = "main";
+          if (d.error) {
+            const key = Object.keys(N).find(k=>S[k]==="failed") || d.failure?.step;
+            sel = key ?? sel;
+            es = null;
+            msg = runs[0]?.status==="partial"?"@@partialRun@@":"@@failed@@";
+            if (!key || !N[key]?.error) {
+              $("alert").textContent = d.error;
+              const at=/^([^:\s]+): /.exec(d.error);
+              if (at && N[at[1]]) offerDedupe($("alert"), at[1], repeatedKey(d.error));
+            }
+            if (d.resume_refusal) {
+              // Never bind a refused retry to a newer run returned by history.
+              const refused={available:false,reason:d.resume_refusal};
+              if(outcome && outcome.run_id===payload.run_id){
+                outcome.resume=refused;
+                $("alert").textContent="";
+              } else {
+                outcome=null;
+                $("alert").textContent=resumeReason(refused);
+              }
+            }
+            return;
+          }
+          if (d.history_error) {
+            $("alert").textContent = "@@historyError@@";
+            $("alert").title = d.history_error;
+          }
+          msg = {
+            open: !dirty() && runs[0] && !d.counts_version ? statusText[runs[0].status] : "",
+            save: "",
+            run: d.no_new_files ? "" : "@@completed@@",
+            rollback: "@@restored@@",
+          }[op];
+        } catch (e) {
+          msg = "@@failed@@";
+          $("alert").textContent ||= "@@actionError@@";
+          $("alert").title = e.message;
+          if (op == "open") {
+            if (revision) {
+              conflict(await disk(), e.message);
+              return;
+            }
+            N = Object.create(null);
+            E = [];
+            sel = null;
+            document.querySelector(".app").inert = true;
+          }
+        } finally {
+          localRun = false;
+          liveRun = null;
+          busy = false;
+          paintProgress();
+          lastProgress = null;
+          scheduleProgress(0);
+          document.querySelector(".vb").inert = $("ins").inert = false;
+          draw();
+          restore?.();
+          if (op == "open") {
+            fit();
+            if(params.has("run") || params.has("history")){
+              // The jobs list links to one run. Show it over the workflow.
+              commands.logs();
+              showRun(runs.find(r => r.run_id === params.get("run")));
+              const url=new URL(location.href);
+              url.searchParams.delete("run");
+              url.searchParams.delete("history");
+              history.replaceState(null,"",url);
+              params.delete("run");
+              params.delete("history");
+            }
+            if(!restored && params.has("fix")){
+              const failed=Object.keys(N).find(k=>S[k]==="failed");
+              if(failed)repairStep(failed);
+            }
+          }
+          if (op === "run" && !following && !$("conflict").open) refresh();
+        }
+      }
+
+      $("save").onclick = () => action("save", { steps: serialize() });
+      $("transformOnly").onclick = e => startRun(true, e.currentTarget);
+      $("go").onclick = e => startRun(false, e.currentTarget);
+      document.onkeydown = (v) => {
+        if ((v.metaKey || v.ctrlKey) && v.key.toLowerCase()==="s") {
+          v.preventDefault();
+          if (!v.repeat && !document.querySelector("dialog[open]") && !$("save").disabled)
+            action("save",{steps:serialize()});
+          return;
+        }
+        if (document.querySelector("dialog[open]")||localRun||liveRun) return;
+        if (v.key === "Escape" && fromFinder && !mn && !v.defaultPrevented) {
+          fromFinder=expanded=false;
+          draw();
+          $("findStep").focus();
+          $("findStep").select();
+          return;
+        }
+        if (v.key == "Escape") shut();
+        if (mn) return;
+        if ((v.metaKey || v.ctrlKey) && v.key.toLowerCase()==="z" &&
+            !v.target.closest("input,textarea,[contenteditable]")) {
+          v.preventDefault();
+          undoEdit(v.shiftKey);
+          return;
+        }
+        if (
+          (v.key == "Delete" || v.key == "Backspace") &&
+          ((sel && v.target.closest(".n")?.dataset.k===sel) ||
+            (es!==null && v.target.closest(".pl")?.dataset.p===String(es)))
+        ) {
+          v.preventDefault();
+          if (!v.repeat) del();
+        }
+      };
+
+      initStudio();
+      zoom(1);
+      startEditor();
+    </script>
+    <!-- panel-done.html -->
+    <!-- run-date-dialog.html -->
+    <!-- run-date.html -->
+  </body>
+</html>

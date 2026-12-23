@@ -1,0 +1,813 @@
+"""Translate band-oriented YAML to the engine graph and back."""
+
+import json
+import re
+from io import StringIO
+from tempfile import NamedTemporaryFile
+
+from ruamel.yaml import YAML, YAMLError
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.composer import Composer
+from ruamel.yaml.constructor import DuplicateKeyError
+from ruamel.yaml.scalarstring import LiteralScalarString
+
+from .state import state_path
+from . import (
+    combine,
+    database,
+    engine,
+    formats,
+    notify,
+    run_date,
+    s3,
+    step_keys,
+    storage,
+    table_step,
+    upsert,
+)
+from .integrity import RULES
+
+BANDS = ("collect", "transform", "serve")
+SECTIONS = (*BANDS, "version", "name", "after", "notify", "run_date")
+MODES = ("append", "create", "overwrite", "upsert", "replace_date")
+KINDS = {"split", "embed", "filter", "dedupe", "join", "union", "sql", "group_by"}
+# A tidy step is named by its columns.
+TIDY = "columns"
+
+
+class DuplicateKey(ValueError):
+    def __init__(self, key, line):
+        self.key = key
+        self.line = line
+        super().__init__(f"Duplicate YAML key {key!r} on line {line}")
+
+
+class PipelineComposer(Composer):
+    def return_alias(self, node):
+        raise ValueError("YAML aliases are unsupported. Write out the pipeline fields.")
+
+
+def codec():
+    y = YAML()
+    y.Composer = PipelineComposer
+    y.max_depth = 64
+    y.preserve_quotes = True
+    y.width = 4096
+    return y
+
+
+def parse(text):
+    if len(text.encode("utf-8")) > 4 * 1024 * 1024:
+        raise ValueError("Pipeline YAML exceeds 4 MiB")
+    try:
+        raw = codec().load(text)
+    except DuplicateKeyError as e:
+        raise DuplicateKey(e.problem.split('"')[1], e.problem_mark.line + 1) from e
+    except YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        if mark is None:
+            raise ValueError("Invalid YAML. Check indentation and quotes.") from e
+        problem = (
+            "Tab in YAML"
+            if "\t" in str(e.problem) or r"\t" in str(e.problem)
+            else "Invalid YAML"
+        )
+        raise ValueError(
+            f"{problem} on line {mark.line + 1}, column {mark.column + 1}"
+        ) from e
+    if not isinstance(raw, dict):
+        raise ValueError("Expected collect, transform and serve mappings")
+    version = raw.get("version", 1)
+    require(
+        type(version) is int and version == 1,
+        "Unsupported YAML version. Expected version: 1",
+    )
+    if "steps" in raw:
+        raise ValueError(
+            "Replace 'steps' with collect, transform and serve sections. Use from for inputs and nest check under its target."
+        )
+    return raw
+
+
+def require(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+
+def fields(m, allowed):
+    extra = set(m) - set(allowed) - {"title"}
+    require(not extra, f"Unexpected field {next(iter(extra), None)!r}")
+    if "title" in m:
+        string(m["title"], "title")
+
+
+def filled(value, label):
+    if value is None or (isinstance(value, str) and not value.strip()) or value == []:
+        raise ValueError(f"Missing value for {label}")
+
+
+def string(v, label):
+    filled(v, label)
+    require(
+        isinstance(v, str) and v.strip(),
+        f"Expected text for {label} (quote numeric or boolean text)",
+    )
+    return v
+
+
+def inputs(v):
+    return list(v) if isinstance(v, list) else [v]
+
+
+def title(m):
+    return {"name": m["title"]} if "title" in m else {}
+
+
+def source(s):
+    if isinstance(s, dict) and "read" in s:
+        require(
+            s["read"] == "all",
+            "New row reads cannot safely verify snapshot history. Use read: all",
+        )
+        out = source({k: v for k, v in s.items() if k != "read"})
+        require(
+            out["type"] == "iceberg" or out.get("save_raw"),
+            "read requires an Iceberg table or save_raw",
+        )
+        out["read"] = "all"
+        return out
+    if isinstance(s, dict) and "save_raw" in s:
+        step = source(
+            {k: v for k, v in s.items() if k not in ("save_raw", "overwrite_raw")}
+        )
+        require(step["type"] != "iceberg", "Iceberg sources cannot use save_raw")
+        step["save_raw"] = storage.name(s["save_raw"])
+        if "overwrite_raw" in s:
+            require(type(s["overwrite_raw"]) is bool, "Expected boolean overwrite_raw")
+            step["overwrite_raw"] = s["overwrite_raw"]
+        return step
+    if isinstance(s, str):
+        s = {"path": s}
+    if "connection" in s:
+        fields(s, ["connection", "table", "query", "row_limit", "date_column"])
+        database.validate(s)
+        return dict(
+            type="database", **{k: v for k, v in s.items() if k != "title"}, **title(s)
+        )
+    if "path" in s:
+        fields(s, ["path", "only_new", *formats.CSV_OPTIONS])
+        out = dict(type="file", path=string(s["path"], "path"), **title(s))
+        if out["path"].lstrip().lower().startswith("s3:"):
+            s3.split(out["path"])
+        run_date.check_path(out["path"])
+        out.update(formats.options(s))
+        if "only_new" in s:
+            require(type(s["only_new"]) is bool, "only_new must be true or false")
+            out["only_new"] = s["only_new"]
+        return out
+    fields(s, ["table", "snapshot"])
+    filled(s.get("table"), "table")
+    out = dict(type="iceberg", table=storage.name(s["table"]), **title(s))
+    if "snapshot" in s:
+        require(str(s["snapshot"]).isdecimal(), "Expected a snapshot ID")
+        out["snapshot"] = str(s["snapshot"])
+    return out
+
+
+def transform(s, editor):
+    kinds = (KINDS | {TIDY}).intersection(s)
+    require("skip" not in s or TIDY in s or kinds, "Missing value for columns")
+    require(
+        len(kinds) == 1,
+        "Expected exactly one of filter, dedupe, join, union, sql, group_by, split, embed",
+    )
+    k = kinds.pop()
+    args = title(s)
+    if k == TIDY:
+        fields(s, ["columns", "skip", "from"])
+        args["inputs"] = inputs(s["from"])
+        return dict(type="tidy", **step_keys.parse_tidy(s), **args)
+    if k in ("split", "embed"):
+        fields(s, [k, "from"] + (["overlap"] if k == "split" else []))
+        args["inputs"] = inputs(s["from"])
+        if k == "split":
+            overlap = s.get("overlap", 0)
+            require(
+                isinstance(s[k], int)
+                and not isinstance(s[k], bool)
+                and s[k] > 0
+                and isinstance(overlap, int)
+                and not isinstance(overlap, bool)
+                and overlap >= 0,
+                "Expected positive split and nonnegative overlap",
+            )
+            return dict(type=k, split=s[k], overlap=overlap, **args)
+        return dict(type=k, embed=string(s[k], k), **args)
+    if k == "union":
+        fields(s, ["union", "missing"])
+        require(s.get("missing") is None, "Union missing must be null")
+        return dict(type=k, inputs=inputs(s[k]), fill_missing="missing" in s, **args)
+    if k == "join":
+        fields(s, ["join", "by", "how", "take"])
+        how = s.get("how", "inner")
+        require(
+            how in ("inner", "left", "right", "full"),
+            "Expected inner, left, right or full",
+        )
+        by = s["by"]
+        key = combine.pairs(by) if isinstance(by, dict) else string(by, "by")
+        if "take" in s:
+            args["take"] = step_keys.parse_take(s["take"], key)
+        return dict(type=k, inputs=inputs(s[k]), key=key, how=how, **args)
+    extra = {"group_by": ["metrics"], "dedupe": ["keep"]}.get(k, [])
+    fields(s, [k, "from", *extra])
+    args["inputs"] = inputs(s["from"])
+    if k == "group_by":
+        metrics = step_keys.parse_metrics(s["metrics"])
+        sql = ", ".join(
+            f"{v} AS {step_keys.quote(key)}" for key, v in metrics.items()
+        )
+        group = step_keys.parse_groups(s[k], metrics)
+        if not editor:
+            text = sql
+        elif all(re.fullmatch(step_keys.PLAIN, key) for key in metrics):
+            # Indent continuation lines so even a colon in SQL cannot start a new metric.
+            text = "\n".join(
+                f"{key}: " + v.replace("\n", "\n  ") for key, v in metrics.items()
+            )
+        else:
+            text = metrics
+        return dict(type="aggregate", group_by=group, metrics=text, **args)
+    if k == "dedupe":
+        args.update(step_keys.parse_dedupe(s[k], s.get("keep")))
+        if "key" in args:
+            return dict(type=k, **args)
+    args[{"sql": "query", "filter": "condition", "dedupe": "key"}[k]] = string(s[k], k)
+    return dict(type=k, **args)
+
+
+def compile_graph(raw, editor=False):
+    steps = {}
+    locations = {}
+    for k in raw:
+        require(
+            k in SECTIONS,
+            f"Unknown section {k} on line {raw.lc.key(k)[0] + 1}",
+        )
+    if "name" in raw:
+        string(raw["name"], "name")
+
+    if "notify" in raw:
+        notify.validate(raw["notify"])
+
+    rule = run_date.parse(raw["run_date"]) if "run_date" in raw else None
+
+    def fresh(base):
+        key = base
+        i = 1
+        while key in steps:
+            i += 1
+            key = f"{base}_{i}"
+        return key
+
+    for band in BANDS:
+        items = raw.get(band, {})
+        require(isinstance(items, dict), f"{band}: expected a mapping")
+        for key, s in items.items():
+            loc = f"{band}.{key} (line {items.lc.key(key)[0] + 1})"
+            try:
+                if band == "collect" and not isinstance(s, (dict, list, str)):
+                    string(s, "path")
+                require(
+                    isinstance(s, dict) or band == "collect" and isinstance(s, str),
+                    "Expected a mapping",
+                )
+                if isinstance(s, dict):
+                    for field in (
+                        "connection",
+                        "table",
+                        "query",
+                        "save_raw",
+                        "from",
+                        "join",
+                        "union",
+                        "split",
+                        "metrics",
+                        "mode",
+                        "keep",
+                    ):
+                        if field in s:
+                            filled(s[field], field)
+                    if s.get("mode") == "upsert":
+                        filled(s.get("key"), "key")
+                if band != "serve":
+                    require(
+                        isinstance(key, str) and re.fullmatch("[a-z_][a-z_0-9]*", key),
+                        "Invalid step ID",
+                    )
+                    require(key not in steps, "Repeated step ID")
+                    steps[key] = (
+                        source(s) if band == "collect" else transform(s, editor)
+                    )
+                    locations[key] = loc
+                    continue
+                fields(
+                    s,
+                    [
+                        "mode",
+                        "from",
+                        "check",
+                        "key",
+                        "replace_by",
+                        "columns",
+                        "skip",
+                        "table",
+                        "date_column",
+                    ],
+                )
+                dep = s["from"]
+                require(
+                    s["mode"] in MODES,
+                    "Expected append, create, overwrite, upsert or replace_date",
+                )
+                if "check" in s:
+                    check = s["check"]
+                    require(
+                        isinstance(check, dict) and set(check).intersection(RULES),
+                        "Expected at least one rule",
+                    )
+                    fields(check, RULES)
+                    ck = fresh("verify")
+                    steps[ck] = dict(type="check", inputs=[dep], **title(check))
+                    for field in RULES:
+                        if field in check:
+                            steps[ck][field] = check[field]
+                    if "exists_in" in check:
+                        require(
+                            isinstance(check["exists_in"], dict),
+                            "Expected exists_in mapping",
+                        )
+                        for ref in check["exists_in"].values():
+                            require(
+                                isinstance(ref, str) and ref.count(".") == 2,
+                                "Expected namespace.table.column",
+                            )
+                            require(
+                                ref.rsplit(".", 1)[0] not in items,
+                                "exists_in cannot reference a target",
+                            )
+                    if "min_rows" in check:
+                        n = check["min_rows"]
+                        require(
+                            type(n) is not bool and isinstance(n, int) and n >= 0,
+                            "min_rows must be a nonnegative integer",
+                        )
+                        steps[ck]["min_rows"] = int(n)
+                    locations[ck] = loc + ".check"
+                    dep = ck
+                dest = fresh("publish")
+                steps[dest] = dict(
+                    type="load",
+                    inputs=[dep],
+                    table=storage.name(key),
+                    mode=s["mode"],
+                    **title(s),
+                )
+                steps[dest].update(table_step.parse(s))
+                if s["mode"] == "replace_date":
+                    steps[dest]["date_column"] = string(
+                        s.get("date_column"), "date_column"
+                    )
+                else:
+                    require("date_column" not in s, "date_column requires replace_date")
+                if s["mode"] == "upsert":
+                    upsert.keys(s)
+                    for field in ("key", "replace_by"):
+                        if field in s:
+                            steps[dest][field] = s[field]
+                else:
+                    require(
+                        "key" not in s and "replace_by" not in s,
+                        "key and replace_by require upsert",
+                    )
+                locations[dest] = loc
+            except KeyError as e:
+                raise ValueError(f"{loc}: Missing value for {e.args[0]}") from e
+            except (ValueError, TypeError) as e:
+                raise ValueError(f"{loc}: {e}") from e
+    if steps:
+        try:
+            engine.order(steps)
+        except ValueError as e:
+            key = str(e).split(":")[0]
+            if key == "Cycle":
+                key = str(e).split(": ")[1].split(" ")[0]
+            raise ValueError(f"{locations.get(key, 'pipeline')}: {e}") from e
+    after = raw.get("after", [])
+    require(
+        isinstance(after, list)
+        and all(isinstance(x, str) for x in after)
+        and len(set(after)) == len(after),
+        "after: expected a list of distinct job IDs",
+    )
+    return {
+        "steps": steps,
+        "locations": locations,
+        "name": raw.get("name"),
+        "after": list(after),
+        "notify": raw.get("notify"),
+        "run_date": rule,
+    }
+
+
+def read_pipeline(path):
+    return compile_graph(parse(path.read_text()))
+
+
+def sequence(values):
+    seq = CommentedSeq(values)
+    seq.fa.set_flow_style()
+    return seq
+
+
+def yaml_value(value):
+    """Short mappings and name lists stay on one line, as in the reference."""
+    if isinstance(value, list):
+        return sequence(value)
+    if not isinstance(value, dict):
+        return value
+    out = CommentedMap((k, yaml_value(v)) for k, v in value.items())
+    if not any(isinstance(v, (dict, list)) for v in value.values()):
+        out.fa.set_flow_style()
+    return out
+
+
+def encode(steps, raw):
+    """Construct the public document without UI defaults or layout."""
+    data = CommentedMap()
+    if "version" in raw:
+        data["version"] = raw["version"]
+    if "name" in raw:
+        data["name"] = raw["name"]
+    if "notify" in raw:
+        data["notify"] = raw["notify"]
+    if "after" in raw:
+        data["after"] = raw["after"]
+    if "run_date" in raw:
+        data["run_date"] = raw["run_date"]
+    for b in BANDS:
+        data[b] = CommentedMap()
+    used = set()
+
+    def heading(k, s, previous):
+        n = s.get("name")
+        explicit = isinstance(previous, dict) and "title" in previous
+        return {"title": n} if n and (explicit or n != s.get("table", k)) else {}
+
+    for key, s in steps.items():
+        t = s["type"]
+        deps = s.get("inputs", [])
+        band = (
+            "serve"
+            if t == "load"
+            else "collect"
+            if t in ("file", "database", "iceberg")
+            else "transform"
+        )
+        previous = raw.get(band, {}).get(s.get("table") if t == "load" else key)
+        m = CommentedMap(heading(key, s, previous))
+        for field in ("save_raw", "overwrite_raw", "read"):
+            if field in s:
+                m[field] = s[field]
+        if t == "database":
+            for field in ("connection", "table", "query", "row_limit", "date_column"):
+                if field in s:
+                    m[field] = (
+                        LiteralScalarString(s[field])
+                        if field == "query" and isinstance(s[field], str)
+                        else s[field]
+                    )
+            database.validate(m)
+            data["collect"][key] = m
+        elif t in ("file", "iceberg"):
+            if t == "file":
+                m["path"] = s.get("path", "")
+                m.update(formats.options(s))
+                if "only_new" in s:
+                    m["only_new"] = s["only_new"]
+                elif isinstance(previous, dict) and previous.get("only_new") is False:
+                    m["only_new"] = False
+                if len(m) == 1 and not isinstance(previous, dict):
+                    m = m["path"]
+            else:
+                m["table"] = s.get("table", "")
+                if s.get("snapshot"):
+                    old_id = (
+                        previous.get("snapshot") if isinstance(previous, dict) else None
+                    )
+                    m["snapshot"] = (
+                        old_id
+                        if old_id is not None and str(old_id) == str(s["snapshot"])
+                        else int(s["snapshot"])
+                    )
+            data["collect"][key] = m
+        elif t == "check":
+            continue
+        elif t == "load":
+            table = s.get("table", "")
+            require(
+                table and table not in data["serve"],
+                f"serve.{key}: missing or duplicate table",
+            )
+            require(len(deps) == 1, f"serve.{table}: connect one input")
+            dep = deps[0]
+            parent = steps[dep]
+            m.update({"from": dep, "mode": s.get("mode")})
+            if "date_column" in s:
+                m["date_column"] = s["date_column"]
+            for field in ("key", "replace_by"):
+                if field in s:
+                    m[field] = (
+                        sequence(s[field]) if isinstance(s[field], list) else s[field]
+                    )
+            for field, key_name in (
+                ("columns", "columns"),
+                ("skip", "skip"),
+                ("table_options", "table"),
+            ):
+                if field in s:
+                    m[key_name] = yaml_value(s[field])
+            if parent["type"] == "check":
+                require(
+                    len(parent.get("inputs", [])) == 1 and dep not in used,
+                    f"serve.{table}: connect one check per target",
+                )
+                used.add(dep)
+                m["from"] = parent["inputs"][0]
+                m["check"] = CommentedMap(
+                    heading(dep, parent, previous.get("check") if previous else None)
+                )
+                for f in RULES:
+                    if f in parent:
+                        m["check"][f] = parent[f]
+            data["serve"][table] = m
+        else:
+            old = raw.get("transform", {}).get(key, {})
+            if t == "union":
+                m["union"] = sequence(deps)
+                if s.get("fill_missing"):
+                    m["missing"] = None
+            elif t == "join":
+                m.update(join=sequence(deps), by=s.get("key", ""))
+                if "how" in old or s.get("how", "inner") != "inner":
+                    m["how"] = s["how"]
+                if s.get("take") is not None:
+                    m["take"] = sequence(s["take"])
+            else:
+                m["from"] = (
+                    deps[0]
+                    if len(deps) == 1 and not isinstance(old.get("from"), list)
+                    else sequence(deps)
+                )
+                if t == "aggregate":
+                    group = s.get("group_by", "")
+                    m["group_by"] = (
+                        CommentedMap(group) if isinstance(group, dict) else group
+                    )
+                    text = s.get("metrics", "")
+                    metrics = CommentedMap(text if isinstance(text, dict) else {})
+                    for line in [] if isinstance(text, dict) else text.split("\n"):
+                        if line.startswith("  ") and metrics:
+                            previous_alias = next(reversed(metrics))
+                            metrics[previous_alias] += "\n" + line[2:]
+                            continue
+                        alias, sep, expr = line.partition(":")
+                        require(
+                            sep and alias.strip() not in metrics,
+                            f"transform.{key}: expected name: expression",
+                        )
+                        alias = alias.strip()
+                        metrics[alias] = expr.removeprefix(" ")
+                    m["metrics"] = metrics
+                elif t == "sql":
+                    m["sql"] = LiteralScalarString(s.get("query", ""))
+                elif t == "split":
+                    m["split"] = int(s["split"])
+                    if "overlap" in old or s.get("overlap"):
+                        m["overlap"] = int(s.get("overlap", 0))
+                elif t == "embed":
+                    m["embed"] = s["embed"]
+                elif t == "filter":
+                    m["filter"] = s.get("condition", "")
+                elif t == "dedupe":
+                    by = s.get("key", "")
+                    m["dedupe"] = sequence(by) if isinstance(by, list) else by
+                    if s.get("keep"):
+                        m["keep"] = yaml_value(s["keep"])
+                elif t == "tidy":
+                    m["columns"] = yaml_value(s.get("columns", {}))
+                    if s.get("skip"):
+                        m["skip"] = sequence(s["skip"])
+                else:
+                    raise ValueError(f"transform.{key}: unknown type")
+            data["transform"][key] = m
+    for k, s in steps.items():
+        if s["type"] == "check":
+            require(k in used, f"serve.{k}: connect the check directly to one target")
+    return data
+
+
+def same_value(a, b):
+    """Compare YAML values without equating True, 1 and 1.0.
+
+    Round-trip scalar subclasses can differ just because of quoting or style.
+    """
+    if a is b:
+        return True
+    if isinstance(a, dict):
+        return (
+            isinstance(b, dict)
+            and a.keys() == b.keys()
+            and all(same_value(v, b[k]) for k, v in a.items())
+        )
+    if isinstance(a, list):
+        return (
+            isinstance(b, list)
+            and len(a) == len(b)
+            and all(same_value(x, y) for x, y in zip(a, b))
+        )
+    return a == b and all(
+        isinstance(a, t) == isinstance(b, t) for t in (bool, int, float)
+    )
+
+
+def merge(old, new):
+    for key in list(old):
+        if key not in new:
+            del old[key]
+    for key, v in new.items():
+        if isinstance(v, dict) and isinstance(old.get(key), dict):
+            merge(old[key], v)
+        elif key not in old or not same_value(old[key], v):
+            old[key] = v
+
+
+def ordered(document):
+    """Transform mappings whose key order decides the column order."""
+    steps = document.get("transform")
+    for key, step in (steps.items() if isinstance(steps, dict) else ()):
+        if isinstance(step, dict):
+            for field in ("columns", "group_by", "metrics"):
+                if isinstance(step.get(field), dict):
+                    yield (key, field), step[field]
+
+
+def same_document(a, b):
+    return same_value(a, b) and [(k, list(v)) for k, v in ordered(a)] == [
+        (k, list(v)) for k, v in ordered(b)
+    ]
+
+
+def reorder(old, new):
+    wanted = dict(ordered(new))
+    for key, mapping in ordered(old):
+        if list(mapping) != list(wanted.get(key, mapping)):
+            for name in wanted[key]:
+                mapping.move_to_end(name)
+
+
+def dump(raw):
+    stream = StringIO()
+    yaml = codec()
+    yaml.representer.add_representer(
+        type(None),
+        lambda rep, _: rep.represent_scalar("tag:yaml.org,2002:null", "null"),
+    )
+    yaml.dump(raw, stream)
+    return stream.getvalue()
+
+
+def scalar_edits(original, formatted):
+    """For scalar-only edits, splice the new tokens into the original text.
+    Round-trip emitters can otherwise change unrelated alignment and quotes.
+    """
+
+    def tokens(node, path=()):
+        if node.id == "mapping":
+            for key, value in node.value:
+                yield from tokens(value, (*path, key.value))
+        elif node.id == "sequence":
+            for i, value in enumerate(node.value):
+                yield from tokens(value, (*path, i))
+        else:
+            yield path, node
+
+    old = dict(tokens(codec().compose(original)))
+    new = dict(tokens(codec().compose(formatted)))
+    if old.keys() != new.keys():
+        return formatted
+    changes = []
+    for path, node in old.items():
+        replacement = new[path]
+        if (node.tag, node.value) != (replacement.tag, replacement.value):
+            changes.append(
+                (
+                    node.start_mark.index,
+                    node.end_mark.index,
+                    formatted[
+                        replacement.start_mark.index : replacement.end_mark.index
+                    ],
+                )
+            )
+    if not changes:
+        return formatted
+    candidate = original
+    for start, end, token in sorted(changes, reverse=True):
+        candidate = candidate[:start] + token + candidate[end:]
+    try:
+        if same_document(parse(candidate), parse(formatted)):
+            return candidate
+    except (ValueError, YAMLError):
+        pass
+    return formatted
+
+
+KEEP = object()
+
+
+def set_rule(new, rule):
+    """Put the editor's run_date into the document, or take it out."""
+    if rule is None:
+        new.pop("run_date", None)
+        return
+    old = new.get("run_date")
+    parsed = run_date.parse(rule)
+    value = dict(days_ago=parsed["days_ago"])
+    # UTC is what an omitted time zone means. Do not add it to the file.
+    if parsed["timezone"] != "UTC" or (isinstance(old, dict) and "timezone" in old):
+        value["timezone"] = parsed["timezone"]
+    new["run_date"] = yaml_value(value)
+
+
+def render(text, steps, rule=KEEP):
+    """The document for these steps. ``rule`` is the run_date of the save form."""
+    raw = parse(text)
+    new = encode(steps, raw)
+    if rule is not KEEP:
+        set_rule(new, rule)
+        order = [k for k in ("version", "name", "notify", "after", "run_date")]
+        for k in [*(x for x in order if x in new), *BANDS]:
+            new.move_to_end(k)
+    for band in BANDS:
+        if band not in raw and not new[band] and text != "{}":
+            del new[band]
+    if same_document(raw, new):
+        return text
+    merge(raw, new)
+    reorder(raw, new)
+    # Keep a user's existing whitespace on ordinary edits. Add separators
+    # for newly inserted steps or sections only.
+    prior = parse(text)
+    for i, k in enumerate(new):
+        raw.move_to_end(k)
+        if i and k not in prior:
+            raw.yaml_set_comment_before_after_key(k, before="\n")
+        if k in BANDS:
+            for j, step in enumerate(new[k]):
+                if j and step not in prior.get(k, {}):
+                    raw[k].yaml_set_comment_before_after_key(step, before="\n")
+    result = dump(raw)
+    compile_graph(parse(result))
+    return scalar_edits(text, result)
+
+
+def atomic(path, text, *, before_replace=None):
+    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
+        f.write(text)
+    fpath = path.parent / f.name
+    try:
+        if before_replace:
+            before_replace()
+        fpath.replace(path)
+    finally:
+        fpath.unlink(missing_ok=True)
+
+
+def layout_file(path):
+    return state_path(path.parent, f"{path.name}.positions.json")
+
+
+def positions(path, steps, save=False):
+    file = layout_file(path)
+    if save:
+        file.parent.mkdir(exist_ok=True)
+        atomic(
+            file,
+            json.dumps(
+                {k: [s["x"], s["y"]] for k, s in steps.items() if "x" in s and "y" in s}
+            ),
+        )
+    elif file.exists():
+        for k, (x, y) in json.loads(file.read_text()).items():
+            if k in steps:
+                steps[k].update(x=x, y=y)

@@ -1,0 +1,347 @@
+<template id="connectionTemplate"><style>
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 var(--sans);color:#221d1a}
+section,.actions,.submit{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+a{text-decoration:none;color:inherit}
+main{max-width:1060px;margin:auto;padding:22px}
+h1{font-size:17px;margin:0 0 12px}
+section{padding:10px 0;border-bottom:1px solid #eee6e1;overflow-wrap:anywhere}
+section b{width:16%}
+.detail{flex:1;min-width:110px;color:#655c56}
+.status{font-size:13px;color:#685e56}
+.ok{color:#217350}
+.error{color:#aa3306;overflow-wrap:anywhere}
+.actions{gap:4px}
+button,input,select{font:inherit;border:1px solid #ded6d1;border-radius:7px;background:white;color:inherit;padding:7px 10px}
+button{cursor:pointer;font-weight:600}
+button:disabled{opacity:.55}
+.actions button,.link{color:#87411c;padding:6px;border-color:transparent;font-size:13px}
+button:hover,a:hover{color:#ab3600;text-decoration:underline}
+.primary,.primary:hover{color:white;background:#c84209;border-color:#c84209}
+form{margin-top:18px;background:#fff8f3;border:1px solid #ffc7a6;padding:16px;border-radius:12px}
+input:not([type=checkbox]),select{width:100%;min-width:0}
+.grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));align-items:end;margin-top:10px}
+.submit{margin:8px 0;gap:10px;align-items:end}
+.submit label{flex:1;min-width:160px}
+label,small{font-size:13px;color:#655c56}
+label input,label select{display:block;color:#221d1a;font-size:14px}
+#tls{display:inline}
+#open,#back{margin:12px 0}
+main:not(.inline)>h1{font-size:24px;margin:10px 0 16px}
+main:not(.inline)>b{display:block;border-top:1px solid #eee6e1;padding-top:14px}
+#open.primary{background:transparent;color:#b83b07;border:none;padding-left:0}
+main:not(.inline)>section{border-top:1px solid #eee6e1;border-bottom:none;padding:18px 0}
+#locations section{padding:0}
+#feedback:empty,#notice:empty{display:none}
+[hidden]{display:none!important}
+@media(max-width:650px){
+ main{padding:12px}
+ section b{width:auto}
+ .detail{flex-basis:54%}
+ .actions{width:100%}
+ button,.actions button{min-height:40px}
+ .submit label{flex-basis:100%}
+}
+#parallelSettings :is(input,select){width:auto;max-width:9em}
+#locations{flex:1;min-width:190px}#locations section{border:none}
+#locations b{width:auto}
+.inline .outside,.inline #items,.inline #open{display:none}
+.inline,.inline form{margin:0;padding:0;border:0;background:white}
+.inline .grid,.inline .submit{display:grid;grid-template-columns:1fr}
+.inline button{min-height:36px}
+</style><main>
+<div id="notice" role="status"></div>
+<h1 class="outside">@@jobSettings@@</h1>
+<b class="outside">@@connectionsTab@@</b><div id="items"></div>
+<button class="primary" id="open">+ @@connAdd@@</button>
+<form id="form" autocomplete="off" hidden>
+<h1 id="heading">@@connAdd@@</h1>
+<label id="paste">@@connPaste@@<input id="address" autocomplete="off" spellcheck="false" placeholder="postgresql://reader@localhost/shop · mysql:// · s3:// · https://"></label>
+<div class="grid" id="fields">
+<label>@@connKind@@<select id="kind"><option value="postgres">@@kindPostgreSQL@@</option><option value="mysql">@@kindMySQL@@</option><option value="s3">@@kindS3@@</option><option value="catalog">@@connCatalog@@</option></select></label>
+<label>@@fieldhost@@<input id="host"></label>
+<label>@@fieldport@@<input id="port" type="number" min="1" max="65535"></label>
+<label><span id="userLabel">@@fielduser@@</span><input id="user" autocomplete="off"></label>
+<label>@@fielddatabase@@<input id="database"></label>
+<label>@@fieldbucket@@<input id="bucket"></label>
+<label>@@fieldregion@@<input id="region"></label>
+<label>@@fieldendpoint@@<input id="endpoint" autocomplete="off"></label>
+<label>@@fieldwarehouse@@<input id="warehouse"></label>
+</div>
+<div class="submit">
+<label>@@connNameLabel@@<input id="name" required pattern="[a-z_][a-z0-9_]*" autocomplete="off"></label>
+<label><span id="secretLabel">@@connPassword@@</span><input id="secret" type="password" autocomplete="new-password"></label>
+<button class="primary" id="save">@@connTest@@</button>
+</div>
+<small id="detected"></small>
+<button type="button" class="link" id="manual">@@connFields@@</button>
+<label id="secure"><input type="checkbox" id="tls" checked> @@connTLSOn@@</label>
+<small id="warning" class="error" hidden>@@connTLSOff@@</small>
+<p id="feedback" class="error" role="alert"></p>
+<button type="button" id="anyway" hidden>@@connAnyway@@</button>
+<button type="button" id="cancel">@@connCancel@@</button>
+</form>
+<section class="outside"><b>@@saveWhere@@</b><div id="locations"></div></section>
+<section class="outside"><b>@@memoryPanel@@</b><button id="setMemory"></button></section>
+<section class="outside" id="parallelSettings" hidden>
+ <b>@@parallelLimit@@</b>
+ <select id="parallelMode" aria-label="@@parallelLimit@@">
+  <option value="auto">@@parallelDefault@@</option>
+  <option value="custom">@@memoryCustom@@</option>
+ </select>
+ <input id="parallelValue" type="number" min="1" max="9999" step="1" aria-label="@@parallelCustom@@" hidden>
+ <button id="saveParallel">@@save@@</button>
+ <span id="parallelStatus" role="status"></span>
+</section>
+<section class="outside"><b>@@languageLabel@@</b><button id="language">@@currentLanguage@@ → @@otherLang@@</button></section>
+<button id="back" hidden>@@connBack@@</button>
+</main></template>
+<script>
+function mountConnections(root,done){
+ (done?root:document.body).append(document.getElementById("connectionTemplate").content.cloneNode(true));
+ if(done)root.querySelector("main").classList.add("inline");
+const $=id=>root.getElementById(id);
+const origins={env:"@@originenv@@",aws:"@@originaws@@",profile:"@@originprofile@@"};
+const kinds={postgres:"@@kindPostgreSQL@@",mysql:"@@kindMySQL@@",s3:"@@kindS3@@",catalog:"@@connCatalog@@"};
+const database=k=>k==="postgres"||k==="mysql";
+const adding=!!done||location.search==="?add";
+const draft=!done&&(adding||location.search==="?back") && JSON.parse(sessionStorage.getItem("connectionReturn")||"null");
+let manual=false, editing=null, suggested="", parsed="", busy=false;
+const status=new Map();
+function finish(name){
+  if(done)return done(name);
+  if(!draft || new URL(draft.url).origin!==location.origin)return;
+  sessionStorage.removeItem("connectionReturn");
+  location.replace(draft.url);
+}
+$("back").hidden=!draft;
+$("back").onclick=()=>finish();
+if(!done)$("lang").onclick=()=>{
+ document.cookie="lang=@@nextLang@@; Path=/; Max-Age=31536000; SameSite=Strict";
+ location.reload();
+};
+let revision;
+async function api(data){
+ data.revision=revision;
+ const r=await fetch("/connections",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+ const d=await r.json();
+ if(d.error)throw Error(d.error);
+ if(d.revision)revision=d.revision;
+ return d;
+}
+function node(tag,text,cls=""){
+ const e=document.createElement(tag);e.textContent=text;e.className=cls;return e;
+}
+function show(data){
+ const rows=$("items");
+ rows.replaceChildren();$("locations").replaceChildren();
+ const fixed=data.override;
+ const otherCatalog=data.items.some(item=>item.kind==="catalog" && item.name!=="local");
+ $("notice").textContent=fixed && (fixed!==data.catalog || otherCatalog || data.catalog!=="local")
+   ? "@@connOverride@@".replace("{location}",()=>fixed==="local"?"@@connLocal@@":fixed) : "";
+ const local={name:"local",kind:"catalog",origin:"local"};
+ for(const item of [local,...data.items]){
+  const {kind,name,origin}=item, id=origin+name;
+  const row=node("section",""), actions=node("div","","actions");
+  const address=database(kind)?item.host+":"+item.port+"/"+item.database:kind==="s3"?"s3://"+item.bucket:item.endpoint;
+  const info=origin==="local"?"@@localLocation@@":kinds[kind]+" · "+(origins[origin]||address);
+  const label=origin==="local"?"@@connLocal@@":name;
+  const state=node("span",status.get(id)|| (origin==="local"?"":"@@connIdle@@"),"status");
+  if(status.get(id)==="✓ @@connOK@@")state.classList.add("ok");
+  row.append(node("b",label),node("span",info,"detail"),state,actions);
+  function button(text,fn){
+   const b=node("button",text);b.setAttribute("aria-label",text+" · "+label);
+   b.onclick=async()=>{
+    if(busy)return;
+    busy=true;b.disabled=true;
+    try{await fn()}catch(e){state.textContent=e.message;state.className="error"}
+    finally{busy=false;b.disabled=false}
+   };
+   actions.append(b);
+  }
+  if(kind==="catalog"){
+   if(name===data.catalog)actions.append(node("strong","@@connCurrent@@"));
+   else button("@@connUse@@",async()=>show(await api({action:"use",name,origin})));
+  }
+  if(origin==="saved")button("@@connEdit@@",()=>openForm(item));
+  if(origin!=="local")button("@@connTry@@",async()=>{
+   state.textContent="@@connSaving@@";
+   await api({action:"test",name,origin});
+   status.set(id,"✓ @@connOK@@");state.textContent=status.get(id);state.className="ok";
+  });
+  if(origin==="saved")button("@@connRemove@@",async()=>{
+   const args={action:"remove",name};
+   const d=await api(args);
+   if(confirm(name+" · @@connConfirm@@ "+(d.confirm.join(", ")||"—"))){
+    const result=await api({...args,confirm:d.confirm});
+    if(result.confirm)throw Error("@@connConfirm@@");
+    status.delete(id);show(result);
+   }
+  });
+  (kind==="catalog"?$("locations"):rows).append(row);
+ }
+}
+const keys=["host","port","user","database","bucket","region","endpoint","warehouse"];
+const dbFields=["host","port","user","database"];
+function fields(){
+ const kind=$("kind").value;
+ return database(kind)?dbFields:kind==="s3"?["bucket","user","region","endpoint"]:["endpoint","warehouse"];
+}
+function layout(){
+ const kind=$("kind").value, db=database(kind), s3=kind==="s3";
+ $("paste").hidden=manual;
+ $("address").required=!manual;
+ $("manual").hidden=manual;
+ $("kind").parentElement.hidden=!manual;
+ for(const k of keys){
+  const required=fields().includes(k)&&k!=="warehouse"&&k!=="region"&&!(s3&&k==="endpoint")&&k!=="port";
+  $(k).required=required;
+  $(k).parentElement.hidden=!fields().includes(k)||(!manual&&(!required||!!$(k).value||!$("address").value));
+ }
+ $("userLabel").textContent=s3?"@@connAccess@@":"@@fielduser@@";
+ $("secretLabel").textContent=s3?"@@connKey@@":db?"@@connPassword@@":"@@connToken@@";
+ $("detected").textContent=manual||!$("address").value?"":kinds[kind];
+ $("secure").hidden=!db&&!manual&&!$("endpoint").value;
+ $("warning").hidden=$("tls").checked;
+}
+function resetError(){$("feedback").textContent="";$("anyway").hidden=true}
+function openForm(item=null){
+ editing=item;manual=!!item;suggested=parsed="";
+ $("form").reset();resetError();
+ $("heading").textContent=item?"@@connEdit@@":"@@connAdd@@";
+ $("name").readOnly=!!item;
+ $("secret").placeholder=item?.protected?"@@connKeep@@":"";
+ $("secret").value="";
+ if(item){
+  for(const key of ["name","kind",...keys])$(key).value=item[key]??"";
+  $("tls").checked=item.tls!==false;
+ }
+ $("open").hidden=true;$("form").hidden=false;layout();
+ $(manual?"kind":"address").focus();
+}
+function closeForm(){
+ $("form").hidden=true;$("open").hidden=false;$("form").reset();$("secret").value="";
+ $("open").focus();
+}
+$("open").onclick=()=>openForm();
+$("cancel").onclick=()=>draft||done?finish():closeForm();
+$("manual").onclick=()=>{manual=true;layout();$("kind").focus()};
+$("kind").onchange=()=>{$("secret").value="";layout()};
+$("tls").onchange=()=>$("warning").hidden=$("tls").checked;
+$("form").addEventListener("input",resetError,true);
+function parseAddress(text){
+ resetError();
+ const address=$("address");
+ address.value="";$("secret").value="";
+ for(const k of keys)$(k).value="";
+ try{
+  const url=new URL(text.trim());
+  const kind=({"postgresql:":"postgres","postgres:":"postgres","mysql:":"mysql","s3:":"s3","https:":"catalog","http:":"catalog"})[url.protocol];
+  if((done&&!database(kind))||!kind||!url.hostname||url.hash||url.search&&!/^\?sslmode=(verify-full|disable)$/.test(url.search))throw Error();
+  if(!database(kind)&&(url.username||url.password||url.search))throw Error();
+  if(kind==="s3" && url.pathname && url.pathname!=="/")throw Error();
+  const pass=decodeURIComponent(url.password);
+  url.password="";
+  $("kind").value=kind;
+  let base=url.hostname;
+  if(database(kind)){
+   $("user").value=decodeURIComponent(url.username);
+   $("host").value=url.hostname.replace(/^\[|\]$/g,"");
+   $("database").value=decodeURIComponent(url.pathname.slice(1));
+   $("port").value=url.port||(kind==="mysql"?"3306":"5432");
+   $("tls").checked=url.search?url.search.includes("verify-full"):!["localhost","127.0.0.1","::1"].includes($("host").value);
+   base=($("database").value||base)+"_db";
+  }else if(kind==="s3"){
+   $("bucket").value=base;$("tls").checked=true;
+  }else{
+   $("endpoint").value=url.href;$("tls").checked=url.protocol==="https:";
+  }
+  if(!$("name").value||$("name").value===suggested){
+   suggested=base.toLowerCase().replace(/[^a-z0-9_]/g,"_").replace(/^([0-9])/,"_$1");
+   $("name").value=suggested;
+  }
+  address.value=parsed=url.href;$("secret").value=pass;
+  layout();
+ }catch{$("feedback").textContent="@@connAddress@@"}
+}
+$("address").onpaste=e=>{e.preventDefault();parseAddress(e.clipboardData.getData("text"))};
+$("address").oninput=e=>{
+ const value=e.target.value;
+ if(e.inputType==="insertReplacementText"||!e.inputType||e.data?.length>1)parseAddress(value);
+};
+$("address").onchange=()=>{if($("address").value!==parsed)parseAddress($("address").value)};
+async function save(anyway){
+ if(busy)return;
+ const kind=$("kind").value;
+ if(!manual&&(!parsed||parsed!==$("address").value)){ $("feedback").textContent="@@connAddress@@";return }
+ const body={action:editing?"edit":"add",name:$("name").value,kind,secret:$("secret").value,tls:$("tls").checked,anyway};
+ for(const k of fields())body[k]=$(k).value;
+ busy=true;$("save").disabled=true;$("feedback").textContent=anyway?"":"@@connSaving@@";
+ try{
+  const result=await api(body);
+  if(result.failure){
+    $("feedback").textContent=result.failure;$("anyway").hidden=false;return;
+  }
+  status.set("saved"+body.name,anyway?"@@connSaved@@":"✓ @@connOK@@");
+  closeForm();
+  if(adding&&(draft||done)&&database(kind))return finish(body.name);
+  show(result);
+ }catch(e){$("feedback").textContent=e.message}
+ finally{busy=false;$("save").disabled=false}
+}
+$("form").onsubmit=e=>{e.preventDefault();save(false)};
+$("anyway").onclick=()=>save(true);
+if(done){
+ for(const o of [...$("kind").options])if(!database(o.value))o.remove();
+ $("address").placeholder="postgresql://reader@localhost/shop";
+}
+api({}).then(data=>{show(data);if(adding)openForm()}).catch(e=>$("notice").textContent=e.message);
+if(!done){
+ let parallelRevision;
+ const mode=$("parallelMode"), value=$("parallelValue"), message=$("parallelStatus");
+ mode.onchange=()=>{value.hidden=mode.value==="auto";message.textContent=""};
+ async function parallel(save){
+   $("saveParallel").disabled=true;
+   try {
+     const payload=save?{value:mode.value==="auto"?"auto":Number(value.value),revision:parallelRevision}:{};
+     const res=await fetch("/parallel",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+     const data=await res.json();
+     if(data.error)throw Error(data.error);
+     mode.options[0].textContent="@@parallelDefault@@ · "+data.default;
+     parallelRevision=data.revision;
+     mode.value=data.saved==="auto"?"auto":"custom";
+     value.value=mode.value==="custom"?data.saved:"";
+     mode.onchange();
+     $("parallelSettings").hidden=false;
+     if(save)message.textContent="@@saved@@";
+   } catch(err) {
+     $("parallelSettings").hidden=false;message.textContent=err.message;
+   } finally {$("saveParallel").disabled=false}
+ }
+ $("saveParallel").onclick=()=>{
+   if(!value.hidden){value.required=true;if(!value.reportValidity())return}
+   parallel(true);
+ };
+ parallel(false);
+ $("language").onclick=$("lang").onclick;
+ $("setMemory").onclick=openMemory;
+ const update=async()=>{
+   const d=await fetch("/memory",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(r=>r.json());
+   $("setMemory").textContent=d.limit_bytes?num(d.limit_bytes/1e9,{minimumFractionDigits:2,maximumFractionDigits:2})+" GB":"@@memoryPanel@@";
+ };
+ $("memory").onclose=update;
+ update();
+}
+}
+function addDatabase(select) {
+ const panel=document.getElementById("ins");
+ const host=document.createElement("div");
+ panel.replaceChildren(host);
+ mountConnections(host.attachShadow({mode:"open"}),name=>{
+   // A response can arrive after another step has been selected.
+   if(!host.isConnected)return;
+   if(name)select(name);
+   else insp();
+ });
+}
+</script>
