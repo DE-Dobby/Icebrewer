@@ -206,6 +206,9 @@ from icebrewer import catalog_browse
 real = catalog_browse.bounded
 def bounded(fn):
     if os.path.exists({str(down)!r}):
+        # Slow to fail, so a stale Retry button would be there to click early.
+        import time
+        time.sleep(1)
         raise ValueError("no catalog")
     return real(fn)
 catalog_browse.bounded = bounded

@@ -815,9 +815,10 @@ function openFinder(key){
   $("fdSearch").value="";
   $("finderDlg").showModal();
   $("fdSearch").focus();
+  // Ask first, so that the last failure and its Retry are not shown while asking again.
+  const wait=loadCatalog(true);
   paintFinder();
-  catalogList.error="";
-  loadCatalog(true).then(paintFinder);
+  wait.then(paintFinder);
 }
 function finderItems(){
   const data=catalogList.data, query=$("fdSearch").value.trim();
