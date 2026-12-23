@@ -4,6 +4,7 @@ import math
 import pkgutil
 import re
 import secrets
+import socketserver
 import sys
 from contextlib import ExitStack, contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1168,6 +1169,12 @@ def clean(value, *, browser=False):
 class Server(ThreadingHTTPServer):
     # Five waiting connections, the default, reset the others of a burst.
     request_queue_size = 64
+
+    def server_bind(self):
+        # HTTPServer also looks up the name of this address, which nothing here
+        # uses. On some Macs that takes so long that the editor seems not to start.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def import_modules():

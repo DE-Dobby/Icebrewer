@@ -1,7 +1,9 @@
+import socket
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from shutil import copy
 
-from icebrewer.server import request
+from icebrewer.server import Server, request
 
 
 def test_editor(tmp_path):
@@ -205,3 +207,13 @@ def test_closed_browser(tmp_path, monkeypatch):
 
     monkeypatch.setattr(server.ThreadingHTTPServer, "serve_forever", exercise)
     server.serve(None, 0, tmp_path)
+
+
+def test_the_editor_starts_without_looking_up_a_name(monkeypatch):
+    def lookup(*args):
+        raise AssertionError("the editor asked for a host name")
+
+    monkeypatch.setattr(socket, "getfqdn", lookup)
+    with Server(("127.0.0.1", 0), BaseHTTPRequestHandler) as editor:
+        assert editor.server_name == "127.0.0.1"
+        assert editor.server_port == editor.server_address[1] > 0
