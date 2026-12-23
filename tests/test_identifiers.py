@@ -1,4 +1,5 @@
 import gzip
+import importlib
 import sys
 
 import pyarrow as pa
@@ -15,6 +16,9 @@ serve:
 
 @pytest.mark.parametrize("sql", [False, True])
 def test_accounts(tmp_path, sql, monkeypatch):
+    # A SQL step imports this module, and it imports SQLGlot. Load it first, so
+    # that hiding SQLGlot does not depend on which tests this process ran before.
+    importlib.import_module("icebrewer.run_date_use")
     monkeypatch.setitem(sys.modules, "sqlglot", None)
     source = tmp_path / "ids.csv"
     path = tmp_path / "codes.yaml"
