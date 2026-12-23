@@ -4,8 +4,8 @@
 Collect, transform and load data into Apache Iceberg with one YAML file. No cluster needed.
 
 [![CI](https://github.com/DE-Dobby/Icebrewer/actions/workflows/ci.yml/badge.svg)](https://github.com/DE-Dobby/Icebrewer/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/icebrewer)](https://pypi.org/project/icebrewer/)
-[![Python](https://img.shields.io/pypi/pyversions/icebrewer)](https://pypi.org/project/icebrewer/)
+[![PyPI](https://img.shields.io/pypi/v/icebrewer?label=PyPI)](https://pypi.org/project/icebrewer/)
+[![Python](https://img.shields.io/pypi/pyversions/icebrewer?label=Python)](https://pypi.org/project/icebrewer/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 ![A daily sales job joins orders with customers, previews one run date, loads it and traces a column back to its file](docs/media/orders-en.webp)

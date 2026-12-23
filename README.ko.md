@@ -4,8 +4,8 @@
 YAML 파일 하나로 데이터를 수집하고 변환해 Apache Iceberg에 적재해요. 클러스터는 필요 없어요.
 
 [![CI](https://github.com/DE-Dobby/Icebrewer/actions/workflows/ci.yml/badge.svg)](https://github.com/DE-Dobby/Icebrewer/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/icebrewer)](https://pypi.org/project/icebrewer/)
-[![Python](https://img.shields.io/pypi/pyversions/icebrewer)](https://pypi.org/project/icebrewer/)
+[![PyPI](https://img.shields.io/pypi/v/icebrewer?label=PyPI)](https://pypi.org/project/icebrewer/)
+[![Python](https://img.shields.io/pypi/pyversions/icebrewer?label=Python)](https://pypi.org/project/icebrewer/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 ![영어 화면에서 일별 매출 작업이 주문과 고객을 조인하고, 기준일자를 미리 본 뒤 적재하고 열의 출처를 파일까지 추적하는 과정](docs/media/orders-en.webp)
