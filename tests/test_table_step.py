@@ -533,7 +533,7 @@ def test_sorting_respects_the_memory_limit(tmp_path):
 
     data = pa.table({"id": list(range(1000))})
     metadata = table_step.planned_metadata({"sort": ["id"]}, data.schema)
-    with memory.override("8GB"), memory.monitor(tmp_path) as meter:
+    with memory.override("1GB"), memory.monitor(tmp_path) as meter:
         meter.limit = meter.sample() + 100
         with pytest.raises(memory.LimitExceeded):
             table_step.arrange(metadata, data)
