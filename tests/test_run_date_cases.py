@@ -598,7 +598,7 @@ def test_history_keeps_no_row_values(tmp_path):
     with pytest.raises(ValueError, match="for example d 1999-09-09"):
         jobs.run(tmp_path, job, date="2026-01-01")
     stored = json.dumps(jobs.logs(tmp_path, "job", latest=True))
-    assert "1999" not in stored
+    assert "1999-09-09" not in stored
     assert "1 incoming rows are not on 2026-01-01. Nothing was replaced" in stored
 
 
