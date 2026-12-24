@@ -2,7 +2,7 @@
 // The Tidy columns step. Needs step-fields.html and conditions.html.
 // n.build is {edits:[{from,name,type,drop}], add:[{name,sql,type}], form}.
 // Only differences are kept, so unlisted columns pass through.
-const tidyTypes=["boolean","int","long","float","double","decimal","date","timestamp","timestamptz","string","binary"];
+const tidyTypes=["boolean","int","long","float","double","decimal","date","timestamp","timestamptz","time","string","binary"];
 function tidyIceberg(type){
   const t=String(type);
   const decimal=t.match(/^decimal(?:\d+)?\((\d+),\s*(-?\d+)\)$/);
@@ -12,6 +12,7 @@ function tidyIceberg(type){
   if(t==="bool")return "boolean";
   if(t==="float"||t==="double")return t;
   if(t.startsWith("date"))return "date";
+  if(t.startsWith("time32")||t.startsWith("time64"))return "time";
   if(t.startsWith("timestamp["))return t.includes("tz=")?"timestamptz":"timestamp";
   if(["text","bool"].includes(columnKind(t)))return "string";
   if(/binary/.test(t))return "binary";
@@ -82,7 +83,18 @@ function tidyResult(value,columns){
   return {sql:sqlString(v)};
 }
 // A form to SQL, or the first thing that is missing.
-function tidyFormSQL(form,columns){
+// A plain number would widen these columns, and the result would no longer
+// fit the table the column came from.
+const tidyCasts={int8:"TINYINT",int16:"SMALLINT",int32:"INT",uint8:"TINYINT UNSIGNED",
+  uint16:"SMALLINT UNSIGNED",uint32:"INT UNSIGNED",uint64:"BIGINT UNSIGNED",float:"REAL"};
+function tidyKeepType(sql,type){
+  if(sql.startsWith("CAST("))return sql;
+  const decimal=String(type).match(/^decimal\d*\((\d+), (\d+)\)$/);
+  if(decimal)return `CAST(${sqlString(sql)} AS DECIMAL(${decimal[1]},${decimal[2]}))`;
+  return tidyCasts[type]?`CAST(${sql} AS ${tidyCasts[type]})`:sql;
+}
+// "plain" leaves the number bare, as earlier versions wrote it.
+function tidyFormSQL(form,columns,plain){
   const has=name=>columns.some(c=>c.name===name);
   if(form.kind==="sql")return form.sql?.trim()?{sql:form.sql.trim()}:{problem:"sql"};
   if(form.kind==="date"){
@@ -138,7 +150,7 @@ function tidyFormSQL(form,columns){
     }else{
       const literal=tidyLiteral(String(form.value??""),type);
       if(!literal.sql)return literal;
-      other=literal.sql;
+      other=plain?literal.sql:tidyKeepType(literal.sql,type);
     }
     // Empty text counts as empty, as in the Filter step.
     const source=columnKind(type)==="text"?`nullif(${sqlName(form.col)}, '')`:sqlName(form.col);
@@ -171,6 +183,10 @@ function tidyOperand(tokens){
     if(tidyName(first)!==null)return {k:"col",v:tidyName(first)};
   }
   if(tokens.length===2&&first.v==="-"&&tokens[1].k==="num")return {k:"number",v:"-"+tokens[1].v};
+  if(first.v==="cast"&&tokens[1]?.v==="("){
+    const minus=tokens[2]?.v==="-", number=tokens[minus?3:2];
+    if(number?.k==="num")return {k:"number",v:(minus?"-":"")+number.v};
+  }
   const text=tokens.find(t=>t.k==="str");
   if(text&&(first.v==="cast"||first.v==="date"))return {k:"cast",v:text.v.replace(/ 00:00:00$/,"")};
   return null;
@@ -183,7 +199,9 @@ function tidyParse(sql,columns){
   const has=name=>columns.some(c=>c.name===name);
   const made=form=>{
     const result=tidyFormSQL(form,columns);
-    return result.sql&&tidySame(sql,result.sql)?form:null;
+    if(result.sql&&tidySame(sql,result.sql))return form;
+    const bare=form.kind==="fill"&&tidyFormSQL(form,columns,true).sql;
+    return bare&&tidySame(sql,bare)?form:null;
   };
   const tried=(pattern,values)=>{
     const found=tidyMatch(tokens,pattern);
@@ -251,7 +269,10 @@ function tidyParse(sql,columns){
   return null;
 }
 
-function tidyState(n){return n.build??={edits:[],add:[]}}
+// To read. Drawing a step must not change it, or undo records the drawing.
+function tidyState(n){return n.build||{edits:[],add:[]}}
+// To change, from what the user does.
+function tidyKeep(n){return n.build??={edits:[],add:[]}}
 // From the saved step. A draft already holds its own rows.
 function tidyRead(n,s){
   if(n.build)return;
@@ -383,13 +404,15 @@ function tidyNames(n,columns){
   return used;
 }
 function tidyDecimal(type){
-  const found=String(type).match(/^decimal\((\d*),(\d*)\)$/);
+  const found=String(type).match(/^decimal\(([^,]*),([^,]*)\)$/);
   return found&&[found[1],found[2]];
 }
 const tidyDecimalOk=type=>{
   const [p,s]=tidyDecimal(type)||[];
-  return p!==""&&s!==""&&+p>=1&&+p<=38&&+s<=+p;
+  return /^\d+$/.test(p)&&/^\d+$/.test(s)&&+p>=1&&+p<=38&&+s<=+p;
 };
+// A size stays as typed, so that 1.5 is refused rather than taken as 15.
+const tidyTyped=text=>text.replace(/,/g,".");
 function tidyRowProblem(edit,used,columns){
   if(!edit)return;
   if(columns&&!columns.some(c=>c.name===edit.from))return {code:"gone",focus:"keep",message:fill("@@tidyGone@@",{column:edit.from})};
@@ -417,7 +440,6 @@ stepProblems.cols=(key,n)=>{
 };
 // The shared step frame, where present, loads after this fragment.
 addEventListener("DOMContentLoaded",()=>{
-  if(typeof stepFields==="undefined")return;
   stepFields.cols=(key,n)=>{
     const problem=stepProblems.cols(key,n);
     return [problem
@@ -444,14 +466,14 @@ function tidyChange(focus){
   if(focus)tidyFocus(focus);
 }
 function tidyEdit(n,from){
-  const build=tidyState(n);
+  const build=tidyKeep(n);
   let edit=build.edits.find(e=>e.from===from);
   if(!edit)build.edits.push(edit={from,name:from,type:""});
   return edit;
 }
 // Forget a row that differs in nothing.
 function tidyTrim(n,from){
-  const build=tidyState(n);
+  const build=tidyKeep(n);
   build.edits=build.edits.filter(e=>e.from!==from||e.listed||tidyChanged(e));
 }
 function tidyRender(){
@@ -515,7 +537,7 @@ function tidyTable(parts,n,key,info,columns){
       tidyFilter(list,key);
     };
     search.onkeydown=e=>{
-      if(e.key!=="Enter"&&e.key!=="ArrowDown")return;
+      if(e.key!=="Enter"&&e.key!=="ArrowDown"||composing(e))return;
       e.preventDefault();
       list.querySelector(".tidyRow:not([hidden]) .tidyName")?.focus();
     };
@@ -597,7 +619,7 @@ function tidyRow(n,column){
     type.value=chosen;
   }
   const back=stepButton("↺","","back:"+from,()=>{
-    const build=tidyState(n);
+    const build=tidyKeep(n);
     build.edits=build.edits.filter(e=>e.from!==from);
     tidyChange("name:"+from);
   });
@@ -619,7 +641,7 @@ function tidyRow(n,column){
   };
   name.onkeydown=e=>{
     const step={ArrowDown:1,Enter:1,ArrowUp:-1}[e.key];
-    if(!step||e.isComposing)return;
+    if(!step||composing(e))return;
     e.preventDefault();
     const names=[...row.parentNode.querySelectorAll(".tidyRow:not([hidden]) .tidyName")];
     names[names.indexOf(name)+step]?.focus();
@@ -666,7 +688,7 @@ function tidyMarks(list,n,columns){
           input.value=sizes[index];
           input.oninput=()=>{
             const entry=tidyEdit(n,from), value=tidyDecimal(entry.type);
-            value[index]=input.value.replace(/\D/g,"");
+            value[index]=tidyTyped(input.value);
             entry.type=`decimal(${value[0]},${value[1]})`;
             tidyMarks(list,n,columns);
             tidyShowEffect(600);
@@ -718,7 +740,7 @@ function tidyNewColumns(parts,n,key,columns){
   if(build.form&&build.form.at===null)parts.push(tidyForm(n,key,columns));
   if(!build.form){
     const add=stepButton("+ @@tidyNewColumn@@","sfLink","new",()=>{
-      build.form=tidyBlankForm();
+      tidyKeep(n).form=tidyBlankForm();
       tidyOpen=null;
       tidyChange("form:name");
     });
@@ -806,7 +828,8 @@ function tidyForm(n,key,columns){
   });
   const state=()=>{
     const problem=tidyFormProblem(n,known);
-    apply.disabled=!!problem||!tidyFormResult(form,known).sql;
+    apply.disabled=!!problem||!tidyFormResult(form,known).sql||
+      form.type.startsWith("decimal")&&!tidyDecimalOk(form.type);
     tidyShowSample(preview,n,key,known,problem);
   };
   const typed=()=>state();
@@ -942,7 +965,7 @@ function tidyForm(n,key,columns){
       const text=i?"@@tidyScale@@":"@@tidyPrecision@@";
       pair.append(tidyLabel(text,input(value,"form:size:"+i,text,v=>{
         const sizes=tidyDecimal(form.type);
-        sizes[i]=v.replace(/\D/g,"");
+        sizes[i]=tidyTyped(v);
         form.type=`decimal(${sizes[0]},${sizes[1]})`;
       },{inputMode:"numeric"})));
     });
@@ -953,7 +976,7 @@ function tidyForm(n,key,columns){
   buttons.append(apply,stepButton("@@tidyCancel@@","bt","form:cancel",()=>tidyCloseForm(n,form.at===null?"new":"edit:"+form.at)));
   card.append(preview,buttons);
   card.onkeydown=e=>{
-    if(e.key!=="Escape")return;
+    if(e.key!=="Escape"||composing(e))return;
     e.preventDefault();
     e.stopPropagation();
     if(tidyOpen){

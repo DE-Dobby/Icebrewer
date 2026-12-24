@@ -1295,9 +1295,10 @@ def test_omitted_type_takes_the_table_type(tmp_path, keys):
 def test_only_new_keys_convert_to_the_table_type(tmp_path):
     parquet(tmp_path, pa.table({"n": pa.array([1], pa.int32())}))
     run(tmp_path, pipeline("a.parquet"))
-    parquet(tmp_path, pa.table({"n": [2]}))
+    parquet(tmp_path, pa.table({"n": [2**40]}))
     with pytest.raises(ValueError, match="int"):
         run(tmp_path, pipeline("a.parquet"))
+    parquet(tmp_path, pa.table({"n": [2]}))
     run(tmp_path, pipeline("a.parquet", "table: {compression: zstd}"))
     assert sorted(r["n"] for r in rows(tmp_path)) == [1, 2]
 

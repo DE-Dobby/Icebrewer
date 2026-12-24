@@ -25,6 +25,11 @@ function typeName(type){
   return type||"—";
 }
 const sqlName=name=>'"'+String(name).replaceAll('"','""')+'"';
+// Words which DataFusion reads as something else, somewhere, without quotes.
+// tests/test_sql_words.py tries them again with each new DataFusion.
+const sqlWords=new Set("all analyze cluster cube current_date current_time current_timestamp distinct distribute end except exclude exists explain false fetch from group having intersect interval into lateral limit minus not null offset order returning rollup select sort struct top trim true union values view where with".split(" "));
+// Unquoted SQL names are read in lower case.
+const sqlBare=name=>/^[a-z_][a-z0-9_]*$/.test(name)&&!sqlWords.has(name);
 const sqlString=value=>"'"+String(value).replaceAll("'","''")+"'";
 </script>
 <style>
@@ -69,8 +74,6 @@ const stepEditors={}, stepProblems={};
 //   {at, label, empty, message?, also?, optional?, head?, tag?}
 // at is a selector inside #ins. empty comes from N and E only, never the DOM.
 const stepFields={};
-const columnKinds={int:"@@fieldKindNumber@@",float:"@@fieldKindNumber@@",decimal:"@@fieldKindNumber@@",
-  date:"@@fieldKindDate@@",time:"@@fieldKindTime@@",text:"@@fieldKindText@@",bool:"@@fieldKindBool@@",other:"@@fieldKindOther@@"};
 const fill=(text,values)=>text.replace(/\{(\w+)\}/g,(_,key)=>values[key]);
 const rowMessage=(index,problem)=>fill("@@fieldRowProblem@@",{n:index+1,problem});
 // Reusable by other steps: search the input's columns by name, with type and example.
@@ -85,7 +88,7 @@ function columnPicker({columns,value,open,search,label,id,onOpen,onSearch,onPick
   button.setAttribute("aria-expanded",open);
   button.setAttribute("aria-label",label+" "+(value||""));
   button.title=value||"";
-  button.innerHTML=`<span>${value?esc(value):'<span class="mu">@@fieldChooseColumn@@</span>'}${found?` <small>${found.typeName??typeName(found.type)}</small>`:""}</span><span class="mu">▾</span>`;
+  button.innerHTML=`<span>${value?esc(value):'<span class="mu">@@fieldChooseColumn@@</span>'}${found?` <small>${esc(found.typeName??typeName(found.type))}</small>`:""}</span><span class="mu">▾</span>`;
   button.onclick=()=>onOpen(!open);
   let pop=null;
   if(open){
@@ -115,6 +118,7 @@ function columnPicker({columns,value,open,search,label,id,onOpen,onSearch,onPick
     }
     input.oninput=e=>{e.stopPropagation();onSearch(input.value);render()};
     pop.onkeydown=e=>{
+      if(composing(e))return;
       const options=[...list.querySelectorAll("button")], at=options.indexOf(document.activeElement);
       if(e.key==="Escape"){e.preventDefault();e.stopPropagation();onOpen(false)}
       else if(e.key==="ArrowDown"||e.key==="ArrowUp"){

@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -15,18 +16,23 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
-from . import connections, engine, memory, notify, run_date
+from . import connections, engine, files, memory, notify, run_date
 from . import resume as recovery
+from .i18n import step_names, strings
 from .pipeline import compile_graph, parse, require
 from .schema import check_schema
-from .state import Changed, state_path
+from .state import Changed, StoreError, sqlite_store, state_path, utf8_text
 
 
 @contextmanager
 def database(root):
     folder = state_path(root, "jobs.db").parent
     folder.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(folder / "jobs.db", timeout=10)) as db, db:
+    with (
+        sqlite_store(folder / "jobs.db"),
+        closing(sqlite3.connect(folder / "jobs.db", timeout=10)) as db,
+        db,
+    ):
         # Polls on a current store need no writer lock. Check again under
         # the lock before migrating in case another process just upgraded.
         db.row_factory = sqlite3.Row
@@ -35,19 +41,15 @@ def database(root):
             yield db
             return
         db.execute("BEGIN IMMEDIATE")
-        version = check_schema(db)
+        check_schema(db)
         db.execute(
             "CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,path TEXT,version TEXT)"
         )
         db.execute(
-            """CREATE TABLE IF NOT EXISTS runs(job TEXT,run_id TEXT,started TEXT,status TEXT,duration REAL,steps TEXT,sources TEXT)"""
+            """CREATE TABLE IF NOT EXISTS runs(job TEXT,run_id TEXT,started TEXT,status TEXT,duration REAL,steps TEXT,sources TEXT,memory TEXT,revision TEXT)"""
         )
         db.execute("CREATE INDEX IF NOT EXISTS run_lookup ON runs(job,run_id)")
-        if version < 2:
-            db.execute("ALTER TABLE runs ADD COLUMN memory TEXT")
-        if version < 3:
-            db.execute("ALTER TABLE runs ADD COLUMN revision TEXT")
-            db.execute("PRAGMA user_version = 3")
+        db.execute("PRAGMA user_version = 3")
         db.commit()
         yield db
 
@@ -65,7 +67,9 @@ class AlreadyRunning(RuntimeError):
 def lock(root, name, *, on_wait=None):
     folder = state_path(root, "locks")
     folder.mkdir(parents=True, exist_ok=True)
-    with state_path(root, "locks", identifier(name) + ".lock").open("a") as handle:
+    with state_path(root, "locks", identifier(name) + ".lock").open(
+        "a", encoding="utf-8"
+    ) as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as e:
@@ -80,6 +84,8 @@ def lock(root, name, *, on_wait=None):
         with NamedTemporaryFile(dir=folder) as staged:
             staged.write(sys.platform.encode())
             staged.flush()
+            # Or a power cut may leave the marker empty, which no platform is.
+            os.fsync(staged.fileno())
             try:
                 owner.hardlink_to(staged.name)
             except FileExistsError:
@@ -87,12 +93,6 @@ def lock(root, name, *, on_wait=None):
                 if owner.read_bytes() != sys.platform.encode():
                     raise AlreadyRunning(f"{name} is already running") from None
         try:
-            # Only the new owner may clean an interrupted pre-link marker.
-            legacy = state_path(root, "locks", name + ".active")
-            if legacy.exists():
-                if legacy.read_bytes() not in (b"", sys.platform.encode()):
-                    raise AlreadyRunning(f"{name} is already running")
-                legacy.unlink()
             yield
         finally:
             owner.unlink()
@@ -104,6 +104,90 @@ def definitions(db):
 
 def graph(jobs):
     return {k: parse(job["version"]).get("after", []) for k, job in jobs.items()}
+
+
+def another_project(folder, root):
+    """Whether folder holds Icebrewer state and is not root under another name."""
+    state = folder / ".icebrewer"
+    return state.is_dir() and not os.path.samefile(state, root / ".icebrewer")
+
+
+def rows(path, query):
+    if not path.exists():
+        return []
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute(query).fetchall()
+
+
+def copy_warnings(root, lang, target=None, *, gone=True):
+    """What a copied or moved project still looks for in its earlier folder.
+
+    ``target`` is the job about to run, with those which run after it, or the
+    file of one which is read from where it is. Without it, every job, and with
+    ``gone`` also those whose file is not there.
+    """
+    t = strings(lang)
+    found = []
+    try:
+        root = root.resolve()
+        if not (root / ".icebrewer").is_dir():
+            return found
+        original = None
+        for (location,) in rows(
+            state_path(root, "catalog.db"),
+            "SELECT metadata_location FROM iceberg_tables",
+        ):
+            folder, state, _ = str(location).rpartition("/.icebrewer/")
+            folder = Path(folder.removeprefix("file://"))
+            if not state:
+                continue
+            if not (folder / ".icebrewer").is_dir():
+                found.append(t["movedProject"].format(folder=folder))
+                break
+            if another_project(folder, root):
+                original = folder
+                found.append(t["copyProject"].format(folder=original))
+                break
+        if isinstance(target, Path):
+            return found
+        registered = {
+            key: (Path(path), version)
+            for key, path, version in rows(
+                state_path(root, "jobs.db"), "SELECT id, path, version FROM jobs"
+            )
+        }
+        wanted = set(registered) if target is None else {target}
+        while more := {
+            key
+            for key, (_, version) in registered.items()
+            if key not in wanted and set(parse(version).get("after", [])) & wanted
+        }:
+            wanted |= more
+        for key in sorted(wanted & set(registered)):
+            path = registered[key][0]
+            if target is None and not path.is_file():
+                # The editor has nothing to show for it. A run does not care.
+                if gone:
+                    found.append(t["jobFileGone"].format(job=key, file=path))
+                continue
+            if path.resolve().is_relative_to(root):
+                continue
+            for folder in path.parents:
+                if not another_project(folder, root):
+                    continue
+                local = root / path.relative_to(folder)
+                if local.is_file():
+                    found.append(
+                        t["copyJob"].format(job=key, file=path)
+                        + " "
+                        + t["copyApply"].format(file=local)
+                    )
+                elif folder == original:
+                    found.append(t["copyJob"].format(job=key, file=path))
+                break
+    except (OSError, ValueError, sqlite3.Error):
+        return found  # A warning stops nothing. The command says what is wrong.
+    return found
 
 
 def lookup(root, name):
@@ -118,7 +202,9 @@ def file_id(root, path):
         for k, item in definitions(db).items():
             if item["path"] == str(path.resolve()):
                 return k
-    return path.stem
+    from .project_files import job_id
+
+    return job_id(path)
 
 
 def checked_graph(jobs, name):
@@ -142,19 +228,28 @@ def apply(
     commit_editor=None,
     defer_update=False,
     date=None,
+    on_replace=None,
 ):
+    """Register ``path``. ``on_replace`` is told the ID and the other file when
+    the ID was registered for a file which is still there."""
     path = path.resolve()
-    name = identifier(name if name is not None else path.stem)
+    if name is None:
+        # The stem, as before. A name which is no ID, such as 매출.yaml, gets
+        # the ID which run and the editor give the file.
+        from .project_files import job_id
+
+        stem = path.stem
+        name = stem if job_id(path) == stem else file_id(root, path)
+    name = identifier(name)
     from_file = text is None
     if from_file:
-        text = path.read_text()
+        text = utf8_text(path)
     doc = compile_graph(parse(text))
     engine.order(doc["steps"])
+    item = dict(id=name, path=str(path), version=text)
     with lock(root, name), database(root) as db:
-        db.execute("BEGIN IMMEDIATE")
         jobs = definitions(db)
-        prior = jobs.get(name)
-        jobs[name] = dict(id=name, path=str(path), version=text)
+        jobs[name] = item
         deps = checked_graph(jobs, name)
         # A downstream job may reference a table its parent has yet to create.
         produced = {
@@ -188,19 +283,32 @@ def apply(
                 or step.get("table") not in produced
             ):
                 raise
-        if from_file and path.read_text() != text:
+        if from_file and utf8_text(path) != text:
             raise Changed()
+        # The write lock only now. Validating can take minutes, and every run
+        # in the project writes its history here. Other jobs may have changed
+        # meanwhile, so check the graph again.
+        db.execute("BEGIN IMMEDIATE")
+        jobs = definitions(db)
+        prior = jobs.get(name)
+        jobs[name] = item
+        checked_graph(jobs, name)
         if commit_editor:
             commit_editor(prior)
         # With no previous definition, register even the first attempt so
         # failures and interrupted runs are visible in Jobs.
         if prior and defer_update:
             return "deferred"
-        if prior == jobs[name]:
+        if prior == item:
             return "unchanged"
         db.execute(
             "INSERT OR REPLACE INTO jobs VALUES (?,?,?)", (name, str(path), text)
         )
+        if on_replace and prior and prior["path"] != str(path):
+            old = Path(prior["path"])
+            # Not a file which moved away, or this one spelled another way.
+            if old.exists() and not old.samefile(path):
+                on_replace(name, prior["path"])
         return "updated" if prior else "created"
 
 
@@ -222,11 +330,8 @@ def history_error(step, error, rule):
     return safe_error(error)
 
 
-def date_of(sources):
-    return (sources or {}).get(recovery.KEY, {}).get("run_date")
-
-
 STORED_DATE = f"json_extract(sources, '$.\"{recovery.KEY}\".run_date')"
+HANDED_DATE = f"json_extract(sources, '$.\"{recovery.KEY}\".handed_date')"
 
 
 def loaded_date(root, name, day):
@@ -243,17 +348,46 @@ def loaded_date(root, name, day):
 
 
 def run_days(root, run_ids):
-    """The stored run date of each of these runs that has one."""
+    """The stored run date of each of these runs that has one.
+
+    Keyed by (run ID, job), and by (run ID, None) for a snapshot which names
+    no job.
+    """
     ids = sorted(i for i in run_ids if i)
     if not ids or not state_path(root, "jobs.db").exists():
         return {}
     marks = ",".join("?" * len(ids))
     with database(root) as db:
         rows = db.execute(
-            f"SELECT run_id, {STORED_DATE} AS day FROM runs WHERE run_id IN ({marks})",
+            f"SELECT run_id, {STORED_DATE} AS day,"
+            f" json_extract(sources, '$.\"{recovery.KEY}\".job_file') AS job"
+            f" FROM runs WHERE run_id IN ({marks})",
             ids,
         ).fetchall()
-    return {r["run_id"]: r["day"] for r in rows if r["day"]}
+    return {
+        (r["run_id"], job): r["day"]
+        for r in rows
+        if r["day"]
+        for job in (r["job"], None)
+    }
+
+
+def notify_not_started(root, target, date=None):
+    """Send the failure of a run which could not begin. What keeps the job from
+    being read is left to the error of the command."""
+    with suppress(Exception):
+        name = file_id(root, target) if isinstance(target, Path) else target
+        text = (
+            utf8_text(target.resolve())
+            if isinstance(target, Path)
+            else lookup(root, name)["version"]
+        )
+        doc = compile_graph(parse(text))
+        rule = doc.get("run_date")
+        chain = notify.Chain()
+        day = rule and (date or run_date.today(rule).isoformat())
+        chain.record(name, doc, {}, day)
+        chain.finish(False)
 
 
 def date_info(root, name, rule, chosen=None):
@@ -276,6 +410,21 @@ def delete(root, name, *, expected=None):
         for k, parents in graph(jobs).items():
             require(name not in parents, f"Cannot delete {name}. Job {k} depends on it")
         db.execute("DELETE FROM jobs WHERE id=?", (name,))
+
+
+def name_interruption(steps):
+    """A stop between two steps finds none running. Name the next one, so that
+    history can say where the run was interrupted."""
+    if any(step.get("status") == "failed" for step in steps.values()):
+        return
+    for step in steps.values():
+        if step.get("status") == "waiting" and not step.get("outcome"):
+            step.update(
+                status="failed",
+                error="Interrupted",
+                failure_code="retry_after_restore",
+            )
+            return
 
 
 def recover(db, name, root):
@@ -318,7 +467,10 @@ def recover(db, name, root):
                             error="Interrupted",
                             failure_code="retry_after_restore",
                         )
-                elif step.get("status") == "waiting":
+            name_interruption(steps)
+            state["interrupted"] = True
+            for step in steps.values():
+                if step.get("status") == "waiting":
                     step.update(status="skipped")
         db.execute(
             "UPDATE runs SET status=?,steps=?,sources=? WHERE rowid=?",
@@ -380,6 +532,9 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
             try:
                 with lock(root, name):
                     recover(db, name, root)
+                    # Reading the history below can hash large sources. Runs
+                    # must not wait for that to write.
+                    db.commit()
             except RuntimeError:
                 pass
         cols = "rowid,job,run_id,started,status,duration,memory,steps,sources"
@@ -405,6 +560,14 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
             if state and state.get("run_date"):
                 r["run_date"] = state["run_date"]
             older = r.pop("rowid") != newest
+            # The peak may fall into a check, whose key nobody wrote into the job.
+            if raw and (peak := (r["memory"] or {}).get("peak_step")):
+                recorded = json.loads(raw)
+                for k, table in (state["targets"] if state else {}).items():
+                    if k in recorded:
+                        recorded[k].setdefault("table", table)
+                if (called := step_names(recorded).get(peak, peak)) != peak:
+                    r["memory"]["peak_name"] = called
             r.update(
                 tables_loaded=len(state["loaded"]) if state else 0,
                 tables_total=len(state["targets"]) if state else 0,
@@ -431,7 +594,7 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                     try:
                         document = compile_graph(
                             parse(
-                                path.read_text()
+                                path.read_text(encoding="utf-8")
                                 if path.exists()
                                 else item["version"]
                                 if item
@@ -444,7 +607,7 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                         with connections.project(root), stored_day(document, state):
                             if reason:
                                 pass
-                            elif item and state["job_file"] != recovery.job_file(
+                            elif item and state.get("job_file") != recovery.job_file(
                                 root, path
                             ):
                                 reason = "source_changed"
@@ -455,14 +618,27 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                     except (OSError, ValueError):
                         pass
             if failed and state and editor_path and reason in (None, "source_changed"):
-                if state.get("job_file") != recovery.job_file(root, editor_path):
-                    reason = "different_file" if "job_file" in state else "legacy_file"
+                here = recovery.job_file(root, editor_path)
+                if state.get("job_file") not in (None, here):
+                    reason = "different_file"
             r["resume"] = dict(available=failed and not reason, reason=reason)
+            errors = {s.get("error") for s in json.loads(raw or "{}").values()}
+            # A stop after the last step leaves no step to carry the reason.
+            errors -= {None}
+            r["interrupted"] = failed and (
+                errors == {"Interrupted"}
+                or not errors
+                and bool(state and state.get("interrupted"))
+            )
             if raw and (
                 run_id or latest or editor_steps is not None or r["status"] == "running"
             ):
                 r["steps"] = json.loads(raw)
                 for k, step in r["steps"].items():
+                    # A run which succeeded has no step it never reached. Older
+                    # records, and runs with no new files, do not mark these.
+                    if r["status"] == "success" and step.get("status") == "skipped":
+                        step["outcome"] = step.get("outcome") or "already_loaded"
                     if state and k in state["targets"]:
                         step.setdefault("table", state["targets"][k])
                     if step.get("committed") is not None and "inserted" in step.get(
@@ -487,6 +663,7 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                                 "updated",
                                 "deleted",
                                 "status",
+                                "outcome",
                             )
                             if k in s
                         }
@@ -506,13 +683,9 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                 for value in steps.values():
                     if value.get("status") == "running":
                         value["duration"] = (
-                            (
-                                datetime.now(timezone.utc)
-                                - datetime.fromisoformat(value["started"])
-                            ).total_seconds()
-                            if value.get("started")
-                            else max(0, seconds - r["duration"])
-                        )
+                            datetime.now(timezone.utc)
+                            - datetime.fromisoformat(value["started"])
+                        ).total_seconds()
                 r.update(
                     current=current,
                     duration=max(seconds, r["duration"]),
@@ -563,20 +736,20 @@ def last_load(root, name, targets):
     return None
 
 
-def listing(root, *, editor=False):
+def listing(root):
     with database(root) as db:
         jobs = definitions(db)
     deps = graph(jobs)
     result = []
     for name, item in jobs.items():
         try:
-            changed = Path(item["path"]).read_text() != item["version"]
-        except OSError:
+            changed = utf8_text(Path(item["path"])) != item["version"]
+        except (OSError, ValueError):
             changed = True
         last = next(iter(logs(root, name, latest=True)), None)
         if last:
             last.pop("revision")
-            if not editor and last["status"] != "running":
+            if last["status"] != "running":
                 last.pop("steps", None)
         document = parse(item["version"])
         rule = document.get("run_date")
@@ -590,7 +763,6 @@ def listing(root, *, editor=False):
                 id=name,
                 name=parse(item["version"]).get("name", name),
                 changed=changed,
-                **({"revision": applied(item)} if editor else {}),
                 last=last,
                 next=[k for k, v in deps.items() if name in v],
             )
@@ -614,6 +786,9 @@ def safe_error(message):
     for category in ("Cannot convert value", "Required column"):
         if category in message:
             return category
+    # A stop signal, not a fault of the step.
+    if message == "Interrupted":
+        return message
     # A refused replace_date names dates and counts. Its example row does not.
     if match := re.fullmatch(
         r"((?:No incoming rows for|[0-9]+ incoming rows are not on) [0-9-]{10})"
@@ -650,6 +825,71 @@ def safe_error(message):
     return "Step failed"
 
 
+def mark_checks(steps, results):
+    """A check step is named by no one in the job. Keep the table it guards."""
+    for step in steps.values():
+        if step["type"] == "load" and (parent := step["inputs"][0]) in results:
+            if steps.get(parent, {}).get("type") == "check":
+                results[parent]["check_of"] = step["table"]
+
+
+def step_record(step, value, rule, observed=None):
+    """What history keeps of one step, while the run goes on and after it."""
+    error = value.get("error")
+    account = dict(value.get("account", {}))
+    if "warnings" in account:
+        # Column names are no data, and say what to look at.
+        account["warnings"] = [
+            {f: w[f] for f in ("kind", "columns") if f in w}
+            for w in account["warnings"]
+        ]
+    record = dict(
+        account=account,
+        lineage=value.get("lineage", []),
+        committed=value.get("committed"),
+        checks=[
+            {
+                key: v
+                for key, v in c.items()
+                if key in ("rule", "columns", "ok", "new", "existing")
+            }
+            for c in value.get("checks", [])
+        ],
+        status="failed" if error else value.get("status", "skipped"),
+        outcome=value.get("outcome"),
+        started=value.get("started"),
+        finished=value.get("finished"),
+        blocked_by=value.get("blocked_by"),
+        file_counts={
+            key: len(paths) for key, paths in value.get("files", {}).items()
+        },
+        rows=value.get("rows"),
+        duration=value.get("duration", 0),
+        error=history_error(step, error, rule) if error else None,
+    )
+    record.update(changes(value))
+    if error:
+        record["failure_code"] = value.get("failure_code", "unknown")
+    for field in ("raw", "raw_status", "raw_rows", "snapshot", "check_of"):
+        if field in value:
+            record[field] = value[field]
+    if observed is not None:
+        record["source_schema"] = observed
+    return record
+
+
+def unneeded_steps(steps, results):
+    """A table with no new files drops the steps which lead to it. They have
+    no result, though the run did not leave them behind."""
+    return set().union(
+        *(
+            files.ancestors(steps, k)
+            for k, v in results.items()
+            if v.get("outcome") in ("no_new_files", "already_loaded") and k in steps
+        )
+    ) - set(results)
+
+
 def fixed_date(db, name, doc, run_id, chain, *, state=None):
     """The rule and date of this run, fixed before it reads anything.
 
@@ -674,13 +914,25 @@ def fixed_date(db, name, doc, run_id, chain, *, state=None):
             raise ValueError(
                 "The job gained run_date after this run. Start a new run"
             )
+        chain.handed[name] = stored or state.get("handed_date")
         if not rule:
             return None
-        chain.date = chain.date or stored
         return dict(rule, timezone=state["run_timezone"]), stored
+    # A date goes along the after edges, when the jobs waited for agree.
+    dates = {chain.handed.get(parent) for parent in doc.get("after", [])}
+    inherited = dates.pop() if len(dates) == 1 else None
     if not rule:
+        # A job without a rule shows no date, and hands on what it would have got.
+        first = None
+        if chain.requested:
+            first = db.execute(
+                f"SELECT {HANDED_DATE} AS day FROM runs WHERE job=? AND run_id=?"
+                f" AND {HANDED_DATE} IS NOT NULL ORDER BY rowid LIMIT 1",
+                (name, run_id),
+            ).fetchone()
+        chain.handed[name] = first["day"] if first else inherited
         return None
-    chosen = chain.date
+    chosen = chain.chosen
     if chain.requested:
         # The date of a run ID is the one it first started with.
         row = db.execute(
@@ -695,12 +947,48 @@ def fixed_date(db, name, doc, run_id, chain, *, state=None):
                     "Use a new run ID for another date"
                 )
             chosen = row["day"]
-    day = chosen or run_date.today(rule, chain.now).isoformat()
-    chain.date = chain.date or day
+    day = chosen or inherited or run_date.today(rule, chain.now).isoformat()
+    chain.handed[name] = day
     return rule, day
 
 
-def execute_one(root, item, run_id, results, chain, *, locked=False, on_wait=None):
+def chained(deps, done):
+    """The jobs which a chain runs once these have succeeded, in order."""
+    done, found = set(done), []
+    for k in TopologicalSorter(deps).static_order():
+        if k not in done and deps[k] and set(deps[k]) <= done:
+            found.append(k)
+            done.add(k)
+    return found
+
+
+def left_out(jobs, deps, done, failed, chain):
+    """What a failure keeps from running, and which of it Resume of the failed
+    job does not reach, with the run date the chain would have given."""
+    missed = chained(deps, done | {failed})
+    covered = set(chained(deps, {failed}))
+    handed, by_hand = dict(chain.handed), []
+    for k in missed:
+        doc = parse(jobs[k]["version"])
+        dates = {handed.get(parent) for parent in deps[k]}
+        day = dates.pop() if len(dates) == 1 else None
+        if rule := doc.get("run_date"):
+            with suppress(ValueError):
+                rule = run_date.parse(rule)
+                day = chain.chosen or day or run_date.today(rule, chain.now).isoformat()
+        handed[k] = day
+        if k not in covered:
+            by_hand.append(dict(job=k, date=day if rule else None))
+            covered |= {k, *chained(deps, {k})}
+    return dict(
+        failed=failed,
+        jobs=missed,
+        by_hand=by_hand,
+        transform_only=chain.transform_only,
+    )
+
+
+def execute_one(root, item, run_id, results, chain):
     from . import memory
 
     name = item["id"]
@@ -713,8 +1001,8 @@ def execute_one(root, item, run_id, results, chain, *, locked=False, on_wait=Non
         failure.run_id = run_id
         failure.memory = None
         raise failure from exc
-    guard = nullcontext() if locked else lock(root, name, on_wait=on_wait)
-    with guard, database(root) as live:
+    # The caller holds the lock of this job.
+    with database(root) as live:
         started = datetime.now(timezone.utc).isoformat()
         retry = chain.resume and name == chain.target
         with live:
@@ -725,10 +1013,13 @@ def execute_one(root, item, run_id, results, chain, *, locked=False, on_wait=Non
                     (name,),
                 ).fetchone()
                 require(previous, "No failed run to resume")
-                require(
-                    not chain.requested or previous["run_id"] == chain.requested,
-                    "newer_run",
-                )
+                if chain.requested and previous["run_id"] != chain.requested:
+                    older = live.execute(
+                        "SELECT 1 FROM runs WHERE job=? AND run_id=?",
+                        (name, chain.requested),
+                    ).fetchone()
+                    require(older, f"Unknown run {chain.requested} for {name}")
+                    raise ValueError("newer_run")
                 require(
                     previous["status"] in ("partial", "failed", "interrupted"),
                     "No failed run to resume",
@@ -737,13 +1028,18 @@ def execute_one(root, item, run_id, results, chain, *, locked=False, on_wait=Non
                 row = previous["rowid"]
                 state = json.loads(previous["sources"]).get(recovery.KEY)
                 require(state, "not_kept")
+                state.pop("interrupted", None)
                 require(
-                    "job_file" in state,
-                    "Cannot verify the original job file for this older run. Check loaded tables before starting a new run.",
-                )
-                require(
-                    state["job_file"] == recovery.job_file(root, Path(item["path"])),
+                    state.get("job_file")
+                    == recovery.job_file(root, Path(item["path"])),
                     "source_changed",
+                )
+                # Resume reads as the run did. It cannot become one which
+                # reads no external source.
+                require(
+                    state["transform_only"] or not chain.transform_only,
+                    "This run also read external sources. "
+                    "Resume it without --transform-only",
                 )
                 chain.transform_only = state["transform_only"]
                 rule = fixed_date(live, name, doc, run_id, chain, state=state)
@@ -754,6 +1050,8 @@ def execute_one(root, item, run_id, results, chain, *, locked=False, on_wait=Non
                 state["append_targets"] = append_targets(doc["steps"])
                 if rule:
                     state.update(run_date=rule[1], run_timezone=rule[0]["timezone"])
+                elif day := chain.handed.get(name):
+                    state["handed_date"] = day
                 row = live.execute(
                     "INSERT INTO runs(job,run_id,started,status,duration,steps,sources,revision) VALUES (?,?,?,'running',0,'{}',?,?)",
                     (
@@ -797,42 +1095,36 @@ def execute_one(root, item, run_id, results, chain, *, locked=False, on_wait=Non
                 if sys.exception() is None:
                     check_stop()
                 plan = {}
-                for k in dict.fromkeys([*execution_order, *results]):
+                mark_checks(doc["steps"], results)
+                unneeded = unneeded_steps(doc["steps"], results)
+                for k in dict.fromkeys([*execution_order, *results, *unneeded]):
                     step = steps.get(k, doc["steps"].get(k, {}))
-                    value = results[k]
+                    value = (
+                        dict(outcome="already_loaded")
+                        if k in unneeded
+                        else results[k]
+                    )
                     plan[k] = dict(
                         title=step.get("name") or step.get("table") or k,
-                        **{
-                            f: value.get(f)
-                            for f in (
-                                "status",
-                                "duration",
-                                "started",
-                                "finished",
-                                "rows",
-                                "blocked_by",
-                                "raw",
-                                "raw_status",
-                            )
-                        },
+                        **step_record(step, value, rule, observations.get(k)),
                     )
-                    plan[k]["duration"] = value.get("duration", 0)
-                    plan[k].update(changes(value))
-                    if step.get("save_raw") and not plan[k]["raw"]:
-                        plan[k].update(
-                            raw=step["save_raw"],
-                            raw_status="rawUsed" if chain.transform_only else "rawSaved",
-                        )
-                    if value.get("error"):
-                        plan[k]["error"] = history_error(step, value["error"], rule)
-                        plan[k]["failure_code"] = value.get("failure_code", "unknown")
+                    if step.get("save_raw") and not plan[k].get("raw"):
+                        # The raw table to show while the step runs. What
+                        # happened to it is known only when the step ends.
+                        plan[k]["raw"] = step["save_raw"]
+                        if chain.transform_only:
+                            plan[k]["raw_status"] = "rawUsed"
                 try:
                     with database(root) as db:
                         db.execute(
                             "UPDATE runs SET steps=?,duration=? WHERE rowid=?",
-                            (json.dumps(plan), time.monotonic() - start, row),
+                            (
+                                json.dumps(plan, default=str),
+                                time.monotonic() - start,
+                                row,
+                            ),
                         )
-                except sqlite3.Error:
+                except (sqlite3.Error, StoreError):
                     pass
 
             result = {}
@@ -840,6 +1132,36 @@ def execute_one(root, item, run_id, results, chain, *, locked=False, on_wait=Non
             meter = None
             report = None
             status = "failed"
+
+            def record():
+                """Write how the run ended. Return what its steps said."""
+                mark_checks(doc["steps"], results)
+                unneeded = unneeded_steps(doc["steps"], results)
+                steps = {}
+                for k in dict.fromkeys([*doc.get("steps", {}), *results]):
+                    value = results.get(k, {})
+                    if k in unneeded:
+                        value = dict(outcome="already_loaded")
+                    steps[k] = step_record(
+                        doc["steps"].get(k, {}), value, rule, observations.get(k)
+                    )
+                chain_steps.update(steps)
+                with database(root) as db:
+                    db.execute(
+                        "UPDATE runs SET status=?,duration=?,steps=?,sources=?,memory=? WHERE rowid=?",
+                        (
+                            status,
+                            time.monotonic() - start,
+                            json.dumps(steps, default=str),
+                            json.dumps(
+                                {**result.get("sources", {}), recovery.KEY: state}
+                            ),
+                            json.dumps(report),
+                            row,
+                        ),
+                    )
+
+            chain_steps = {}
             try:
                 try:
                     with connections.project(root), memory.monitor(root) as meter:
@@ -855,13 +1177,14 @@ def execute_one(root, item, run_id, results, chain, *, locked=False, on_wait=Non
                             observations=observations,
                             journal=journal,
                             retry=retry,
+                            job=state["job_file"],
                             parallel=chain.parallel,
                             on_repeat=chain.on_repeat,
                         )
                 finally:
                     if meter is not None:
                         report = meter.report()
-                journal.prune(success=True)
+                journal.prune()
                 result.update(
                     memory=report,
                     tables_loaded=len(state["loaded"]),
@@ -871,8 +1194,12 @@ def execute_one(root, item, run_id, results, chain, *, locked=False, on_wait=Non
                 if rule:
                     result["run_date"] = rule[1]
                 status = "success"
+                # A success which cannot be written is reported like a
+                # failure, with the tables which are loaded.
+                record()
                 return result
             except (Exception, SystemExit, KeyboardInterrupt) as exc:
+                status = "failed"
                 # A catalog can commit and lose the reply, or the SQLite write
                 # can fail. All workers have stopped before we inspect receipts.
                 for k, value in results.items():
@@ -891,10 +1218,6 @@ def execute_one(root, item, run_id, results, chain, *, locked=False, on_wait=Non
                             value["outcome"] = "needs_reconciliation"
                         if k in state["loaded"]:
                             value["committed"] = state["loaded"][k]
-                # A cleanup error must not replace the publication report.
-                # Keep any outstanding receipts for the next sweep.
-                with suppress(OSError, sqlite3.Error):
-                    journal.prune()
                 if state["loaded"]:
                     status = "partial"
                 if isinstance(exc, (KeyboardInterrupt, SystemExit, InterruptedError)):
@@ -908,7 +1231,10 @@ def execute_one(root, item, run_id, results, chain, *, locked=False, on_wait=Non
                                     error="Interrupted",
                                     failure_code="retry_after_restore",
                                 )
-                        elif value.get("status") == "waiting":
+                    name_interruption(results)
+                    state["interrupted"] = True
+                    for value in results.values():
+                        if value.get("status") == "waiting":
                             value["status"] = "skipped"
                     if not isinstance(exc, Exception):
                         raise
@@ -917,7 +1243,10 @@ def execute_one(root, item, run_id, results, chain, *, locked=False, on_wait=Non
                     v["raw"] for v in results.values() if v.get("raw_status") == "rawSaved"
                 ]
                 suffix = f" (Raw tables saved: {', '.join(saved)})" if saved else ""
-                failure = ValueError(f"{loc}: {exc}{suffix}")
+                text = f"{exc}{suffix}"
+                if not isinstance(exc, engine.Several):
+                    text = f"{loc}: {text}"
+                failure = ValueError(text)
                 failure.status = status
                 failure.resume_target = name if name != chain.target else None
                 reason = recovery.reason(root, state)
@@ -936,65 +1265,13 @@ def execute_one(root, item, run_id, results, chain, *, locked=False, on_wait=Non
                     failure.run_date = rule[1]
                 raise failure from exc
             finally:
-                steps = {}
-                for k in dict.fromkeys([*doc.get("steps", {}), *results]):
-                    value = results.get(k, {})
-                    error = value.get("error")
-                    account = dict(value.get("account", {}))
-                    if "warnings" in account:
-                        account["warnings"] = [
-                            {"kind": w["kind"]} for w in account["warnings"]
-                        ]
-                    steps[k] = dict(
-                        account=account,
-                        lineage=value.get("lineage", []),
-                        committed=value.get("committed"),
-                        checks=[
-                            {
-                                key: v
-                                for key, v in c.items()
-                                if key in ("rule", "columns", "ok", "new", "existing")
-                            }
-                            for c in value.get("checks", [])
-                        ],
-                        status="failed" if error else value.get("status", "skipped"),
-                        outcome=value.get("outcome"),
-                        started=value.get("started"),
-                        finished=value.get("finished"),
-                        blocked_by=value.get("blocked_by"),
-                        file_counts={
-                            key: len(paths) for key, paths in value.get("files", {}).items()
-                        },
-                        rows=value.get("rows"),
-                        duration=value.get("duration", 0),
-                        error=history_error(
-                            doc["steps"].get(k, {}), error, rule
-                        )
-                        if error
-                        else None,
-                    )
-                    steps[k].update(changes(value))
-                    if error:
-                        steps[k]["failure_code"] = value.get("failure_code", "unknown")
-                    for field in ("raw", "raw_status", "raw_rows", "snapshot"):
-                        if field in value:
-                            steps[k][field] = value[field]
-                    if k in observations:
-                        steps[k]["source_schema"] = observations[k]
-                with database(root) as db:
-                    db.execute(
-                        "UPDATE runs SET status=?,duration=?,steps=?,sources=?,memory=? WHERE rowid=?",
-                        (
-                            status,
-                            time.monotonic() - start,
-                            json.dumps(steps, default=str),
-                            json.dumps({**result.get("sources", {}), recovery.KEY: state}),
-                            json.dumps(report),
-                            row,
-                        ),
-                    )
-
-                chain.record(name, doc, steps, rule and rule[1])
+                # A history which cannot be written must not take the place of
+                # the report. The row stays running, and the next command reads
+                # from the catalog what happened. After a success this is the
+                # second write, and without a row nothing else is at stake.
+                with suppress(sqlite3.Error, StoreError):
+                    record()
+                chain.record(name, doc, chain_steps, rule and rule[1])
 
 
 # HTTP requests run on daemon threads. Keep the process alive while they
@@ -1065,7 +1342,7 @@ def run(
         chain.requested = run_id
         # One instant, so that jobs which run next agree about today.
         chain.now = datetime.now(timezone.utc)
-        chain.chosen = chain.date = date
+        chain.chosen = date
         chain.target = file_id(root, target) if isinstance(target, Path) else target
         chain.transform_only = transform_only
         success = False
@@ -1114,8 +1391,10 @@ def _run(root, target, run_id, only, results, chain, expected, candidate, on_wai
     with nullcontext() if candidate else lock(root, name, on_wait=on_wait):
         if isinstance(target, Path):
             path = target.resolve()
-            item = dict(id=name, path=str(path), version=path.read_text())
-            return execute_one(root, item, run_id, results, chain, locked=True)
+            item = dict(
+                id=name, path=str(path), version=utf8_text(path)
+            )
+            return execute_one(root, item, run_id, results, chain)
         with database(root) as db:
             jobs = definitions(db)
         require(target in jobs, f"Unknown job {target}")
@@ -1124,7 +1403,12 @@ def _run(root, target, run_id, only, results, chain, expected, candidate, on_wai
         if candidate:
             jobs[target] = candidate
         deps = checked_graph(jobs, target) if candidate else graph(jobs)
-        result = execute_one(root, jobs[target], run_id, results, chain, locked=True)
+        try:
+            result = execute_one(root, jobs[target], run_id, results, chain)
+        except Exception as exc:
+            if not only:
+                exc.not_run = left_out(jobs, deps, set(), target, chain)
+            raise
     run_id = result.get("run_id", run_id)
     done = {target}
     if not only:
@@ -1144,8 +1428,15 @@ def _run(root, target, run_id, only, results, chain, expected, candidate, on_wai
                             "removed" if not current else "dependencies_changed"
                         )
                         continue
-                    result.setdefault("downstream", {})[k] = execute_one(
-                        root, current, run_id, {}, chain, locked=True
-                    )
+                    try:
+                        result.setdefault("downstream", {})[k] = execute_one(
+                            root, current, run_id, {}, chain
+                        )
+                    except Exception as exc:
+                        # The caller ran another job, and must not take this
+                        # failure for one of its own steps.
+                        exc.downstream = k
+                        exc.not_run = left_out(jobs, deps, done, k, chain)
+                        raise
                     done.add(k)
     return result

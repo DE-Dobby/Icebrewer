@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from .state import state_path
+from .state import sqlite_store, state_path, utf8_text
 from . import engine, files
 from .schema import check_schema
 from .pipeline import compile_graph, parse, require
@@ -13,7 +13,10 @@ from .pipeline import compile_graph, parse, require
 def lookup(root, target):
     db = state_path(root.resolve(), "jobs.db")
     require(db.exists(), f"Unknown job {target}")
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+    with (
+        sqlite_store(db),
+        closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn,
+    ):
         check_schema(conn)
         job = conn.execute(
             "SELECT version,path FROM jobs WHERE id=?", (target,)
@@ -25,7 +28,7 @@ def lookup(root, target):
 
 def definition(root, target):
     if isinstance(target, Path):
-        text = target.read_text()
+        text = utf8_text(target)
         base = target.resolve().parent
     else:
         text, path = lookup(root, target)
@@ -96,7 +99,8 @@ def replay(baseline, original, steps, key, data, base, cat, sample=None):
                 )
                 values[k] = sources[k]
                 if k in changed and not s.get("save_raw"):
-                    step = dict(steps[aliases[k]], _text_columns=set(then[k]))
+                    key = aliases[k]
+                    step = files.with_hints({key: steps[key]}, {key: then[k]})[key]
                     values[k] = files.read(step, base, engine.read_file, sample, {})
             case "load" | "check":
                 values[k] = values[deps[0]]

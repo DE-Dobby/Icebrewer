@@ -5,7 +5,8 @@ import os
 import re
 import socket
 import ssl
-from contextlib import closing
+from contextlib import closing, contextmanager, suppress
+from datetime import datetime
 from urllib.parse import unquote, urlsplit
 
 import pyarrow as pa
@@ -14,9 +15,15 @@ from . import memory, run_date
 
 PREFIX = "ICEBREWER_CONNECTION_"
 NAME = r"[a-zA-Z_][a-zA-Z_0-9]*"
+# A SELECT or WITH, which comments may come before.
+SELECTS = re.compile(r"(?is)(?:\s|--[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/)*(select|with)\b")
 DEFAULT_LIMIT = 100_000
 BATCH = 512
 MAX_BYTES = 128 * 1024**2
+TIMEOUT = 30  # seconds to wait for each answer of a server
+# Sockets of the reads under way, and how often stop() has shut them.
+_sockets = set()
+_stops = 0
 
 
 class SourceError(ValueError):
@@ -29,9 +36,21 @@ MESSAGES = {
         "Server refused the connection or is unreachable. Check the service, network and port.",
         "서버에 연결할 수 없어요. 서비스 상태, 네트워크와 포트를 확인하세요.",
     ),
+    "tls": (
+        "TLS failed. Check that the server offers TLS and that its certificate is trusted and names this host.",
+        "TLS 연결에 실패했어요. 서버가 TLS를 지원하는지, 인증서가 신뢰할 수 있고 이 호스트 이름을 담고 있는지 확인하세요.",
+    ),
     "timeout": (
         "Connection or query timed out. Check the network and server load, then retry.",
         "연결 또는 쿼리 시간이 초과됐어요. 네트워크와 서버 부하를 확인한 뒤 다시 시도하세요.",
+    ),
+    "write": (
+        "Icebrewer reads in a read-only transaction and the query tries to write. Remove what writes, such as a call of a function.",
+        "Icebrewer는 읽기 전용 트랜잭션에서 읽는데 쿼리가 쓰려고 해요. 함수 호출처럼 쓰는 부분을 빼 주세요.",
+    ),
+    "denied": (
+        "The user may not open this database, or it does not exist. Check the database name and the user's permissions.",
+        "사용자에게 이 데이터베이스를 열 권한이 없거나 데이터베이스가 없어요. 데이터베이스 이름과 사용자 권한을 확인하세요.",
     ),
     "login": (
         "Login refused. Check the saved credentials and login permissions.",
@@ -59,16 +78,27 @@ def driver_reason(exc):
             break
         arg = exc.args[0] if exc.args else None
         code = arg.get("C") if isinstance(arg, dict) else arg
+        # The drivers wrap these in the error of an unreachable server.
+        if isinstance(exc, ssl.SSLCertVerificationError) or code in (
+            "Server refuses SSL",  # pg8000
+            2026,  # PyMySQL, a server without TLS
+        ):
+            return "tls"
         if isinstance(exc, TimeoutError) or code in ("57014", 1205, 3024):
             return "timeout"
-        if code in ("28P01", "28000", 1045, 1044, 1698):
+        if code in ("28P01", "28000", 1045, 1698):
             return "login"
+        if code == 1044:
+            return "denied"
+        if code in ("25006", 1792):
+            return "write"
         if code in ("3D000", 1049):
             return "missing"
         if (
             isinstance(exc, (ConnectionError, socket.gaierror))
             or getattr(exc, "errno", None) in (errno.ENETUNREACH, errno.EHOSTUNREACH)
-            or code in (2002, 2003, 2005, 2006, 2013, "57P03")
+            or code in (2002, 2003, 2005, 2006, 2013, "57P01", "57P02", "57P03")
+            or code == "network error"  # pg8000, a server which went away
             or str(code).startswith("08")
         ):
             reason = "unreachable"
@@ -126,7 +156,7 @@ def validate(step):
         q = step["query"]
         if (
             not isinstance(q, str)
-            or not re.match(r"(?i)^\s*(select|with)\b", q)
+            or not SELECTS.match(q)
             or ";" in q.strip().removesuffix(";")
             or "/*!" in q
             or re.search(r"(?i)(postgres(ql)?|mysql)://", q)
@@ -178,6 +208,13 @@ def statement(step, dialect):
     try:
         # The parser only needs to see some value where the date goes.
         checked = run_date.replaced(query, "CAST(NULL AS DATE)", dialect)
+        # sqlglot knows no negative scale, which PostgreSQL allows. The server
+        # reads the query as written, and the column is refused by its type.
+        checked = re.sub(
+            r"(?i)\b(numeric|decimal)\s*\(\s*([0-9]+)\s*,\s*-[0-9]+\s*\)",
+            r"\1(\2)",
+            checked,
+        )
         (tree,) = parse(checked, read=dialect)
         if isinstance(tree, (exp.Select, exp.SetOperation)) and not tree.find(
             exp.DML, exp.DDL, exp.Into, exp.Lock, exp.Command
@@ -188,9 +225,12 @@ def statement(step, dialect):
     raise SourceError("Expected one read-only SELECT")
 
 
-def decimal_type(precision, scale):
+def decimal_type(precision, scale, column):
     if not 0 <= scale <= precision <= 76:
-        raise SourceError("Unsupported database type: DECIMAL precision or scale")
+        raise SourceError(
+            f"Unsupported database type: DECIMAL precision or scale in column {column},"
+            " cast to DECIMAL(p,s)"
+        )
     return (pa.decimal128 if precision <= 38 else pa.decimal256)(precision, scale)
 
 
@@ -243,13 +283,17 @@ def pg_type(column, db):
         modifier = column["type_modifier"] - 4
         if modifier < 0:
             raise SourceError(
-                "Unsupported database type: NUMERIC without precision, cast to DECIMAL(p,s)"
+                "Unsupported database type: NUMERIC without precision in column"
+                f" {column['name']}, cast to DECIMAL(p,s)"
             )
-        return decimal_type(modifier >> 16, modifier & 2047)
+        return decimal_type(modifier >> 16, modifier & 2047, column["name"])
     if oid not in PG_TYPES:
         # Resolve extension and user-defined types only when rejecting a column.
         name = db.run("SELECT pg_catalog.format_type(:oid, NULL)", oid=oid)[0][0]
-        raise SourceError(f"Unsupported database type: PostgreSQL {name} ({oid})")
+        raise SourceError(
+            f"Unsupported database type: PostgreSQL {name} ({oid}) in column"
+            f" {column['name']}, cast it in a query or leave it out"
+        )
     return PG_TYPES[oid]
 
 
@@ -260,9 +304,8 @@ def mysql_type(field):
     code = field.type_code
     unsigned = bool(field.flags & FLAG.UNSIGNED)
     if code in (t.DECIMAL, t.NEWDECIMAL):
-        return decimal_type(
-            field.length - (not unsigned) - (field.scale > 0), field.scale
-        )
+        precision = field.length - (not unsigned) - (field.scale > 0)
+        return decimal_type(precision, field.scale, field.name)
     if code == t.BIT:
         return pa.bool_() if field.length == 1 else pa.uint64()
     if code == t.TINY and field.length == 1:
@@ -292,23 +335,33 @@ def mysql_type(field):
     }
     if code not in types:
         name = next((k for k, v in vars(t).items() if v == code), str(code))
-        raise SourceError(f"Unsupported database type: MySQL {name}")
+        raise SourceError(
+            f"Unsupported database type: MySQL {name} in column {field.name},"
+            " cast it in a query or leave it out"
+        )
     return types[code]
 
 
-def array(values, typ):
+def array(values, typ, column):
     if pa.types.is_boolean(typ):
         if any(v is not None and v not in (0, 1) for v in values):
-            raise SourceError("Invalid TINYINT(1) boolean, cast to SIGNED")
+            raise SourceError(
+                f"Invalid TINYINT(1) boolean in column {column}, cast to SIGNED"
+            )
         values = [bool(v) if v is not None else None for v in values]
     if (pa.types.is_date(typ) or pa.types.is_timestamp(typ)) and any(
         isinstance(v, str) for v in values
     ):
-        raise SourceError("Invalid or zero date, use NULLIF or CAST")
+        raise SourceError(
+            f"Invalid or zero date in column {column}, use NULLIF or CAST"
+        )
     try:
         return pa.array(values, type=typ)
     except (pa.ArrowException, ValueError, TypeError, OverflowError):
-        raise SourceError(f"Cannot represent database values as {typ}") from None
+        raise SourceError(
+            f"Cannot represent database values as {typ} in column {column},"
+            " cast it in a query"
+        ) from None
 
 
 def collect(fields, fetch, limit, sample):
@@ -331,7 +384,7 @@ def collect(fields, fetch, limit, sample):
         memory.check()
         batch = pa.RecordBatch.from_arrays(
             [
-                array(values, field.type)
+                array(values, field.type, field.name)
                 for field, values in zip(schema, zip(*rows), strict=True)
             ],
             schema=schema,
@@ -393,19 +446,120 @@ def wrong_column(column):
 PG_DAYS = {1082: "date", 1114: "naive", 1184: "zoned"}
 
 
+def timestamp(text):
+    """Read what PostgreSQL wrote in ISO style, or leave it to be refused.
+
+    pg8000 guesses at other text. It drops the BC of a year before 1, and the
+    seconds which time zones had long ago do not fit its pattern.
+    """
+    if not isinstance(text, str):
+        return text  # NULL, or a level of an array of arrays
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return text
+
+
+def stop():
+    """End the reads which wait in other threads, for Ctrl+C during a job."""
+    global _stops
+    _stops += 1
+    for sock in list(_sockets):
+        with suppress(Exception):
+            sock.shutdown(socket.SHUT_RDWR)
+
+
+@contextmanager
+def stops_reads():
+    try:
+        yield
+    except (KeyboardInterrupt, SystemExit):
+        stop()
+        raise
+
+
+@contextmanager
+def stoppable(db, name, started):
+    # A private name of the driver. Without it only the quick stop is lost.
+    sock = getattr(db, name, None)
+    if sock:
+        _sockets.add(sock)
+    try:
+        if _stops != started:  # stopped while this read was connecting
+            raise InterruptedError("Interrupted")
+        yield
+    finally:
+        _sockets.discard(sock)
+
+
+def abandoned(exc, started):
+    """Whether a read is left while the server may still work on its query."""
+    return (
+        _stops != started
+        or not isinstance(exc, Exception)
+        or driver_reason(exc) == "timeout"
+    )
+
+
+def end_query(options, tls, thread, dialect):
+    """Ask a server to end the query of a connection which nobody reads.
+
+    It goes on otherwise until it has a row to send, and a limit set on the
+    server would also count the time in which the rows of a long read travel.
+    Nothing is said when this fails, since the read has already failed or been
+    stopped.
+    """
+    with suppress(Exception):
+        if dialect == "postgres":
+            from pg8000.native import Connection
+
+            with closing(Connection(**options, timeout=2, ssl_context=tls)) as db:
+                db.run(f"SELECT pg_cancel_backend({int(thread)})")
+        else:
+            import pymysql
+
+            wait = {f"{kind}_timeout": 2 for kind in ("connect", "read", "write")}
+            with (
+                closing(
+                    pymysql.connect(
+                        **options, **wait, ssl=tls, ssl_disabled=not tls
+                    )
+                ) as db,
+                db.cursor() as cursor,
+            ):
+                cursor.execute(f"KILL QUERY {int(thread)}")
+
+
 def postgres(options, query, limit, sample, tls, *, step=None):
     from pg8000.converters import string_array_in
     from pg8000.native import Connection
 
-    with closing(Connection(**options, timeout=30, ssl_context=tls)) as db:
+    started = _stops
+    with (
+        closing(Connection(**options, timeout=TIMEOUT, ssl_context=tls)) as db,
+        stoppable(db, "_usock", started),
+    ):
         # Preserve arbitrary JSON numeric precision and canonical UUID strings.
         for oid in (114, 3802, 2950):
             db.register_in_adapter(oid, str)
         for oid in (199, 3807, 2951):
             db.register_in_adapter(oid, string_array_in)
+        for oid in (1114, 1184):
+            db.register_in_adapter(oid, timestamp)
+        for oid in (1115, 1185):
+            db.register_in_adapter(
+                oid, lambda text: [timestamp(v) for v in string_array_in(text)]
+            )
         db.run("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        backend, left = None, False
         try:
+            backend = db.run("SELECT pg_backend_pid()")[0][0]
             db.run("SET LOCAL TIME ZONE 'UTC'")
+            # Values arrive as text. A server or a role may write them in other
+            # ways: day before month, bytes not in hex, rounded floats.
+            db.run("SET LOCAL DateStyle = 'ISO'")
+            db.run("SET LOCAL bytea_output = 'hex'")
+            db.run("SET LOCAL extra_float_digits = 3")
             params = {}
             if step and "date_column" in step:
                 column = step["date_column"]
@@ -444,8 +598,16 @@ def postgres(options, query, limit, sample, tls, *, step=None):
                 limit,
                 sample,
             )
+        except BaseException as exc:
+            left = abandoned(exc, started)
+            if left:
+                end_query(options, tls, backend, "postgres")
+            raise
         finally:
-            db.run("ROLLBACK")
+            # A busy server would answer a ROLLBACK only after the query.
+            # Closing ends the transaction.
+            if not left:
+                db.run("ROLLBACK")
 
 
 def mysql(options, query, limit, sample, tls, *, step=None):
@@ -455,64 +617,115 @@ def mysql(options, query, limit, sample, tls, *, step=None):
     converters = pymysql.converters.conversions.copy()
     converters[FIELD_TYPE.BIT] = lambda raw: int.from_bytes(raw, "big")
 
-    with closing(
-        pymysql.connect(
-            **options,
-            read_timeout=30,
-            conv=converters,
-            ssl=tls,
-            ssl_disabled=not tls,
-            charset="utf8mb4",
-            cursorclass=pymysql.cursors.SSCursor,
-        )
-    ) as db:
+    started = _stops
+    with (
+        closing(
+            pymysql.connect(
+                **options,
+                read_timeout=TIMEOUT,
+                conv=converters,
+                ssl=tls,
+                ssl_disabled=not tls,
+                charset="utf8mb4",
+                cursorclass=pymysql.cursors.SSCursor,
+            )
+        ) as db,
+        stoppable(db, "_sock", started),
+    ):
         try:
             with db.cursor() as cursor:
-                cursor.execute("SET time_zone = '+00:00'")
-                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                cursor.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
-                cap = min(limit + 1, sample) if sample is not None else limit + 1
-                params = None
-                if step and "date_column" in step:
-                    column = step["date_column"]
-                    cursor.execute(query + " LIMIT 0")
-                    codes = {c.name: c.type_code for c in cursor._result.fields}
-                    cursor.fetchall()
-                    if column not in codes:
-                        missing_column(column)
-                    days = {
-                        FIELD_TYPE.DATE: "date",
-                        FIELD_TYPE.DATETIME: "naive",
-                        FIELD_TYPE.TIMESTAMP: "zoned",
-                    }
-                    if codes[column] not in days:
-                        wrong_column(column)
-                    where, params = day_filter(column, days[codes[column]], "mysql")
-                    query += where
-                elif step:
-                    # Parameters are filled in with %, so the query's own are doubled.
-                    marks = run_date.spans(query, "mysql")
-                    params = [run_date.current().date] * len(marks)
-                    pieces = []
-                    for start, end in reversed(marks):
-                        pieces[:0] = [
-                            "CAST(%s AS DATE)",
-                            query[end:].replace("%", "%%"),
-                        ]
-                        query = query[:start]
-                    query = query.replace("%", "%%") + "".join(pieces)
-                cursor.execute(
-                    f"SELECT * FROM (\n{query}\n) AS icebrewer_source LIMIT {cap}",
-                    *([params] if params else []),
-                )
-                fields = [(c.name, mysql_type(c)) for c in cursor._result.fields]
                 try:
-                    return collect(fields, cursor.fetchmany, limit, sample)
-                finally:
-                    # A killed socket cannot drain an SSCursor. PyMySQL 1.2
-                    # otherwise attempts that drain again in both destructors.
-                    if not db.open:
-                        cursor._result.unbuffered_active = False
+                    cursor.execute("SET time_zone = '+00:00'")
+                    cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                    cursor.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+                    cap = min(limit + 1, sample) if sample is not None else limit + 1
+                    params = None
+                    if step and "date_column" in step:
+                        column = step["date_column"]
+                        cursor.execute(query + " LIMIT 0")
+                        codes = {c.name: c.type_code for c in cursor._result.fields}
+                        cursor.fetchall()
+                        if column not in codes:
+                            missing_column(column)
+                        days = {
+                            FIELD_TYPE.DATE: "date",
+                            FIELD_TYPE.DATETIME: "naive",
+                            FIELD_TYPE.TIMESTAMP: "zoned",
+                        }
+                        if codes[column] not in days:
+                            wrong_column(column)
+                        where, params = day_filter(column, days[codes[column]], "mysql")
+                        query += where
+                    elif step:
+                        # Parameters are filled in with %, so the query's own are doubled.
+                        marks = run_date.spans(query, "mysql")
+                        params = [run_date.current().date] * len(marks)
+                        pieces = []
+                        for start, end in reversed(marks):
+                            pieces[:0] = [
+                                "CAST(%s AS DATE)",
+                                query[end:].replace("%", "%%"),
+                            ]
+                            query = query[:start]
+                        query = query.replace("%", "%%") + "".join(pieces)
+                    source = f"FROM (\n{query}\n) AS icebrewer_source"
+                    args = [params] if params else []
+                    # Wrapped in a SELECT, a query of one row, such as a sum, would
+                    # already run here. 5.7 takes no UNION in parentheses.
+                    try:
+                        cursor.execute(f"(\n{query}\n) LIMIT 0", *args)
+                    except pymysql.ProgrammingError:
+                        cursor.execute(f"SELECT * {source} LIMIT 0", *args)
+                    names = [c.name for c in cursor._result.fields]
+                    singles = {
+                        c.name
+                        for c in cursor._result.fields
+                        if c.type_code == FIELD_TYPE.FLOAT
+                    }
+                    cursor.fetchall()
+                    # MySQL writes a FLOAT with six digits, which gives 16777200 for
+                    # 16777216. As a DOUBLE it writes every digit. Times 1e0 makes
+                    # one also before 8.0.17, which has no CAST to DOUBLE.
+                    select = "*"
+                    if singles:
+                        quoted = {n: "`" + n.replace("`", "``") + "`" for n in names}
+                        select = ", ".join(
+                            f"{q} * 1e0 AS {q}" if n in singles else q
+                            for n, q in quoted.items()
+                        )
+                        if params:
+                            select = select.replace("%", "%%")
+                    cursor.execute(f"SELECT {select} {source} LIMIT {cap}", *args)
+                    fields = [
+                        (c.name, pa.float32() if c.name in singles else mysql_type(c))
+                        for c in cursor._result.fields
+                    ]
+                    try:
+                        return collect(fields, cursor.fetchmany, limit, sample)
+                    finally:
+                        # A killed socket cannot drain an SSCursor. PyMySQL 1.2
+                        # otherwise attempts that drain again in both destructors.
+                        if not db.open:
+                            cursor._result.unbuffered_active = False
+                except BaseException as exc:
+                    if abandoned(exc, started):
+                        # A name which the driver no longer has must not hide
+                        # why the read ended.
+                        with suppress(Exception):
+                            end_query(options, tls, db.thread_id(), "mysql")
+                            # Close without reading the rest of the answer.
+                            if db.open:
+                                db._force_close()
+                            if cursor._result:
+                                cursor._result.unbuffered_active = False
+                    raise
+        except pymysql.MySQLError as exc:
+            # The wrapper around a query refuses what collect() would say.
+            if exc.args[:1] == (1060,):
+                raise SourceError(
+                    "Duplicate column names, use distinct aliases"
+                ) from None
+            raise
         finally:
             if db.open:
                 db.rollback()
@@ -558,7 +771,9 @@ def read(step, sample=None, *, testing=False):
 
     validate(step)
     if dated(step) and not run_date.current():
-        raise SourceError(f"$run_date {run_date.NEEDS_RULE}")
+        # The same words as a run, which reads nothing before it says them.
+        found = "date_column" if "date_column" in step else "$run_date"
+        raise SourceError(f"{found} {run_date.NEEDS_RULE}")
     key = PREFIX + step["connection"].upper()
     saved = None
     if not os.getenv(key):
@@ -567,6 +782,7 @@ def read(step, sample=None, *, testing=False):
             raise SourceError(f"Missing connection variable {key}")
     dialect = None
     category = "settings"
+    started = _stops
     try:
         if saved:
             dialect = saved[0]["kind"]
@@ -601,13 +817,15 @@ def read(step, sample=None, *, testing=False):
             raise
         error = f"Install icebrewer[{dialect}] for this connection"
     except Exception as exc:
+        if _stops != started:
+            raise InterruptedError("Interrupted") from None
         if testing:
             raise
         # Driver exceptions may include the complete DSN, SQL or row contents.
         category = driver_reason(exc)
         error = failure(step["connection"], category)
     failure_error = SourceError(error)
-    if category in ("timeout", "unreachable"):
+    if category in ("timeout", "unreachable", "tls"):
         failure_error.failure_code = "retry_after_restore"
     elif category == "unknown":
         failure_error.failure_code = "unknown"

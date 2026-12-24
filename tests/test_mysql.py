@@ -2,6 +2,8 @@
 
 import json
 import os
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -155,3 +157,82 @@ def test_tls(mysql, monkeypatch, mode):
     monkeypatch.setattr(database, "collect", probe)
     result = read("SELECT 1 AS id")
     assert result["id"][0].as_py() == 1
+
+
+def test_float_keeps_every_digit(mysql):
+    with mysql.cursor() as cur:
+        cur.execute(
+            "CREATE TABLE singles(`a``%` float, b float(10,2), c double, d int)"
+        )
+        cur.execute("INSERT INTO singles VALUES(16777216, 1234567.89, 0.1, 1)")
+        cur.execute("INSERT INTO singles VALUES(NULL, NULL, NULL, 2)")
+    data = read("SELECT * FROM singles ORDER BY d")
+    assert data.schema.types == [pa.float32(), pa.float32(), pa.float64(), pa.int32()]
+    assert [list(row.values()) for row in data.to_pylist()] == [
+        [16777216.0, 1234567.875, 0.1, 1],
+        [None, None, None, 2],
+    ]
+
+
+@pytest.mark.parametrize("names", ["1 AS id, 2 AS id", "1 AS id, 2 AS ID"])
+def test_duplicate_names(mysql, names):
+    with pytest.raises(database.SourceError, match="Duplicate column names"):
+        read("SELECT " + names)
+
+
+def test_untrusted_certificate(mysql, monkeypatch):
+    key = "ICEBREWER_CONNECTION_LIVE"
+    monkeypatch.setenv(key, os.environ[key] + "?sslmode=verify-full")
+    monkeypatch.delenv("SSL_CERT_FILE")
+    with pytest.raises(database.SourceError, match=r"\(live\)\. TLS failed\."):
+        read("SELECT 1 AS id")
+
+
+def running(mysql):
+    with mysql.cursor() as cur:
+        cur.execute(
+            "SELECT COUNT(*) FROM information_schema.processlist"
+            " WHERE command='Query' AND info LIKE '%BENCHMARK%'"
+            " AND id<>CONNECTION_ID()"
+        )
+        return cur.fetchone()[0]
+
+
+# A query which computes does not notice that its client has left.
+BUSY = "SELECT BENCHMARK(1000000000, MD5(1)) AS a"
+
+
+def test_timeout_ends_the_query_on_the_server(mysql, monkeypatch):
+    monkeypatch.setattr(database, "TIMEOUT", 2)
+    with pytest.raises(database.SourceError, match="timed out"):
+        read(BUSY)
+    time.sleep(1)
+    assert running(mysql) == 0
+
+
+def test_stop_ends_a_read_in_another_thread(mysql):
+    seen = []
+
+    def waiting():
+        try:
+            read(BUSY)
+        except BaseException as exc:
+            seen.append(exc)
+
+    thread = threading.Thread(target=waiting, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if running(mysql):
+            break
+        time.sleep(0.1)
+    database.stop()
+    thread.join(5)
+    assert not thread.is_alive() and type(seen[0]) is InterruptedError
+    time.sleep(1)
+    assert running(mysql) == 0
+
+
+def test_a_query_of_one_row_runs_once(mysql):
+    started = time.monotonic()
+    assert read("SELECT SLEEP(2) AS a")["a"].to_pylist() == [0]
+    assert time.monotonic() - started < 3.5

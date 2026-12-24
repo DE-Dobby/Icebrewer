@@ -25,7 +25,7 @@ Icebrewer는 클러스터를 운영하지 않고 파일이나 데이터베이스
 들어가는 데이터를 혼자 다루는 분석가와 엔지니어에게 잘 맞아요. 변환은 DataFusion이,
 테이블 쓰기는 PyIceberg가 맡아요.
 
-0.1.0은 알파 버전이에요. 0.x 버전 사이에는 명령줄 옵션, 출력 형식, 편집기와 동작이 바뀔 수 있지만
+0.1.1은 알파 버전이에요. 0.x 버전 사이에는 명령줄 옵션, 출력 형식, 편집기와 동작이 바뀔 수 있지만
 버전 1 YAML은 계속 읽어요([호환성](docs/maintenance.ko.md)).
 [GitHub 이슈](https://github.com/DE-Dobby/Icebrewer/issues/new/choose)로 의견을 보내 주세요.
 

@@ -141,7 +141,7 @@
 <script>
 function phase(step) {
   if (step.outcome==="no_new_files")return "no_new_files";
-  if (step.status==="skipped") return "already";
+  if (step.status==="skipped") return step.outcome==="already_loaded" ? "already" : "skipped";
   return ["success","done"].includes(step.status)?"ok":step.status;
 }
 function stepReady(step) {
@@ -149,7 +149,8 @@ function stepReady(step) {
 }
 function phaseLabel(step) {
   if (step.outcome==="no_new_files")return statusText.no_new_files;
-  if (step.status==="skipped") return "@@stepAlreadyDone@@";
+  // Only a resumed run skips a step as done. A stopped one never reached it.
+  if (step.status==="skipped") return step.outcome==="already_loaded" ? "@@stepAlreadyDone@@" : "@@notStarted@@";
   if (step.status==="blocked" && step.blocked_by)
     return "@@blockedByStep@@".replace("{step}",()=>N[step.blocked_by]?.n||step.blocked_by);
   return statusText[step.status]||"";
@@ -162,7 +163,7 @@ function tableSummary(run) {
     summary+" · "+run.published_tables.join(", ") : summary;
 }
 const resumeReasons={
-    legacy_file:"@@resumeLegacy@@", different_file:"@@resumeDifferent@@",
+    different_file:"@@resumeDifferent@@",
     newer_run:"@@resumeNewer@@", source_changed:"@@resumeSource@@",
     timezone_changed:"@@resumeTimezone@@",
     upstream_changed:"@@resumeUpstream@@", kept_data_missing:"@@resumeMissing@@",
@@ -517,7 +518,7 @@ function initStudio(){
   $("switchView").onclick=()=>{fromFinder=false;expanded=!expanded;draw();if(expanded){fit();if(sel)show(sel)}};
   $("findStep").oninput=studio;
   $("findStep").onkeydown=e=>{
-    if(e.key!=="Enter"||e.isComposing)return;
+    if(e.key!=="Enter"||composing(e))return;
     if($("overview").hidden){
       const k=findSteps()[0];
       if($("findStep").value&&k){e.preventDefault();pickFound(k)}

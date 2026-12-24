@@ -1,9 +1,11 @@
 """Per-run process memory budget. Native calls can overshoot between checks."""
 
+import ctypes
 import fcntl
 import gc
 import os
 import re
+import sys
 import threading
 import traceback
 from contextlib import contextmanager
@@ -24,6 +26,32 @@ _running = _counting = 0
 _yields = ContextVar("yields_to_runs", default=False)
 # A run does not wait longer than this for a count to reach its next check.
 _GIVE_WAY = 60
+# macOS keeps memory which was given back in the resident size of a process
+# until the kernel needs the pages. A meter which starts alone takes what has
+# piled up since the first one as idle, and meters beside it use the same.
+_idle_lock = threading.Lock()
+_meters = _idle = _first_in_use = 0
+_first = None
+
+
+class _Heap(ctypes.Structure):
+    _fields_ = [
+        ("blocks", ctypes.c_uint),
+        ("in_use", ctypes.c_size_t),
+        ("most", ctypes.c_size_t),
+        ("reserved", ctypes.c_size_t),
+    ]
+
+
+def _in_use():
+    """Bytes held now by macOS malloc and Arrow, on whatever pages they are."""
+    import pyarrow as pa
+
+    heap = _Heap()
+    ctypes.CDLL(None).malloc_zone_statistics(None, ctypes.byref(heap))
+    return heap.in_use + pa.total_allocated_bytes()
+
+
 _UNITS = {"mb": 10**6, "gb": 10**9, "mib": 2**20, "gib": 2**30}
 
 
@@ -37,7 +65,7 @@ def total_memory(base=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup
         base / "memory.limit_in_bytes",
     }
     try:
-        lines = membership.read_text().splitlines()
+        lines = membership.read_text(encoding="utf-8").splitlines()
     except OSError:
         lines = []
     for line in lines:
@@ -56,7 +84,7 @@ def total_memory(base=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup
             files.add(path / name)
     for path in files:
         try:
-            value = int(path.read_text())
+            value = int(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if value > 0:
@@ -100,7 +128,7 @@ def settings(root, *, save=False, value=None, expected=None):
         parse(value, total)
         path.parent.mkdir(parents=True, exist_ok=True)
         value = "auto" if value.strip().lower() == "auto" else value.strip()
-        with state_path(root, "memory.lock").open("a") as lock:
+        with state_path(root, "memory.lock").open("a", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if expected is not None and expected != digest(content(path)):
                 raise Changed("stateChanged")
@@ -174,11 +202,32 @@ def yielding():
             _gate.notify_all()
 
 
+@contextmanager
+def _sharing_idle():
+    global _meters, _idle, _first, _first_in_use
+    with _idle_lock:
+        if not _meters:
+            current = psutil.Process().memory_info().rss
+            if _first is None:
+                _first = current
+                if sys.platform == "darwin":
+                    _first_in_use = _in_use()
+            # Linux gives freed large blocks back, and what stays there is not
+            # the kernel's to take: counting less could end a container.
+            _idle = max(0, current - _first) if sys.platform == "darwin" else 0
+        _meters += 1
+    try:
+        yield
+    finally:
+        with _idle_lock:
+            _meters -= 1
+
+
 class Meter:
     def __init__(self, limit):
         self.limit = limit
         self.process = psutil.Process()
-        self.peak = self.process.memory_info().rss
+        self.peak = self.resident()
         self.latest = self.peak_step = None
         self.width = 1
         self.previous_peak = (0, None)
@@ -187,14 +236,30 @@ class Meter:
         self.commit_lock = threading.Lock()
         self.staged = {}
         self.published = []
+        # What the job calls the steps whose keys nobody wrote.
+        self.names = {}
 
     @property
     def step(self):
         return _name.get() or self.latest
 
+    def resident(self):
+        """The resident size which the limit is about: without what is idle."""
+        global _idle
+        current = self.process.memory_info().rss
+        with _idle_lock:
+            if not _idle:
+                return current
+            # Pages the kernel has taken back are not idle any more.
+            _idle = min(_idle, max(0, current - _first))
+            idle = _idle
+        # New data on idle pages does not make the process larger, so what is
+        # in use counts too.
+        return max(current - idle, _first + _in_use() - _first_in_use)
+
     def sample(self):
         with self.lock:
-            current = self.process.memory_info().rss
+            current = self.resident()
             if current > self.peak:
                 self.peak, self.peak_step = current, self.step
             return current
@@ -209,7 +274,7 @@ class Meter:
         self.width = 1
         with self.lock:
             self.previous_peak = (self.peak, self.peak_step)
-            self.peak = self.process.memory_info().rss
+            self.peak = self.resident()
 
     def report(self):
         peak, step = max(
@@ -218,7 +283,7 @@ class Meter:
         return dict(peak_bytes=peak, limit_bytes=self.limit, peak_step=step)
 
     def exceeded(self):
-        message = f"Memory limit {self.limit} bytes reached at {self.step or 'startup'}"
+        message = f"Memory limit {self.limit} bytes reached at {self.names.get(self.step, self.step) or 'startup'}"
         if self.published:
             message += ". Already published " + ", ".join(self.published)
         raise LimitExceeded(message)
@@ -229,25 +294,32 @@ def monitor(root):
     if (meter := _active.get()) is not None:
         yield meter
         return
-    meter = Meter(settings(root)["limit_bytes"])
-    token = _active.set(meter)
-    label = _name.set(None)
-    watcher = threading.Thread(target=meter.watch, daemon=True)
-    watcher.start()
-    try:
-        yield meter
-    finally:
-        meter.stop.set()
-        watcher.join()
-        _active.reset(token)
-        _name.reset(label)
-        # Only transaction-private files whose commit has never started.
-        for outputs in meter.staged.values():
-            for io, location in outputs:
-                try:
-                    io.delete(location)
-                except OSError:
-                    pass
+    limit = settings(root)["limit_bytes"]
+    with _sharing_idle():
+        meter = Meter(limit)
+        token = _active.set(meter)
+        label = _name.set(None)
+        watcher = threading.Thread(target=meter.watch, daemon=True)
+        watcher.start()
+        try:
+            yield meter
+        finally:
+            meter.stop.set()
+            watcher.join()
+            _active.reset(token)
+            _name.reset(label)
+            # Only transaction-private files whose commit has never started.
+            for outputs in meter.staged.values():
+                for io, location in outputs:
+                    try:
+                        io.delete(location)
+                    except OSError:
+                        pass
+
+
+def call_steps(names):
+    if meter := _active.get():
+        meter.names = names
 
 
 def step(name):
@@ -423,7 +495,7 @@ def parallel(root, *, save=False, value=None, expected=None):
     if save:
         count = parse_count(value)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with state_path(root, "parallel.lock").open("a") as lock:
+        with state_path(root, "parallel.lock").open("a", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if expected is not None and expected != digest(content(path)):
                 raise Changed("stateChanged")

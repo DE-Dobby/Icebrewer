@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import drafts, jobs, resume, run_date
 from .pipeline import compile_graph, parse
+from .state import utf8_text
 
 HISTORY = 7
 FAILED = ("failed", "partial", "interrupted")
@@ -124,6 +125,8 @@ def latest(row, steps, sources):
         uncertain = [state["targets"][k] for k in state.get("uncertain", [])]
         if uncertain:
             last["needs_reconciliation"] = uncertain
+        if state.get("interrupted"):
+            last["interrupted"] = True
     if last["status"] == "running":
         seconds = (
             datetime.now(timezone.utc) - datetime.fromisoformat(last["started"])
@@ -209,8 +212,8 @@ def listing(root):
     for name, item in registered.items():
         path = Path(item["path"])
         try:
-            changed = path.read_text() != item["version"]
-        except OSError:
+            changed = utf8_text(path) != item["version"]
+        except (OSError, ValueError):
             changed = True
         title = described[name][0]
         rule = None

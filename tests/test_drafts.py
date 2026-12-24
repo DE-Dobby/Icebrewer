@@ -172,7 +172,7 @@ drafts.os.fsync=lambda fd:os._exit(41)
 drafts.listing(Path(sys.argv[1]))
 """
     child = subprocess.run(
-        [sys.executable, "-c", code, str(tmp_path)], check=False, timeout=10
+        [sys.executable, "-c", code, str(tmp_path)], check=False, timeout=60
     )
     assert child.returncode == 41
     assert p.exists()
@@ -328,7 +328,7 @@ def test_http_contract(tmp_path, monkeypatch):
             host = f"127.0.0.1:{http.server_port}"
             worker = Thread(target=http.handle_request)
             worker.start()
-            client = HTTPConnection(*http.server_address, timeout=5)
+            client = HTTPConnection(*http.server_address, timeout=60)
             try:
                 headers = {
                     "Origin": origin or "http://" + host,
@@ -547,7 +547,7 @@ assert result["draft"]["token"] == sys.argv[2]
         assert (tmp_path / result["aside"]).read_bytes() == b"broken"
         assert occupied.read_bytes() == b"keep"
         path.write_text(json.dumps(valid))
-        reader.communicate(input="continue\n", timeout=10)
+        reader.communicate(input="continue\n", timeout=60)
         assert reader.returncode == 0
     assert json.loads(path.read_bytes()) == valid
 

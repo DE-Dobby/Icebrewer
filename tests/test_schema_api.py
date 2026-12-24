@@ -2,7 +2,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from icebrewer import database, engine, server, source_schema, storage
+from icebrewer import database, engine, i18n, memory, server, source_schema, storage
+from icebrewer.i18n import translate_error
 
 
 def describe(root, steps, key, observed=None):
@@ -118,3 +119,22 @@ def test_database_table_metadata_only(tmp_path, monkeypatch):
     assert describe(tmp_path, {"a": step}, "a")["columns"] == [
         {"name": "number", "type": "int64"}
     ]
+
+
+def test_the_memory_limit_stops_a_lookup_and_is_said(tmp_path):
+    (tmp_path / "a.csv").write_text("id\n1\n")
+    steps = dict(rows=dict(type="file", path="a.csv"))
+    # Below what this process holds already, so that the first read stops.
+    with memory.override("1MB"):
+        stopped = describe(tmp_path, steps, "rows")
+    assert stopped["error"].startswith("Memory limit 1000000 bytes reached at rows")
+    said = translate_error(stopped["error"], "ko")
+    assert "메모리 한도" in said and "rows" in said
+    # Nothing is left behind for the next one.
+    assert describe(tmp_path, steps, "rows")["columns"][0]["name"] == "id"
+
+
+def test_an_unreadable_file_still_gives_no_reason(tmp_path):
+    (tmp_path / "a.csv").write_text('id\n"secret cell\n')
+    error = describe(tmp_path, dict(rows=dict(type="file", path="a.csv")), "rows")
+    assert error["error"] == i18n.strings("en")["noFileSchema"]

@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import pyarrow as pa
 import pytest
 
-from icebrewer import database, files, jobs, storage
+from icebrewer import database, files, jobs, resume, storage
 
 
 def trial(root, seed, patch):
@@ -125,7 +125,10 @@ def trial(root, seed, patch):
         ) as exc:
             run(initial)
         assert len(exc.value.loaded) == count - 1
-    reject = mode in (0, 1, 2, 7)
+    reject = mode in (0, 1, 2)
+    if mode == 7:
+        # Its raw copy was never saved, so the query runs again.
+        values["db"] = [66]
     if mode in (0, 1):
         write("c.part.csv", 77)
     if mode == 2:
@@ -381,7 +384,7 @@ def test_duplicate_outcomes(tmp_path, monkeypatch, rename):
         assert ids(tmp_path) == [2, 1]
 
 
-def test_lost_raw(tmp_path, monkeypatch):
+def test_raw_copy_never_saved_is_read_again(tmp_path, monkeypatch):
     source = {"x": {"connection": "local", "table": "users", "save_raw": "d.raw"}}
     monkeypatch.setattr(database, "read", lambda *_: pa.table({"id": [1]}))
 
@@ -392,9 +395,31 @@ def test_lost_raw(tmp_path, monkeypatch):
         patch.setattr(storage, "publish", fail)
         with pytest.raises(ValueError, match="lost staging"):
             graph(tmp_path, source)
-    monkeypatch.setattr(database, "read", lambda *_: pytest.fail("query repeated"))
-    with pytest.raises(ValueError, match="source_changed"):
-        graph(tmp_path, source, retry=True)
+    monkeypatch.setattr(database, "read", lambda *_: pa.table({"id": [2]}))
+    graph(tmp_path, source, retry=True)
+    assert ids(tmp_path) == [2]
+
+
+def test_saved_raw_copy_is_used_when_the_stop_came_before_its_record(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "in.csv").write_text("id\n7\n")
+    source = {"x": {"path": "in.csv", "save_raw": "d.raw"}}
+    pin = resume.Journal.pin
+
+    def stop(self, k, **values):
+        if "snapshot" in values:
+            raise OSError("stopped")
+        pin(self, k, **values)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(resume.Journal, "pin", stop)
+        with pytest.raises(ValueError, match="stopped"):
+            graph(tmp_path, source)
+    (tmp_path / "in.csv").write_text("id\n8\n")
+    graph(tmp_path, source, retry=True)
+    assert ids(tmp_path) == [7]
+    assert ids(tmp_path, "d.raw") == [7]
 
 
 def test_pin_raw_without_access_to_original_file(tmp_path):
@@ -521,10 +546,7 @@ def test_physical_parent_raw_owner(tmp_path):
     assert ids(tmp_path, "d.raw") == [1]
 
 
-@pytest.mark.parametrize("legacy", [True, False])
-def test_db_owner_upgrade(tmp_path, monkeypatch, legacy):
-    from icebrewer import raw
-
+def test_db_owner_spellings(tmp_path, monkeypatch):
     seq = iter([1, 2])
     monkeypatch.setattr(database, "read", lambda *_: pa.table({"id": [next(seq)]}))
     src = {
@@ -533,10 +555,7 @@ def test_db_owner_upgrade(tmp_path, monkeypatch, legacy):
         "row_limit": 100000,
         "save_raw": "d.raw",
     }
-    with monkeypatch.context() as patch:
-        if legacy:
-            patch.setattr(raw, "owner_settings", lambda step, root: [step])
-        graph(tmp_path, {"x": src})
+    graph(tmp_path, {"x": src})
     src.pop("row_limit")
     src["query"] = "SELECT id FROM t"
     graph(tmp_path, {"x": src})

@@ -117,12 +117,27 @@ def check_files(root, req, records, previous):
                 raise ValueError("source_changed")
 
 
+def undelivered(entry):
+    """Whether the run stopped before any step received what this read got.
+
+    A read is marked so until its raw snapshot or its kept copy is recorded,
+    and only then handed on.
+    """
+    return entry.get("lost") == "unrecorded"
+
+
 def lookup(state, steps, needed, root, cat=None):
     """Resolve only earlier attempts. Never share reads between running steps."""
-    prior = [
-        (r["step"], r["request"], state["inputs"][r["outcome"]])
-        for r in state["receipts"]
-    ]
+    used = set().union(
+        *(files.ancestors(steps, k) for k in loaded_steps(state, steps))
+    )
+    prior = []
+    for r in state["receipts"]:
+        entry = state["inputs"][r["outcome"]]
+        if not undelivered(entry):
+            prior.append((r["step"], r["request"], entry))
+        elif r["step"] in used:
+            raise ValueError("source_changed")
     selected = {}
     for k in needed:
         req = request(root, steps, k)
@@ -190,25 +205,24 @@ def in_order(step):
     return {**step, **found} if found else step
 
 
-def signature(steps, k, *, legacy=False):
+def signature(steps, k):
     branch = {a: steps[a] for a in files.ancestors(steps, k)}
-    if not legacy:
-        # Table options act only when a table is created, so a loaded target
-        # stays loaded when they change.
-        display = {
-            "name",
-            "title",
-            "notes",
-            "x",
-            "y",
-            "position",
-            "language",
-            "table_options",
-        }
-        branch = {
-            a: {key: v for key, v in step.items() if key not in display}
-            for a, step in branch.items()
-        }
+    # Table options act only when a table is created, so a loaded target
+    # stays loaded when they change.
+    display = {
+        "name",
+        "title",
+        "notes",
+        "x",
+        "y",
+        "position",
+        "language",
+        "table_options",
+    }
+    branch = {
+        a: {key: v for key, v in step.items() if key not in display}
+        for a, step in branch.items()
+    }
     branch = {a: in_order(step) for a, step in branch.items()}
     if steps[k]["type"] != "load":
         return digest(branch)
@@ -230,26 +244,8 @@ def loaded_steps(state, steps):
         key = by_table.get(state["targets"][old])
         if key is None:
             raise ValueError("upstream_changed")
-        saved = state["signatures"][old]
-        if saved not in (signature(steps, key), signature(steps, key, legacy=True)):
-            # Older receipts hashed generated IDs as well. Reconstruct those
-            # IDs only when the full old branch hash can be verified.
-            branch = {a: steps[a] for a in files.ancestors(steps, key)}
-            load = branch.pop(key)
-            parent = load["inputs"][0]
-            if steps[parent]["type"] == "check":
-                check = branch.pop(parent)
-                # Several destinations can have the same check. Verify both
-                # hashes before accepting any candidate generated name.
-                if not any(
-                    v == digest({**branch, k: check})
-                    and saved
-                    == digest({**branch, k: check, old: dict(load, inputs=[k])})
-                    for k, v in state["signatures"].items()
-                ):
-                    raise ValueError("upstream_changed")
-            elif digest({**branch, old: load}) != saved:
-                raise ValueError("upstream_changed")
+        if state["signatures"][old] != signature(steps, key):
+            raise ValueError("upstream_changed")
         loaded[key] = rows
     return loaded
 
@@ -418,8 +414,11 @@ def reason(root, state, steps=None, source_root=None, *, replay=None, cat=None):
         if replay is not None:
             replay.update(inputs)
     for entry in inputs.values():
+        # Such a read is made again. A raw snapshot it left is used instead.
+        if undelivered(entry):
+            continue
         if entry.get("lost"):
-            return "source_changed" if entry["lost"] == "unrecorded" else "not_kept"
+            return "not_kept"
         if "file" in entry and "checksum" not in entry:
             return "not_kept"
         if "checksum" in entry:
@@ -428,39 +427,24 @@ def reason(root, state, steps=None, source_root=None, *, replay=None, cat=None):
                     return "kept_data_missing"
             except (OSError, ValueError, KeyError):
                 return "kept_data_missing"
-        elif "stamp" in entry:
-            return "kept_data_missing"
     return None
 
 
 def reconcile(cat, state, run_id, only=None):
     """A catalog commit can win the race with a crash before SQLite is updated."""
+    job = state.get("job_file")
     for k, name in state["targets"].items():
         if only is not None and only != k:
             continue
         table = cat.load_table(name) if cat.table_exists(name) else None
-        snap = (
-            next(
-                (
-                    s
-                    for s in reversed(storage.published(table))
-                    if s and s.summary and s.summary.get("run-id") == run_id
-                ),
-                None,
-            )
-            if table
-            else None
-        )
-        if snap or (table and files.noop_key(run_id) in table.properties):
-            summary = (
-                snap.summary
-                if snap
-                else json.loads(table.properties[files.noop_key(run_id)])
-            )
+        snap = files.run_snapshot(table, run_id, job) if table else None
+        record = None if snap or not table else files.noop(table, run_id, job)
+        if snap or record is not None:
+            summary = snap.summary if snap else record
             if counts := storage.changes(summary):
                 state.setdefault("changes", {})[name] = counts
             if k not in state["loaded"]:
-                total = summary.get("total-records")
+                total = storage.stored_rows(snap) if snap else None
                 state["loaded"][k] = (
                     int(total)
                     if total is not None
@@ -510,7 +494,7 @@ class Journal:
         state.pop("uncertain", None)
         loaded = loaded_steps(state, self.steps)
         if time.time() - state["created"] > TTL:
-            self.prune(success=True)
+            self.prune()
             raise ValueError("expired")
         if error := reason(
             self.root, state, self.steps, self.source_root, replay=self.replay, cat=cat
@@ -524,33 +508,34 @@ class Journal:
         self.save()
         if not state["targets"]:
             return self.steps
-        needed = self.needed()
+        needed = required(self.steps, state["loaded"])
         for k, s in self.steps.items():
             if k not in needed:
-                results[k] = dict(status="skipped")
+                # Done before, which sets it apart from a step never reached.
+                results[k] = dict(status="skipped", outcome="already_loaded")
                 if k in state["loaded"]:
                     results[k].update(
                         table=s["table"],
                         rows=state["loaded"][k],
                         committed=state["loaded"][k],
-                        outcome="already_loaded",
                         **state.get("changes", {}).get(s["table"], {}),
                     )
         return {k: s for k, s in self.steps.items() if k in needed}
 
-    def needed(self, loaded=None):
-        if loaded is None:
-            loaded = self.state["loaded"]
-        return required(self.steps, loaded)
+    def prune(self):
+        # Only after success: until then a repair can reuse any previously
+        # read place, even after all its former consumers have committed.
+        for k, e in list(self.state["inputs"].items()):
+            discard(self.root, e)
+            del self.state["inputs"][k]
+            self.save()
 
-    def prune(self, success=False):
-        # A repair can reuse any previously read place, even after all its
-        # former consumers have committed.
-        if success:
-            for k, e in list(self.state["inputs"].items()):
-                discard(self.root, e)
-                del self.state["inputs"][k]
-                self.save()
+    @serialized
+    def already_loaded(self, cat, k, run_id):
+        """A table which holds this run from an earlier attempt counts as loaded."""
+        if k in self.state["targets"]:
+            reconcile(cat, self.state, run_id, only=k)
+            self.save()
 
     @serialized
     def loaded(self, k, rows):

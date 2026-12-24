@@ -10,7 +10,6 @@
 .combineHow span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;text-align:center}
 .combinePair{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto;gap:6px;align-items:center}
 .combinePair .sfCombo small{display:none}
-.combineType{color:var(--mu);font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .combineNames{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto;gap:6px;color:var(--mu);font-size:12px}
 .combineNames span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #ins .combineNames .fieldError.need{min-height:0}
@@ -110,19 +109,71 @@ function combineInputs(key,load){
 }
 
 const combineStrings=["string","large_string","string_view"];
-// The engine's rule for join keys.
-const combineJoins=(a,b)=>a===b||/^int\d+$/.test(a)&&/^int\d+$/.test(b)||combineStrings.includes(a)&&combineStrings.includes(b);
-// The engine's rule for union columns: the wider type, or nothing.
-function combineWider(a,b){
+const combineBinaries=["binary","large_binary","binary_view"];
+const combineUnits=["s","ms","us","ns"];
+// A list, struct or map type: its kind and the [name, type] of what it holds.
+function combineNested(type){
+  const found=type.match(/^(?:large_|fixed_size_)?(list(?:_view)?|struct|map)<(.*)>(?:\[\d+\])?$/);
+  if(!found)return;
+  const parts=[""];
+  let depth=0;
+  for(const c of found[2]){
+    if("<([".includes(c))depth++;
+    else if(">)]".includes(c))depth--;
+    if(c===","&&!depth)parts.push("");
+    else parts[parts.length-1]+=c;
+  }
+  return {kind:found[1],fields:parts.map(part=>part.trim().match(/^(?:([^<:]*): )?(.*?)(?: not null)?$/).slice(1))};
+}
+// The engine's rule for union columns (combine.wider): the type, or nothing.
+// Without numbers, whole numbers, fractions and dates stay apart, as in join keys.
+function combineWider(a,b,numbers=true){
+  const plain=t=>t.match(/^dictionary<values=(.+), indices=\w+, ordered=\d>$/)?.[1]??t;
+  a=plain(a);b=plain(b);
   if(a===b||b==="null"||b==="unknown")return a;
   if(a==="null"||a==="unknown")return b;
-  const bits=t=>t==="float"?32:t==="double"?64:t==="halffloat"?16:Number(t.match(/\d+/)?.[0]);
-  for(const family of [/^int\d+$/,/^uint\d+$/,/^(halffloat|float|double)$/])
-    if(family.test(a)&&family.test(b))return bits(a)>=bits(b)?a:b;
-  const decimal=/^decimal\d*\((\d+), (-?\d+)\)$/, x=a.match(decimal), y=b.match(decimal);
-  if(x&&y&&x[2]===y[2])return Number(x[1])>=Number(y[1])?a:b;
-  return combineStrings.includes(a)&&combineStrings.includes(b)?"large_string":null;
+  const x=a.match(/^(u?)int(\d+)$/), y=b.match(/^(u?)int(\d+)$/);
+  if(x&&y){
+    if(x[1]===y[1])return Number(x[2])>=Number(y[2])?a:b;
+    const [signed,unsigned]=x[1]?[y,x]:[x,y];
+    return "int"+Math.min(64,Math.max(Number(signed[2]),2*Number(unsigned[2])));
+  }
+  const floats={halffloat:16,float:32,double:64};
+  if(a in floats&&b in floats)return floats[a]>=floats[b]?a:b;
+  const decimal=/^decimal\d*\((\d+), (-?\d+)\)$/, m=a.match(decimal), n=b.match(decimal);
+  if(m&&n&&m[2]===n[2])return Number(m[1])>=Number(n[1])?a:b;
+  const stamp=/^timestamp\[(\w+)(?:, tz=(.+))?\]$/, s=a.match(stamp), u=b.match(stamp);
+  if(numbers){
+    if(a in floats&&y||b in floats&&x)return "double";
+    if(/^date/.test(a)&&u&&!u[2])return b;
+    if(/^date/.test(b)&&s&&!s[2])return a;
+    // How many digits it needs depends on the values.
+    if(m&&(n||y||b in floats))return a;
+    if(n&&(x||a in floats))return b;
+  }
+  if(combineStrings.includes(a)&&combineStrings.includes(b))return "large_string";
+  if(combineBinaries.includes(a)&&combineBinaries.includes(b))return "large_binary";
+  if(/^date/.test(a)&&/^date/.test(b))return "date32[day]";
+  const finest=(...units)=>combineUnits[Math.max(...units.map(v=>combineUnits.indexOf(v)))];
+  if(s&&u){
+    if(!s[2]!==!u[2])return null;
+    const zone=s[2]?", tz="+(s[2]===u[2]?s[2]:"UTC"):"";
+    return "timestamp["+finest(s[1],u[1])+zone+"]";
+  }
+  const time=/^time\d+\[(\w+)\]$/, v=a.match(time), w=b.match(time);
+  if(v&&w)return "time64["+finest(v[1],w[1],"us")+"]";
+  // What they hold combines by the same rule, field by field.
+  const c=combineNested(a), d=combineNested(b);
+  if(c&&d){
+    if(c.kind!==d.kind||c.fields.length!==d.fields.length)return null;
+    const held=c.fields.map(([name,type],i)=>name===d.fields[i][0]?combineWider(type,d.fields[i][1],numbers):null);
+    return held.includes(null)?null:`${c.kind}<${held.map((type,i)=>c.fields[i][0]?c.fields[i][0]+": "+type:type).join(", ")}>`;
+  }
+  // An Iceberg table reads its lists in the large form.
+  return a.replaceAll("large_","")===b.replaceAll("large_","")?a:null;
 }
+// The engine's rule for join keys (combine.comparable).
+const combineJoins=(a,b)=>!/^(dictionary<values=)?(large_|fixed_size_)?(list|struct|map)/.test(a)&&combineWider(a,b,false)!=null;
 
 function combineEl(tag,className,text){
   const el=document.createElement(tag);
@@ -144,7 +195,8 @@ function combineAlert(title,text,key,fix){
   const box=combineEl("div","combineAlert");
   box.setAttribute("role","alert");
   box.append(combineEl("b","","⚠ "+title),document.createTextNode(text));
-  if(fix)box.append(document.createElement("br"),stepButton(
+  // Tidy columns makes no list or struct, nor every number type.
+  if(fix&&tidyTypes.includes(tidyIceberg(fix.type).replace(/\(.*/,"")))box.append(document.createElement("br"),stepButton(
     fill("@@combineTidy@@",{input:combineName(fix.parent),column:fix.column,type:typeName(fix.type)}),
     "bt",fix.id,()=>combineTidy(key,fix)));
   return box;
@@ -222,9 +274,13 @@ function combineJoinEditor(parts,key,n){
     combineSuggested.add(memo);
     queueMicrotask(()=>{
       if(N[key]!==n||sel!==key||busy)return;
+      // The key belongs to the choice of the second input, when that was just made.
+      const before=previousEdits.at(-1);
+      const together=before&&parseData(before)[1].filter(e=>e[1]===key).length<2;
       combineSetPairs(n,[[suggestion,suggestion]]);
       n.suggestedKey=suggestion;
-      stale();
+      if(together)amendEdit();
+      else stale();
       draw();
     });
   }
@@ -385,6 +441,7 @@ function combineTake(parts,key,n,names,[left,right],rows){
     };
     input.oninput=e=>{e.stopPropagation();combineOpen.search=input.value;show()};
     pop.onkeydown=e=>{
+      if(composing(e))return;
       const boxes=[...list.querySelectorAll("input")], at=boxes.indexOf(document.activeElement);
       if(e.key==="Escape"){
         e.preventDefault();e.stopPropagation();
@@ -684,7 +741,7 @@ function combineRender(){
   parts.push(effect);
   box.replaceChildren(...parts);
   box.onkeydown=e=>{
-    if(e.key!=="Escape"||!combineOpen)return;
+    if(e.key!=="Escape"||!combineOpen||composing(e))return;
     e.preventDefault();
     e.stopPropagation();
     const id=combineOpen.id==="take"?"take:add":combineOpen.id;
@@ -697,8 +754,6 @@ function combineRender(){
 }
 function combineEditor(panel){
   const form=panel.querySelector(".fs");
-  // The generic fields give way. The parent chooser stays.
-  form.querySelectorAll("[data-c]").forEach(field=>field.closest("label").remove());
   form.querySelectorAll("details").forEach(d=>{if(d.children.length<2)d.remove()});
   const box=document.createElement("div");
   box.id="combine";

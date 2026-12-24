@@ -220,5 +220,5 @@ def test_orc_timestamp_precision(tmp_path):
     orc.write_table(
         pa.table({"id": [2], "placed": pa.array([1234], type=pa.timestamp("ns"))}), path
     )
-    with pytest.raises(ValueError, match="orders.orc.*lose data"):
+    with pytest.raises(ValueError, match="placed.*finer than a microsecond"):
         engine.execute(graph(path.name), tmp_path)

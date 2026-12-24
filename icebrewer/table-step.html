@@ -110,9 +110,8 @@
   <div class="cdFoot"><div class="error" id="cdError" role="alert"></div><div>@@tbStrict@@</div></div>
 </dialog>
 <script>
-const TABLE_TYPES=["boolean","int","long","float","double","decimal","date","timestamp","timestamptz","string","binary"];
+const TABLE_TYPES=["boolean","int","long","float","double","decimal","date","timestamp","timestamptz","time","string","binary"];
 const COMPRESSIONS=["zstd","snappy","gzip","lz4","none"];
-const tbText=(text,values={})=>text.replace(/\{(\w+)\}/g,(all,key)=>Object.hasOwn(values,key)?values[key]:all);
 const tbType=value=>String(value??"").replace(/\s+/g,"");
 
 // ---- the job's table settings --------------------------------------------
@@ -234,7 +233,8 @@ function loadDetail(name){
 function incomingEntry(key){
   const parent=E.find(e=>e[1]===key)?.[0];
   if(!parent)return null;
-  const signature=inputsFor(parent).signature;
+  // The answer says what the columns of this table take.
+  const signature=inputsFor(parent).signature+" "+N[key].c[0][1];
   let entry=incomingReads.get(signature);
   if(entry)return entry;
   entry={};
@@ -277,18 +277,25 @@ function targetColumns(key){
   if(!incoming)return [];
   return mappedColumns(n,incoming).filter(r=>r.include && !r.missing).map(r=>({name:r.name,type:r.type,example:r.example}));
 }
-const widens=(from,to)=>from===to || from==="int"&&to==="long" || from==="float"&&to==="double" || (()=>{
-  const a=from.match(/^decimal\((\d+),(\d+)\)$/), b=to.match(/^decimal\((\d+),(\d+)\)$/);
-  return !!a&&!!b&&a[2]===b[2]&&+a[1]<=+b[1];
-})();
+// A run stops on a column which the job names and the rows do not have.
+function notArriving(n,incoming){
+  const names=new Set(incoming.map(c=>c.name));
+  return [...new Set([...Object.entries(n.columns||{}).map(([name,v])=>v?.from??name),...n.skip||[]])].filter(name=>!names.has(name));
+}
 function compareTable(n,incoming,table){
   const rows=mappedColumns(n,incoming).filter(r=>r.include && !r.missing);
   const byName=new Map(rows.map(r=>[r.name,r]));
   const bad=[];
+  // A run also converts every column of a step which has table settings.
+  const converting=!!(n.columns||n.skip||n.table_options);
+  const found=new Map(incoming.map(c=>[c.name,c]));
   for(const column of table){
     const row=byName.get(column.name), type=tbType(column.type);
-    if(!row)bad.push(column.name);
-    else if(row.entry?.type ? tbType(row.entry.type)!==type : !widens(row.incoming,type))bad.push(column.name);
+    if(!row){bad.push(column.name);continue}
+    const {into,converted}=found.get(row.source)||{};
+    const taken=list=>!list || list.includes(column.name);
+    if(row.entry?.type ? tbType(row.entry.type)!==type || !(row.incoming===type || taken(converted))
+      : !taken(converting?converted:into))bad.push(column.name);
     byName.delete(column.name);
   }
   return [...bad,...byName.keys()];
@@ -424,6 +431,8 @@ function paintStatus(key,name,exists){
   let html="";
   const columnsButton=(label)=>`<button type="button" class="bt" id="openColumns">${label}</button>`;
   if(catalogList.error)html+=failed("@@tbNoCatalog@@ "+catalogList.error,"catalog");
+  const gone=incoming?.data?notArriving(n,incoming.data):[];
+  if(gone.length)html+=`<div class="tsWarn">⚠ ${esc(fillKnown("@@tbRunStops@@",{names:gone.slice(0,4).join(", ")+(gone.length>4?" …":"")}))}</div>`;
   if(!name){}
   else if(exists===undefined && !catalogList.error && !catalogList.data)html+='<span class="mu">@@tbChecking@@</span>';
   else if(exists){
@@ -431,9 +440,9 @@ function paintStatus(key,name,exists){
     else if(!detail?.data || incoming && !incoming.data && !incoming.error)html+='<span class="mu">@@tbLoading@@</span>';
     else if(incoming?.data){
       const bad=compareTable(n,incoming.data,detail.data.columns);
-      html+=bad.length?`<div class="tsWarn">⚠ ${esc(tbText(bad.length===1?"@@tbMismatchOne@@":"@@tbMismatch@@",{count:num(bad.length)}))} · ${esc(bad.slice(0,4).join(", ")+(bad.length>4?" …":""))}</div>`:
-        `<div class="tsOk">✓ ${esc(tbText("@@tbAllMatch@@",{count:num(detail.data.columns.length)}))}</div>`;
-      html+=columnsButton(bad.length?"@@tbMatch@@":"@@tbColumns@@");
+      html+=bad.length?`<div class="tsWarn">⚠ ${esc(fillKnown(bad.length===1?"@@tbMismatchOne@@":"@@tbMismatch@@",{count:num(bad.length)}))} · ${esc(bad.slice(0,4).join(", ")+(bad.length>4?" …":""))}</div>`:
+        gone.length?"":`<div class="tsOk">✓ ${esc(fillKnown("@@tbAllMatch@@",{count:num(detail.data.columns.length)}))}</div>`;
+      html+=columnsButton(bad.length||gone.length?"@@tbMatch@@":"@@tbColumns@@");
     }
   }else if(exists===undefined && detail?.error){
     html+=failed(detail.error,"detail");
@@ -452,8 +461,8 @@ function paintStatus(key,name,exists){
         (r.required!==undefined && r.required!==keyNames(n).includes(r.name)),0);
       const left=rows.filter(r=>!r.include).length;
       const count=rows.filter(r=>r.include).length;
-      summary=[tbText(count===1?"@@tbColumnCountOne@@":"@@tbColumnCount@@",{count:num(count)}),
-        changed&&tbText("@@tbChanged@@",{count:num(changed)}),left&&tbText("@@tbLeftOut@@",{count:num(left)})].filter(Boolean).join(" · ");
+      summary=[fillKnown(count===1?"@@tbColumnCountOne@@":"@@tbColumnCount@@",{count:num(count)}),
+        changed&&fillKnown("@@tbChanged@@",{count:num(changed)}),left&&fillKnown("@@tbLeftOut@@",{count:num(left)})].filter(Boolean).join(" · ");
     }
     html+=columnsButton(summary?esc(summary):"@@tbColumns@@");
   }
@@ -506,7 +515,7 @@ function paintOptions(key,exists,columns){
         options.sort && JSON.stringify(options.sort.filter(Boolean))!==JSON.stringify(detail.sort));
       if(differs){
         const kept=[...(options.partition||[]).filter(Boolean).map(partitionLabel),...(options.sort||[]).filter(Boolean).map(sortLabel),options.compression].filter(Boolean);
-        html+=`<div class="tsWarn">${esc(tbText("@@tbOptionsIgnored@@",{options:kept.join(", ")}))}</div>`;
+        html+=`<div class="tsWarn">${esc(fillKnown("@@tbOptionsIgnored@@",{options:kept.join(", ")}))}</div>`;
       }
     }
   }else{
@@ -570,7 +579,7 @@ function paintOptions(key,exists,columns){
 function groupText(column,columns){
   if(!column)return "@@tbGroupHint@@";
   const date=columns.find(c=>c.name===column)?.type==="date";
-  return tbText(date?"@@tbGroupDates@@":"@@tbGroupValues@@",{column});
+  return fillKnown(date?"@@tbGroupDates@@":"@@tbGroupValues@@",{column});
 }
 const choice=(attrs,title,note)=>`<label class="tsChoice"><input type="radio" ${attrs}><span><b>${title}</b><small>${note}</small></span></label>`;
 // Built once per render so typing in the key field is never interrupted.
@@ -692,7 +701,7 @@ function paintPicker(box,{key,field,label,chosen,offered,reading,free,mark,singl
       const next=chosen[i+1]??chosen[i-1];
       focus(next===undefined?id:`${id}:remove:${next}`);
     });
-    remove.setAttribute("aria-label",tbText("@@tbRemoveColumn@@",{column:value}));
+    remove.setAttribute("aria-label",fillKnown("@@tbRemoveColumn@@",{column:value}));
     chip.append(remove);
     chips.append(chip);
   });
@@ -762,7 +771,7 @@ function paintNotes(key){
   if(mode==="append" && full.length)html+=`<div class="tsWarn">@@tbAllFiles@@ <button type="button" class="tsLink" id="onlyNewOn">@@tbOnlyNew@@</button></div>`;
   if(upstream(key).some(k=>N[k].t==="agg" && fresh.some(f=>reach(f,k))))html+='<div class="tsWarn">@@tbNewAggregate@@</div>';
   if(name && !name.endsWith(".") && name.includes(".") && tableExists(name)===false)
-    html+=`<div class="tsSum">${esc(tbText("@@tbSummary@@",{table:name,type:loadWords(n)}))}</div>`;
+    html+=`<div class="tsSum">${esc(fillKnown("@@tbSummary@@",{table:name,type:loadWords(n)}))}</div>`;
   if(!paintRegion("tsNotes",html))return;
   if($("onlyNewOn"))$("onlyNewOn").onclick=()=>{
     for(const k of full)N[k].c[1][1]="true";
@@ -832,7 +841,7 @@ function finderItems(){
     items=found.slice(0,200).map(t=>({name:t.schema+"."+t.name,label:t.schema+"."+t.name,off:t.selectable===false}));
     const [schema,short]=splitName(query);
     if(schema && short && !all.some(t=>t.schema+"."+t.name===query))
-      items.push({name:query,label:tbText(data&&!data.capped?"@@tbUseNew@@":"@@tbUseName@@",{name:query}),typed:true});
+      items.push({name:query,label:fillKnown(data&&!data.capped?"@@tbUseNew@@":"@@tbUseName@@",{name:query}),typed:true});
   }else{
     finder.more=0;
     items=all.filter(t=>t.schema===finder.schema).map(t=>({name:t.schema+"."+t.name,label:t.name,off:t.selectable===false}));
@@ -860,12 +869,12 @@ function paintFinder(){
   }
   if(query)finder.index=Math.min(Math.max(finder.index,0),finder.items.length-1);
   if(finder.index>=finder.items.length)finder.index=-1;
-  $("fdTablesHead").textContent=query?"@@tbResults@@":finder.schema?tbText("@@tbTablesIn@@",{schema:finder.schema}):"@@tbTables@@";
+  $("fdTablesHead").textContent=query?"@@tbResults@@":finder.schema?fillKnown("@@tbTablesIn@@",{schema:finder.schema}):"@@tbTables@@";
   let message="";
   if(catalogList.error)message=`<div class="fdMsg error">@@tbNoCatalog@@ ${esc(catalogList.error)} <button class="bt" id="fdRetry">@@tbRetry@@</button><br>@@tbTypeStill@@</div>`;
   else if(!data)message='<div class="fdMsg">@@tbLoadingList@@</div>';
   else if(!finder.items.length)message=`<div class="fdMsg">${query?"@@tbNoResult@@":"@@tbNoTables@@"}</div>`;
-  else if(finder.more)message=`<div class="fdMsg">${esc(tbText("@@tbMore@@",{count:num(finder.more)}))}</div>`;
+  else if(finder.more)message=`<div class="fdMsg">${esc(fillKnown("@@tbMore@@",{count:num(finder.more)}))}</div>`;
   else if(data.capped)message='<div class="fdMsg">@@tbCapped@@</div>';
   $("fdMessage").innerHTML=message;
   if($("fdRetry"))$("fdRetry").onclick=()=>{
@@ -877,10 +886,10 @@ function paintFinder(){
   };
   $("fdTables").innerHTML=finder.items.map((item,i)=>{
     const count=tableDetails.get(item.name)?.data?.rows;
-    return `<div role="option" id="fdTable${i}" data-item="${i}" aria-selected="${i===finder.index}" ${item.off?'aria-disabled="true" title="@@tbUnusable@@"':""}><span>${esc(item.label)}</span>${count!=null?`<small>${esc(tbText("@@tbRows@@",{count:num(count)}))}</small>`:""}</div>`;
+    return `<div role="option" id="fdTable${i}" data-item="${i}" aria-selected="${i===finder.index}" ${item.off?'aria-disabled="true" title="@@tbUnusable@@"':""}><span>${esc(item.label)}</span>${count!=null?`<small>${esc(fillKnown("@@tbRows@@",{count:num(count)}))}</small>`:""}</div>`;
   }).join("");
   $("fdNewTable").hidden=!finder.schema||!!query;
-  $("fdNewTable").textContent="+ "+tbText("@@tbNewIn@@",{schema:finder.schema});
+  $("fdNewTable").textContent="+ "+fillKnown("@@tbNewIn@@",{schema:finder.schema});
   markFinder();
 }
 function markFinder(){
@@ -915,7 +924,7 @@ function finderDetail(){
       (d.format?kv("@@tbFormat@@",d.format):"");
     const row=$("fdTable"+finder.index);
     if(row && d.rows!=null && !row.querySelector("small"))
-      row.insertAdjacentHTML("beforeend",`<small>${esc(tbText("@@tbRows@@",{count:num(d.rows)}))}</small>`);
+      row.insertAdjacentHTML("beforeend",`<small>${esc(fillKnown("@@tbRows@@",{count:num(d.rows)}))}</small>`);
     return;
   }
   if(entry?.error){
@@ -949,6 +958,7 @@ function acceptFinder(){
   else if(splitName(typed)[0] && splitName(typed)[1])chooseTable(typed,"existing");
 }
 function moveList(event){
+  if(composing(event))return;
   const step={ArrowDown:1,ArrowUp:-1,PageDown:10,PageUp:-10}[event.key];
   const edge=event.currentTarget.id!=="fdSearch" && {Home:0,End:finder.items.length-1}[event.key];
   if(step!==undefined){
@@ -963,6 +973,7 @@ document.getElementById("fdSearch").addEventListener("keydown",moveList);
 document.getElementById("fdTables").addEventListener("keydown",moveList);
 document.getElementById("fdSearch").addEventListener("input",event=>{event.stopPropagation();finder.index=0;finder.want="";paintFinder()});
 document.getElementById("fdSchemas").addEventListener("keydown",event=>{
+  if(composing(event))return;
   const schemas=(catalogList.data?.schemas||[]).filter(s=>s.selectable!==false);
   const at=schemas.findIndex(s=>s.name===finder.schema);
   const next={ArrowDown:at+1,ArrowUp:at-1,Home:0,End:schemas.length-1}[event.key];
@@ -1024,7 +1035,7 @@ async function openColumns(key,focus){
   if(!n)return;
   chosen.key=key;
   chosen.rows=null;
-  $("cdTitle").textContent=tbText("@@tbColumnsOf@@",{table:n.c[0][1]||"@@tbTable@@"});
+  $("cdTitle").textContent=fillKnown("@@tbColumnsOf@@",{table:n.c[0][1]||"@@tbTable@@"});
   $("cdCount").textContent="";
   $("cdError").textContent="";
   $("cdReset").hidden=true;
@@ -1079,7 +1090,7 @@ function rowProblem(n,rows){
     if(!row.include)continue;
     if(!row.name.trim())return [i,"name","@@tbEmptyName@@"];
     const lower=row.name.toLowerCase();
-    if(seen.has(lower))return [i,"name",tbText("@@tbDuplicate@@",{name:row.name})];
+    if(seen.has(lower))return [i,"name",fillKnown("@@tbDuplicate@@",{name:row.name})];
     seen.set(lower,i);
     if(row.kind==="decimal" && !(/^\d+$/.test(row.p) && /^\d+$/.test(row.s) && +row.p>=1 && +row.p<=38 && +row.s<=+row.p))
       return [i,"p","@@tbBadDecimal@@"];
@@ -1109,7 +1120,8 @@ function applyColumns(confirmed=false){
       delete entry.from;delete entry.type;delete entry.required;
       if(row.source!==row.name)entry.from=row.source;
       const type=typeOf(row);
-      if(!row.missing ? type!==row.incoming : type)entry.type=type;
+      // A written type stays, also where the rows of today already arrive as it.
+      if(type && (row.missing || type!==row.incoming || tbType(row.entry?.type)===type))entry.type=type;
       if(!chosen.table){
         // A key is ticked by default, so an untick has to be written down.
         if(row.required)entry.required=true;
@@ -1134,6 +1146,7 @@ function renameReferences(n,renames){
     if(keys.some(k=>renames.has(k)))n.c[2][1]=columnText(keys.map(to));
   }
   if(n.c[3][1])n.c[3][1]=to(n.c[3][1]);
+  if(n.dateColumn)n.dateColumn=to(n.dateColumn);
   if(n.table_options){
     const options=nameMap(Object.entries(n.table_options));
     if(options.partition)options.partition=options.partition.map(t=>{const [c,p]=partOf(t);return partText(to(c),p)});
@@ -1182,10 +1195,10 @@ function paintColumns(){
       let note="";
       if(r){
         const converts=r.entry?.type || typeOf(r)!==r.incoming;
-        if(!widens(r.incoming,column.type))
-          note=`<label><input type="checkbox" data-f="convert" ${typeOf(r)===column.type?"checked":""}> ${esc(tbText("@@tbConvert@@",{from:typeName(r.incoming)}))}</label>`;
-        else if(converts && typeOf(r)!==column.type)note=`<small class="error">${esc(tbText("@@tbTypeDiffers@@",{type:typeName(typeOf(r))}))}</small>
-          <label><input type="checkbox" data-f="convert"> ${esc(tbText("@@tbUseTableType@@",{type:typeName(column.type)}))}</label>`;
+        if(chosen.incoming.find(c=>c.name===r.source)?.into?.includes(column.name)===false)
+          note=`<label><input type="checkbox" data-f="convert" ${typeOf(r)===column.type?"checked":""}> ${esc(fillKnown("@@tbConvert@@",{from:typeName(r.incoming)}))}</label>`;
+        else if(converts && typeOf(r)!==column.type)note=`<small class="error">${esc(fillKnown("@@tbTypeDiffers@@",{type:typeName(typeOf(r))}))}</small>
+          <label><input type="checkbox" data-f="convert"> ${esc(fillKnown("@@tbUseTableType@@",{type:typeName(column.type)}))}</label>`;
       }
       return `<tr data-row="${i}" data-column="${esc(column.name)}"><td><b>${esc(column.name)}</b></td>
         <td class="${r&&r.source!==column.name?"ch":""}">${selectHTML(`data-f="source" aria-label="@@tbIncoming@@ ${esc(column.name)}" ${r?"":'aria-invalid="true"'}`,options,r?.source||"")}</td>
@@ -1215,7 +1228,7 @@ function markColumns(){
     for(const [cell,on] of Object.entries(cells))
       $("cdBody").querySelector(`[data-row="${i}"] [data-cell="${cell}"]`)?.classList.toggle("ch",on);
   });
-  $("cdCount").textContent=[changed&&tbText("@@tbChanged@@",{count:num(changed)}),left&&tbText("@@tbLeftOut@@",{count:num(left)})].filter(Boolean).join(" · ");
+  $("cdCount").textContent=[changed&&fillKnown("@@tbChanged@@",{count:num(changed)}),left&&fillKnown("@@tbLeftOut@@",{count:num(left)})].filter(Boolean).join(" · ");
   const problem=rowProblem(n,rows);
   $("cdBody").querySelectorAll("input[aria-invalid]").forEach(e=>e.removeAttribute("aria-invalid"));
   let message=problem?.[2]||"";
@@ -1224,7 +1237,7 @@ function markColumns(){
     const names=new Set(rows.filter(r=>r.include).map(r=>r.name));
     const used=[...keys,...(n.table_options?.partition||[]).map(t=>partOf(t)[0]),...(n.table_options?.sort||[]).map(t=>sortOf(t)[0])];
     const gone=[...new Set(used.filter(c=>c && !names.has(c)))];
-    if(gone.length)message=tbText("@@tbUsedGone@@",{columns:gone.join(", ")});
+    if(gone.length)message=fillKnown("@@tbUsedGone@@",{columns:gone.join(", ")});
   }
   $("cdError").textContent=message;
 }

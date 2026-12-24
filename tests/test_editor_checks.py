@@ -1,8 +1,11 @@
 """The Check step's rule lines in the real editor."""
 
 import os
+from decimal import Decimal
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from icebrewer import i18n
@@ -152,6 +155,48 @@ def test_add_every_kind_undo_and_save(tmp_path, browser, lang):  # noqa: F811
         assert check["not_null"] == ["amount"]
         assert check["values"] == {"region": ["north", "south", "east"]}
         assert check["min_rows"] == 1
+
+
+def test_values_typed_one_after_another_are_all_kept(tmp_path, browser):  # noqa: F811
+    project(tmp_path, "{min_rows: 1}")
+    with editor(tmp_path, browser, "en") as page:
+        settings(page)
+        add(page, "values")
+        pick(page, "region")
+        typed = '[data-f="checks:typed"]'
+        for count, value in enumerate(("gold", "silver"), 1):
+            page.click(typed)
+            page.keyboard.type(value)
+            page.keyboard.press("Enter")
+            page.locator(".checksChips button").nth(count - 1).wait_for()
+        page.click(typed)
+        page.keyboard.type("tin")
+        page.click('[data-f="checks:typedAdd"]')
+        page.locator(".checksChips button").nth(2).wait_for()
+        assert saved(page)["values"] == {"region": ["gold", "silver", "tin"]}
+
+
+def test_a_column_type_is_shown_as_text(tmp_path, browser):  # noqa: F811
+    project(tmp_path, "{not_null: tags}")
+    pq.write_table(pa.table({"tags": pa.array([[1]])}), tmp_path / "orders.parquet")
+    job = tmp_path / "orders.yaml"
+    job.write_text(job.read_text().replace("orders.csv", "orders.parquet"))
+    with editor(tmp_path, browser, "en") as page:
+        settings(page)
+        page.locator(".checksTitle").click()
+        chosen = page.locator(".checksEdit .sfCombo small")
+        chosen.wait_for()
+        assert chosen.inner_text() == "list<element: int64>"
+
+
+def test_a_column_of_the_same_list_is_not_taken_twice(tmp_path, browser):  # noqa: F811
+    project(tmp_path, "{not_null: [region, amount]}")
+    with editor(tmp_path, browser, "en") as page:
+        settings(page)
+        rule(page, "not_null").first.locator(".checksTitle").click()
+        page.click('[data-f="checks:col:0"]')
+        pick(page, "amount")
+        assert saved(page)["not_null"] == ["region", "amount"]
 
 
 def test_a_kind_held_once_opens_the_rule_there(tmp_path, browser):  # noqa: F811
@@ -362,3 +407,53 @@ def test_numbers_read_with_separators_and_may_be_typed_so(tmp_path, browser, lan
         rule(page, "min_rows").get_by_text(least).wait_for()
         rule(page, "range").locator(".checksHead button").first.click()
         assert top.input_value() == "2,000,000"
+
+
+@pytest.mark.parametrize("lang", ["en"])
+def test_saving_keeps_numbers_which_are_not_finite(tmp_path, browser, lang):  # noqa: F811
+    project(
+        tmp_path,
+        "{values: {amount: [1.5, .nan, .inf]}, range: {line: [-.inf, .inf]}}",
+        ["id,line,amount", "1,1.5,1.5", "2,2.5,nan"],
+    )
+    with editor(tmp_path, browser, lang) as page:
+        settings(page)
+        assert ".nan" in page.inner_text(".checks")
+        rule(page, "values").locator(".checksResult.pass").wait_for()
+        add(page, "unique")
+        pick(page, "id")
+        page.click("#save")
+        page.locator("#save:disabled").wait_for()
+    check = parse((tmp_path / "orders.yaml").read_text())["serve"]["qa.out"]["check"]
+    values, bounds = check["values"]["amount"], check["range"]["line"]
+    assert [repr(float(v)) for v in values] == ["1.5", "nan", "inf"]
+    assert [repr(float(v)) for v in bounds] == ["-inf", "inf"]
+    assert [type(v) is str for v in (*values, *bounds)] == [False] * 5
+
+
+@pytest.mark.parametrize("lang", ["en"])
+def test_a_long_decimal_ticked_and_saved_stays_as_written(tmp_path, browser, lang):  # noqa: F811
+    long = "1234567890123.4567"
+    values = pa.array([Decimal(long), Decimal("1.0000")], pa.decimal128(18, 4))
+    pq.write_table(pa.table({"v": values}), tmp_path / "a.parquet")
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {a: a.parquet}\n"
+        "serve:\n  qa.out:\n    from: a\n    mode: overwrite\n"
+        "    check: {values: {v: [1.0000]}, range: {v: [1.0000, 1234567890123.4568]}}\n",
+        encoding="utf-8",
+    )
+    with editor(tmp_path, browser, lang) as page:
+        settings(page)
+        rule(page, "range").locator(".checksResult.pass").wait_for()
+        rule(page, "values").locator(".checksHead button").first.click()
+        page.locator(f'[data-f="checks:value:{long}"]').check()
+        rule(page, "values").locator(".checksResult.pass").wait_for()
+        page.click("#save")
+        # The button is off while the save runs, too: wait for the file itself.
+        for _ in range(100):
+            if f"{long}]" in (tmp_path / "orders.yaml").read_text():
+                break
+            page.wait_for_timeout(100)
+    text = (tmp_path / "orders.yaml").read_text()
+    assert f"[1.0000, {long}]" in text
+    assert "range: {v: [1.0000, 1234567890123.4568]}" in text

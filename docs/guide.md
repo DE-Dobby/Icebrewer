@@ -69,7 +69,6 @@ printf 'order_id,customer_id,amount\n907,1002,12000\n' > "$daily/daily_orders.cs
 icebrewer run "$daily/daily.yaml" --root "$daily"
 ```
 
-The append warning appears because `customers.csv` is unchanged.
 This batch adds just one new order, 907. The detail table now contains six rows. The grade table contains only
 the second batch's silver total of 12,000.
 
@@ -92,11 +91,14 @@ icebrewer ui
 ```
 
 The second job declares `after: [raw]`. A job runs once when every parent
-has succeeded in this chain. Immediately before each pending job starts, Icebrewer reads its current registration. It uses the latest definition and skips a deleted job or one whose prerequisites no longer match the chain. A failure stops the chain. Use `run raw --only`
+has succeeded in this chain. Immediately before each pending job starts, Icebrewer reads its current registration. It uses the latest definition and skips a deleted job or one whose prerequisites no longer match the chain. A failure stops the chain. The report names the jobs which did not run and, where
+Resume of the failed job does not reach them all, the commands which do. Use `run raw --only`
 to skip downstream jobs. The exit status is nonzero on failure. File runs
 work without registration. `apply --name ID` overrides the file stem. IDs
 use ASCII letters, digits, underscores or hyphens and start with a letter or
-underscore. YAML `name` is the display name. Reapply after edits marked
+underscore. A file whose name is no such ID, such as `매출.yaml`, gets a
+generated one which starts with `job_`; `list` shows it. YAML `name` is the
+display name. Reapply after edits marked
 changed by `list`. Use `logs raw RUN_ID` for step timings and counts. Add
 `--json` to list, run or logs for machine-readable output. `delete summaries`
 unregisters a job without deleting data. Remove dependents first.
@@ -269,8 +271,13 @@ A new table step starts with **Replace everything**.
   leaves columns out. Changes apply as you make them. **Reset** returns to the
   incoming columns. **Table options** set the partition, sort order and
   compression. They apply only when the table is created.
-- An existing table keeps its columns. If the incoming columns do not match,
-  choose **Match columns** to pick an incoming column, convert it or leave it out.
+- An existing table keeps its columns. A number column takes whole numbers,
+  fractions and decimals when no value changes, and a `timestamp` column takes
+  dates. If the incoming columns do not match, choose **Match columns** to pick
+  an incoming column, convert it or leave it out.
+- `append`, `overwrite` and `replace_date` fill a column of the table which is
+  not in the input with NULL. The report of **Run** and `verify` and the result of
+  the step name it, unless the job itself leaves it out with `skip` or `take`.
 - After a failed conversion, **Fix** opens the column that failed.
 - A job that still uses `mode: create` stops when the table exists. **Fix**
   offers the load types and changes nothing until you choose one.
@@ -303,7 +310,7 @@ the day in that zone. **on or after** and **on or before** include the chosen da
 
 You can type numbers with thousands separators, such as `1,000`. The SQL holds
 `1000`. Text is case-sensitive. In a decimal-number (float) column,
-NaN counts as larger than any number.
+NaN counts as larger than any number, so **greater than** keeps it.
 
 The count under the rows shows how many rows stay. A local input up to 10 MB is
 counted as you edit. For a larger or remote input, press **Count rows**. These
@@ -537,9 +544,14 @@ icebrewer run daily.yaml --date 2026-03-10
 ```
 
 `--date` never changes the job. History, the jobs list, `--json` output and
-notifications carry each run's date. Jobs that run next receive the same date if
-they have a `run_date` of their own. **Resume** keeps the date of the failed run,
-also after midnight, and refuses another one. It is also
+notifications carry each run's date. A date goes along the `after` edges: a job
+with a `run_date` takes the date of the jobs it waits for. A job without
+`run_date` hands that date on. When the jobs waited for have none, or not the same
+one, a job follows its own rule, so two jobs behind a first job without
+`run_date` each keep their own `days_ago`. A chosen `--date` counts for every job
+in the chain which has a `run_date`. **Resume** and a repeated `--run-id` keep the
+date a job first had. **Resume** works
+also after midnight and refuses another date. It is also
 refused when the job's time zone changed since that run: run from the start. A job without `run_date` runs as
 before and refuses `--date`. With [`only_new`](only-new.md), the job follows the
 files of that date's path.
@@ -573,6 +585,11 @@ Use the three sections below instead of a flat `steps` list. Optional
 lowercase letters, digits and underscores and cannot start with a number.
 The YAML 1.2 reader accepts `yes`, `no`, `on` and `off` as text. Quote
 numeric, date-like and boolean strings. Duplicate keys are rejected.
+
+When you save a source with `save_raw: raw.orders` and want to replace a
+compatible table of another source, set `only_new: false` and
+`overwrite_raw: true`. Remove `overwrite_raw` after the run. See
+[ETL and ELT](elt.md).
 
 | Section | Step | Fields |
 | --- | --- | --- |
@@ -619,7 +636,8 @@ check:
 ```
 
 A list under `unique` defines one composite key. Ranges are inclusive with
-open ends marked by null. NaN fails a range. Allowed values, ranges and
+open ends marked by null.
+NaN fails a range. Allowed values, ranges and
 reference checks ignore nulls. A reference table is pinned for the run and
 cannot also be a target. Failures show counts for incoming and existing rows.
 
@@ -698,7 +716,7 @@ Each step reads independently on a new run. Only Resume reuses earlier results, 
 For unfinished tables, you can correct a file path, delimiter or column type, rename a step or add a step such as SQL. If you reuse a file already read, its path and contents must still match.
 For a wildcard path like `sales/*/orders.csv`, Resume checks the actual folder before the wildcard. It compares the rest of the pattern exactly. If any files overlap, it rechecks the whole earlier list.
 A recreated input table has a new identity even if its name is unchanged. Changing the snapshot won’t restore the original table. Check which targets loaded and run from the start. If another source owns a raw table, choose a different `save_raw` name.
-Starting a new run or editing an input to an already loaded table prevents resume.
+Starting a new run or changing the definition of an input to an already loaded table prevents resume.
 Resume requires the same job file and source directory. For files inside the project, the path relative to the project must match. Local input fingerprints use the relative path and file contents. Mounting the same project elsewhere preserves these checks, but registrations and Iceberg metadata may still refer to absolute paths. Repeating the same Iceberg read or raw collection on Resume uses its pinned snapshot. An Iceberg table read before its first snapshot stays empty on resume.
 Database results and new embeddings can occupy up to 4 GiB per project under `.icebrewer/resume`.
 Set `ICEBREWER_KEEP_BYTES` to change this limit. Insufficient space disables resume while execution continues.
@@ -733,8 +751,11 @@ from the CLI does not update the registration. For example,
 `icebrewer run "$demo/orders.yaml" --root "$demo" --run-id first` skips a previously
 published load for that ID, even after rollback, while the snapshot remains
 in the published history. Omit the flag for a fresh run. Every click on
-**Run** uses a new ID. Snapshot
-properties record the run ID and the source Iceberg snapshot IDs.
+**Run** uses a new ID. A run ID
+counts for one job: another job which writes the same table loads under the same
+ID, and so does a renamed or moved file. Snapshot properties record the job, the
+run ID and the source Iceberg snapshot IDs. Snapshots written by 0.1.0 name no
+job, so their run ID counts for every job.
 
 The default SQLite catalog, warehouse, registry and history share `.icebrewer/`
 under `--root` (the current directory by default). Relative YAML paths start
@@ -762,10 +783,10 @@ not in YAML or SQL.
 
 Choose **Memory limit** in the editor, select **Auto** or enter a size,
 then save. The setting lives in `.icebrewer/memory.txt` under the project
-root. YAML stays portable. Each run or preview uses the first available
+root. YAML stays portable. Each run, preview, export, count or column lookup uses the first available
 value in this order.
 
-1. `--memory` on `run`, `verify`, `apply` or `ui`, for example `icebrewer run orders.yaml --memory 8GB`.
+1. `--memory` on `run`, `verify`, `apply`, `export` or `ui`, for example `icebrewer run orders.yaml --memory 8GB`.
 2. `ICEBREWER_MEMORY`.
 3. The saved project value.
 4. `auto`, recalculated as 70% of physical RAM or a lower Linux cgroup v1
@@ -777,8 +798,13 @@ MiB and GiB binary. The editor remembers the saved value even under an override.
 **This is a sampled process limit.** Icebrewer samples resident memory (RSS)
 every 25 ms and at checkpoints. It counts the interpreter, native libraries,
 retained results and the editor itself. Shared Arrow buffers are counted
-through resident pages. Memory retained after a previous job can affect the
-next one. Restarting the editor releases that process's memory. History and
+through resident pages. macOS keeps memory which was given back in the resident
+size until the system needs it. There, what has piled up is taken off when a
+run, preview or lookup starts with nothing else under way, for the limit and
+for the peak. What malloc and Arrow hold is counted even where it uses those
+pages again. A process can then be larger than the limit. On
+Linux, memory retained after a previous job can affect the next one. Restarting
+the editor releases that process's memory. History and
 `logs` show the peak and the step active at that sample. JSON uses
 `memory.peak_bytes`, `limit_bytes` and `peak_step`. Back up `.icebrewer/jobs.db` before upgrading Icebrewer.
 
@@ -794,6 +820,18 @@ retrying, especially after interruption or a lost commit response. See
 A run has the memory first. While one is active in the editor process, step
 editors count only inputs of up to 1 MB on this computer. A larger count already
 going stops, and the editor counts again when the run ends.
+
+## Move, copy or test a project
+
+A project works only in the folder where it was made. `.icebrewer` stores the
+full paths of the table files and of the registered job files. A copy therefore
+still uses the tables of the original folder, and `run <job ID>` reads the
+original's job file and inputs; deleting the original breaks the tables in the
+copy. A moved project cannot read its tables; move it back to the folder the
+warning names. `run` and the editor warn about both.
+
+To make a test copy, copy the project without `.icebrewer`. Then apply the job
+files in the new folder and run them.
 
 ## Limits and tests
 
@@ -823,7 +861,7 @@ There is no built-in scheduler or multi-user access control. Start runs from cro
 Airflow or another scheduler, and pass `--date` to choose the day.
 
 ```sh
-uv pip install -e '.[avro,s3,mysql,postgres,pdf,vectors]' pytest
+uv pip install -e '.[avro,s3,mysql,postgres,pdf,vectors]' pytest pypdf
 python -m pytest -q
 ```
 

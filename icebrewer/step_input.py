@@ -3,7 +3,6 @@
 Everything is read through the same path as Preview. Nothing is published.
 """
 
-import glob
 from pathlib import Path
 
 import pyarrow as pa
@@ -43,8 +42,9 @@ def small(root, base, steps, keys, limit=None):
             pattern = files.pattern_for(base, step["path"])
             if not isinstance(pattern, Path):
                 return False
-            for path in glob.iglob(str(pattern), recursive=True):
-                size += Path(path).stat().st_size
+            # As a run finds them, also names which the disk holds decomposed.
+            for path in files.matches(pattern, base):
+                size += path.stat().st_size
                 if size > limit:
                     return False
         elif step["type"] == "iceberg":
@@ -98,6 +98,18 @@ def job_hints(root, submitted):
         return files.reading_hints(steps, preview.readonly(root), tolerant=True)
 
 
+def with_loads(steps, needed):
+    """The needed steps, plus the loads that decide which files are new."""
+    keep = set(needed)
+    if any(steps[k].get("only_new") for k in needed):
+        for k, s in steps.items():
+            if s["type"] == "load" and s.get("table"):
+                path = files.ancestors(steps, k)
+                if needed & path:
+                    keep |= path
+    return keep
+
+
 def subgraph(submitted, key, index=0):
     """The steps that produce one input of a step, as an executable document."""
     steps = {
@@ -110,14 +122,7 @@ def subgraph(submitted, key, index=0):
         raise ValueError("Choose an input for this step")
     parent = inputs[index]
     needed = files.ancestors(steps, parent)
-    keep = set(needed)
-    # Which files are new depends on the tables they are loaded into.
-    if any(steps[k].get("only_new") for k in needed):
-        for k, s in steps.items():
-            if s["type"] == "load" and s.get("table"):
-                path = files.ancestors(steps, k)
-                if needed & path:
-                    keep |= path
+    keep = with_loads(steps, needed)
     # The step being edited may be unfinished and is never executed here.
     # A pass-through filter keeps its place on the way to the load.
     stub = dict(type="filter", condition="TRUE", inputs=[parent])
@@ -155,7 +160,7 @@ def examples(table):
         if len(data) and not pa.types.is_nested(data.type):
             value = data[0].as_py()
             if value != "" and not isinstance(value, bytes):
-                result[name] = str(value)[:40]
+                result[name] = catalog_browse.text(value, 40)
     return result
 
 

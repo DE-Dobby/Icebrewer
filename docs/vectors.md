@@ -35,7 +35,7 @@ no index or answer generation.
 * Local .md, .markdown, .txt and .pdf yield one row per file. The path relative
   to the pipeline identifies the document. An absolute path outside the
   pipeline directory stays absolute. SHA-256 of decoded text is the content
-  hash. PDFs use pypdf extraction. Image-only PDFs fail. No OCR is performed.
+  hash. PDFs are read with PDFium. Image-only PDFs fail. No OCR is performed.
 * Split uses paragraph breaks and sentence punctuation in Korean and English.
   Abbreviations can cause extra breaks. The character target is soft.
   A whole sentence and the requested overlap may exceed it. Overlap defaults

@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from . import privacy, secret_store
 from .i18n import strings
-from .state import Changed, digest, state_path
+from .state import Changed, StoreError, digest, state_path
 
 _project = ContextVar("connection_root", default=None)
 DB = ("postgres", "mysql")
@@ -32,6 +32,10 @@ def project(root):
         _project.reset(token)
 
 
+def bound_project():
+    return _project.get()
+
+
 def message(key, **values):
     return ValueError(strings("en")[key].format(**values))
 
@@ -40,9 +44,23 @@ def config(root=None):
     root = root or _project.get()
     if root:
         try:
-            return json.loads(state_path(root, "connections.json").read_text())
+            data = json.loads(
+                state_path(root, "connections.json").read_text(encoding="utf-8")
+            )
+            # Edited by hand into something else: say which file, not that a
+            # connection failed.
+            if not (
+                isinstance(data, dict)
+                and isinstance(data.get("catalog"), str)
+                and isinstance(data.get("items"), dict)
+                and all(isinstance(v, dict) for v in data["items"].values())
+            ):
+                raise ValueError
+            return data
         except FileNotFoundError:
             pass
+        except StoreError:
+            raise
         except (ValueError, OSError):
             raise message("connState") from None
     return {"items": {}, "catalog": "local"}
@@ -62,7 +80,9 @@ def profiles():
     ):
         parser = configparser.RawConfigParser()
         try:
-            parser.read(os.getenv(var, str(Path.home() / ".aws" / filename)))
+            parser.read(
+                os.getenv(var, str(Path.home() / ".aws" / filename)), encoding="utf-8"
+            )
             aws.update(
                 k.removeprefix(prefix)
                 for k in parser.sections()
@@ -193,6 +213,9 @@ def secret(root, item, operation="get", value=None):
         if operation == "get":
             privacy.remember(result)
         return result
+    except secret_store.Missing:
+        # The store works and has nothing for this destination and folder.
+        raise message("connReenter") from None
     except secret_store.Unavailable:
         variable = {
             "s3": "AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY",
@@ -247,8 +270,17 @@ def saved_catalog(name, properties):
     return ProjectCatalog(name, **properties)
 
 
+def named(rows, name):
+    """The row of this name. A name which differs only in case is the same one."""
+    for row in sorted(rows, key=lambda r: r["name"] != name):
+        if row["name"].lower() == name.lower():
+            return row
+    return None
+
+
 def rest(root, name):
-    item = config(root)["items"].get(name)
+    items = config(root)["items"]
+    item = items.get(name) or items.get(name.lower())
     if item and item["kind"] == "catalog":
         data = validate(item)
         result = {"uri": data["endpoint"]}
@@ -331,6 +363,7 @@ def probe(root, item, password="", bucket=None):
     from . import database, s3
 
     kind = item["kind"]
+    other = None
     try:
         if kind in DB:
             if item.get("origin") == "env":
@@ -346,6 +379,7 @@ def probe(root, item, password="", bucket=None):
             if item.get("origin") == "profile":
                 options = Config().get_catalog_config(item["name"])
                 if options.get("type", "rest") != "rest":
+                    other = options["type"]
                     raise message("connAddress")
             else:
                 options = {"uri": item["endpoint"]}
@@ -375,6 +409,8 @@ def probe(root, item, password="", bucket=None):
     except ImportError:
         raise message("connInstall", extra=kind) from None
     except Exception as exc:
+        if other:
+            raise message("connOtherType", type=other) from None
         if kind in DB:
             category = database.driver_reason(exc)
             if category != "unknown":
@@ -384,12 +420,17 @@ def probe(root, item, password="", bucket=None):
         key = "connFailed"
         reason = exc
         for _ in range(6):
-            text = str(reason).lower()
+            # The address is not what went wrong, whatever it holds: port 40100
+            # is no "401" and a host named castles is no "tls".
+            text = re.sub(
+                r"\w+://[^\s'\"]+|\b(?:host=|port=|url: |resolve )'?[^\s,'\")]+",
+                "",
+                str(reason).lower(),
+            )
             if (
                 isinstance(reason, ssl.SSLError)
                 or "certificate" in text
-                or "ssl" in text
-                or "tls" in text
+                or re.search(r"\b(?:ssl|tls)", text)
             ):
                 key = "connTLS"
                 break
@@ -400,30 +441,14 @@ def probe(root, item, password="", bucket=None):
             ):
                 key = "connHost"
                 break
-            if any(
-                t in text
-                for t in (
-                    "permission",
-                    "forbidden",
-                    "403",
-                    "accessdenied",
-                    "42501",
-                    "1142",
-                )
+            if re.search(
+                r"permission|forbidden|access_?denied|\b(?:403|42501|1142)\b", text
             ):
                 key = "connPermission"
                 break
-            if any(
-                t in text
-                for t in (
-                    "password",
-                    "authentication",
-                    "unauthorized",
-                    "401",
-                    "28p01",
-                    "1045",
-                    "access denied",
-                )
+            if re.search(
+                r"password|authentication|unauthorized|access denied|\b(?:401|28p01|1045)\b",
+                text,
             ):
                 key = "connLogin"
                 break
@@ -448,8 +473,12 @@ def handle(root, body, *, editor=False):
     if not isinstance(body.get("name"), str) or not re.fullmatch(PROFILE, body["name"]):
         raise message("connName")
     path = state_path(root, "connections.json")
-    path.parent.mkdir(exist_ok=True, parents=True)
-    with state_path(root, "connections.lock").open("a") as lock:
+    try:
+        path.parent.mkdir(exist_ok=True, parents=True)
+        opened = state_path(root, "connections.lock").open("a", encoding="utf-8")
+    except OSError:
+        raise message("connState") from None
+    with opened as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         data = config(root)
         if editor and body.get("revision") != config_revision(data):
@@ -457,21 +486,25 @@ def handle(root, body, *, editor=False):
         items = data["items"]
         name = body.get("name")
         origin = body.get("origin", "saved")
+        # Saved names are in lower case. Accept capitals in every command.
+        if name.lower() in (*items, "local") or action == "add":
+            name = name.lower()
         existing = items.get(name)
         sources = external()
-        found = next(
-            (r for r in sources if r["name"] == name and r["origin"] == origin), None
-        )
+        found = named([r for r in sources if r["origin"] == origin], name)
 
         def save():
             if editor and body.get("revision") != config_revision(config(root)):
                 raise Changed("stateChanged")
-            atomic(path, json.dumps(data, ensure_ascii=False))
+            try:
+                atomic(path, json.dumps(data, ensure_ascii=False))
+            except OSError:
+                raise message("connState") from None
 
         if action == "use":
             if name != "local" and (found or existing or {}).get("kind") != "catalog":
                 raise message("connAddress")
-            data["catalog"] = name
+            data["catalog"] = found["name"] if found else name
             save()
         elif action == "test":
             item = found or existing
@@ -501,6 +534,7 @@ def handle(root, body, *, editor=False):
                 raise
         elif action in ("add", "edit"):
             item = validate(body)
+            name = name.lower()
             if (
                 name != item["name"]
                 or any(r["name"].lower() == name for r in sources)
@@ -525,7 +559,7 @@ def handle(root, body, *, editor=False):
                 password = secret(root, existing)
                 item["key"] = existing["key"]
             if not password and item["kind"] == "s3":
-                raise message("connReenter")
+                raise message("connKeyNeeded", name=name)
             if not body.get("anyway"):
                 try:
                     probe(root, item, password)
@@ -540,10 +574,10 @@ def handle(root, body, *, editor=False):
                 data["catalog"] = "local"
             try:
                 save()
-            except OSError:
+            except ValueError:
                 if item.get("key") and item != existing:
                     secret(root, item, "delete")
-                raise message("connState") from None
+                raise
             if existing and item != existing:
                 try:
                     secret(root, existing, "delete")
@@ -560,7 +594,7 @@ def safe_error(exc):
     from .database import localized_failure
 
     text = str(exc)
-    if localized_failure(text):
+    if isinstance(exc, StoreError) or localized_failure(text):
         return text
     for key, pattern in strings("en").items():
         if key.startswith("conn") and isinstance(pattern, str):
@@ -602,7 +636,8 @@ def command(root, args):
             for key in fields:
                 public[key] = input(t["field" + key] + " ").strip()
             if public["kind"] in DB:
-                public["tls"] = input(t["connTLSOn"] + " [Y/n] ").lower() != "n"
+                answer = input(t["connTLSOn"] + " [Y/n] ").strip().lower()
+                public["tls"] = answer not in ("n", "no")
             import warnings
 
             with warnings.catch_warnings():
@@ -612,27 +647,23 @@ def command(root, args):
                 except getpass.GetPassWarning:
                     raise message("connStdin") from None
         body = {**public, **body, "secret": password, "anyway": False}
-    if args.action == "test":
-        match = next(
-            (v for v in listing(root)["items"] if v["name"] == args.name), None
-        )
+    # Without a name, handle says what a name looks like.
+    if args.action == "test" and args.name:
+        match = named(listing(root)["items"], args.name)
         if match:
             body["origin"] = match["origin"]
     try:
         response = handle(root, body)
         if "confirm" in response:
             if not args.yes:
-                if (
-                    not sys.stdin.isatty()
-                    or input(
-                        t["connConfirm"]
-                        + " "
-                        + ", ".join(response["confirm"])
-                        + " [y/N] "
-                    ).lower()
-                    != "y"
-                ):
-                    raise message("connConfirm")
+                jobs = ", ".join(response["confirm"])
+                if not sys.stdin.isatty():
+                    if jobs:
+                        raise message("connNeedsYesJobs", jobs=jobs)
+                    raise message("connNeedsYes")
+                answer = input(t["connConfirm"] + " " + jobs + " [y/N] ").strip().lower()
+                if answer not in ("y", "yes"):
+                    raise message("connKept")
             response = handle(root, dict(body, confirm=response["confirm"]))
             if "confirm" in response:
                 raise message("connConfirm")

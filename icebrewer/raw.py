@@ -5,7 +5,16 @@ import json
 
 import pyarrow as pa
 
-from . import database, files, memory, run_date, source_schema, storage
+from . import (
+    database,
+    files,
+    memory,
+    run_date,
+    snapshots,
+    source_schema,
+    storage,
+    table_step,
+)
 
 DAY = "icebrewer.run-date"
 
@@ -40,17 +49,6 @@ def owner_settings(step, root):
         k: v for k, v in clean.items() if k not in ("query", "table", "row_limit")
     }
     yield dict(normalized, request=database.request_key(step))
-    # Legacy hashes cannot be reversed. Try the original settings and both
-    # equivalent spellings for the optional limit and trailing semicolon.
-    variants = [clean]
-    if "query" in clean:
-        query = clean["query"].strip().removesuffix(";")
-        variants.extend(dict(clean, query=q) for q in (query, query + ";"))
-    for variant in variants:
-        yield variant
-        if variant.get("row_limit", database.DEFAULT_LIMIT) == database.DEFAULT_LIMIT:
-            yield dict(variant, row_limit=database.DEFAULT_LIMIT)
-            yield {k: v for k, v in variant.items() if k != "row_limit"}
 
 
 def owners(key, step, root):
@@ -60,14 +58,28 @@ def owners(key, step, root):
         )
 
 
-def collect(key, step, cat, root, run_id, record, reader, sample=None, *, journal=None):
+def collect(
+    key,
+    step,
+    cat,
+    root,
+    run_id,
+    record,
+    reader,
+    sample=None,
+    *,
+    journal=None,
+    job=None,
+):
     name = step["save_raw"]
     memory.step(name)
     append = step.get("only_new", False)
     marks = owners(key, step, root)
     owner = next(marks)
     conflict = f"{name} belongs to another source. Choose a different save_raw table for this source."
-    load = dict(table=name, mode="append" if append else "overwrite", _owner=owner)
+    load = dict(
+        table=name, mode="append" if append else "overwrite", _owner=owner, _job=job
+    )
     table = cat.load_table(name) if cat and cat.table_exists(name) else None
     current = table.current_snapshot() if table else None
     marker = (
@@ -88,18 +100,17 @@ def collect(key, step, cat, root, run_id, record, reader, sample=None, *, journa
 
     def saved(pin, status, incoming):
         record.update(raw=name, raw_status=status, raw_rows=incoming, snapshot=pin)
-        return memory.scan(table.scan(snapshot_id=pin, limit=sample))
+        with storage.reading(name, table):
+            return memory.scan(snapshots.scan(table, pin, limit=sample))
 
-    if run_id and current:
-        for snap in reversed(storage.published(table)):
-            if snap and snap.summary and snap.summary.get("run-id") == run_id:
-                if snap.summary.get("icebrewer.raw") not in owners(key, step, root):
-                    raise ValueError(conflict)
-                return saved(snap.snapshot_id, "rawUsed", 0)
+    if run_id and current and (snap := files.run_snapshot(table, run_id, job)):
+        if snap.summary.get("icebrewer.raw") not in owners(key, step, root):
+            raise ValueError(conflict)
+        return saved(snap.snapshot_id, "rawUsed", 0)
     if append:
         inventories = {}
         selection, pending, _ = files.select(
-            cat, name, run_id, {key: step}, root, {key}, inventories
+            cat, name, run_id, {key: step}, root, {key}, inventories, job
         )
         if (selection.table.metadata_location if selection.table else None) != (
             table.metadata_location if table else None
@@ -129,6 +140,8 @@ def collect(key, step, cat, root, run_id, record, reader, sample=None, *, journa
         if journal:
             journal.pin(key, lost="unrecorded")
     count = len(incoming)
+    if current and (found := table_step.missing_columns(step, incoming, table)):
+        record["notes"] = found
     before = table.scan().count() if append and current else 0
 
     def check(full, planning):
@@ -144,8 +157,10 @@ def collect(key, step, cat, root, run_id, record, reader, sample=None, *, journa
         if cat:
             storage.load(cat, load, incoming, None, {}, check)
         if before:
-            previous = memory.scan(table.scan(limit=sample))
-            return pa.concat_tables([previous, incoming.cast(previous.schema)]).slice(
+            with storage.reading(name, table):
+                previous = memory.scan(table.scan(limit=sample))
+            added = load.get("_shaped", incoming).cast(previous.schema)
+            return pa.concat_tables([previous, added]).slice(
                 0, sample
             )
         return incoming
@@ -187,4 +202,5 @@ def saved_copy(cat, step, record, key, root):
     record.update(
         raw=name, raw_status="rawUsed", snapshot=current.snapshot_id, raw_rows=0
     )
-    return memory.scan(table.scan(snapshot_id=current.snapshot_id))
+    with storage.reading(name, table):
+        return memory.scan(snapshots.scan(table, current.snapshot_id))

@@ -3,6 +3,7 @@
 import itertools
 from contextlib import nullcontext
 from datetime import date
+from decimal import Decimal
 
 import pyarrow as pa
 import pytest
@@ -343,3 +344,59 @@ def test_overflow_is_checked_with_a_bound_run_date(query):
     with run_date.bound({"days_ago": 0, "timezone": "UTC"}, day):
         with pytest.raises(ValueError, match="Integer overflow"):
             engine.transform(step, {"o": orders, "p": orders})
+
+
+DECIMAL = pa.decimal128(38, 2)
+NINES = Decimal("999999999999999999999999999999999999.99")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "x",
+        "CASE WHEN g > 0 THEN x END",
+        "CASE WHEN g > 0 THEN x ELSE 0 END",
+        "coalesce(x, 0)",
+        "nullif(x, 0)",
+        "greatest(x, x)",
+        "abs(x)",
+        "TRY_CAST(x AS DECIMAL(38,2))",
+        "make_array(x)[1]",
+    ],
+)
+@pytest.mark.parametrize("window", ["", " OVER ()"])
+def test_a_decimal_total_which_does_not_fit_is_refused(value, window):
+    data = pa.table({"g": [1, 1, 1], "x": pa.array([NINES] * 3, DECIMAL)})
+    step = sql(f"SELECT sum({value}){window} AS r FROM a")
+    with pytest.raises(ValueError, match="(?i)overflow"):
+        run(step, data)
+
+
+def test_a_decimal_total_which_fits_is_exact():
+    # Unary minus would round to the 28 digits of the default context.
+    x = pa.array([NINES, NINES.copy_negate(), Decimal("0.01")], DECIMAL)
+    result = run(sql("SELECT sum(x) AS r FROM a"), pa.table({"x": x}))
+    assert result["r"].to_pylist() == [Decimal("0.01")]
+
+
+def test_the_advice_keeps_the_decimals_of_the_column():
+    data = pa.table({"x": pa.array([NINES] * 3, DECIMAL)})
+    for query in ["SELECT x + x AS r FROM a", "SELECT sum(x) AS r FROM a"]:
+        with pytest.raises(ValueError) as error:
+            run(sql(query), data)
+        assert "DECIMAL(38,0)" not in str(error.value)
+        assert "CAST(x AS DOUBLE)" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT TRY_CAST(x - y AS DECIMAL(38,2)) AS r FROM a",
+        "SELECT sum(TRY_CAST(x - y AS DECIMAL(38,2))) AS r FROM a",
+        "SELECT TRY_CAST(-(x - y) AS VARCHAR) AS r FROM a",
+    ],
+)
+def test_integers_inside_try_cast_are_checked(query):
+    data = table("int32", x=[2**31 - 1], y=[-(2**31)])
+    with pytest.raises(ValueError, match="(?i)overflow"):
+        run(sql(query), data)

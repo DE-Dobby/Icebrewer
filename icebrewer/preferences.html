@@ -49,11 +49,6 @@
 <script>
 function installMemory(){
  const $=id=>document.getElementById(id);
-      function memorySize(bytes) {
-        const gb = bytes / 1e9;
-        const digits = gb > 0 && gb < .01 ? Math.ceil(-Math.log10(gb)) + 1 : 2;
-        return num(gb, {minimumFractionDigits: digits, maximumFractionDigits: digits}) + " GB";
-      }
       let memoryRevision;
       async function memorySettings(payload) {
         payload.revision = memoryRevision;

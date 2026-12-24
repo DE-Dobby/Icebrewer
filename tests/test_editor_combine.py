@@ -3,9 +3,10 @@
 import os
 from pathlib import Path
 
+import pyarrow as pa
 import pytest
 
-from icebrewer import i18n
+from icebrewer import combine, i18n
 from icebrewer.pipeline import parse
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
@@ -216,11 +217,12 @@ def test_new_join_suggests_the_shared_key(tmp_path, browser):  # noqa: F811
         page.locator("#parentStep").select_option("customers")
         page.locator("#combine").get_by_text(t["combineSuggested"]).wait_for()
         assert page.evaluate(f"serialize().{key}.key") == "customer_id"
-        # The suggestion is one edit. Taking it back does not bring it again.
+        # The key came with the second input, so one undo takes back both.
         page.evaluate("undoEdit()")
-        page.locator('[data-f="suggest"]').wait_for()
+        assert page.evaluate(f"serialize().{key}.inputs") == ["orders"]
         assert not page.evaluate(f"serialize().{key}.key")
-        page.click('[data-f="suggest"]')
+        page.evaluate("undoEdit(true)")
+        assert page.evaluate(f"serialize().{key}.inputs") == ["orders", "customers"]
         assert page.evaluate(f"serialize().{key}.key") == "customer_id"
 
 
@@ -352,3 +354,57 @@ def test_editor_words_do_not_translate_server_errors():
         for k in keys
         if k.startswith("combine")
     )
+
+
+def test_editor_unites_and_joins_the_types_the_engine_does(tmp_path, browser):  # noqa: F811
+    """The editor has its own copy of the rule, which must say what a run does."""
+    union_project(tmp_path)
+    types = [
+        pa.int8(), pa.int64(), pa.uint8(), pa.uint64(), pa.float32(), pa.float64(),
+        pa.decimal128(18, 2), pa.date32(), pa.timestamp("us"), pa.timestamp("ns"),
+        pa.timestamp("us", "UTC"), pa.time64("us"), pa.string(), pa.large_string(),
+        pa.binary(), pa.large_binary(), pa.bool_(), pa.null(),
+        pa.dictionary(pa.int32(), pa.string()),
+        pa.list_(pa.int64()), pa.large_list(pa.int64()), pa.list_(pa.int32()),
+        pa.list_(pa.string()), pa.struct({"a": pa.int64(), "b": pa.string()}),
+        pa.struct({"a": pa.int32(), "b": pa.large_string()}),
+        pa.struct({"a": pa.float64(), "b": pa.string()}),
+        pa.list_(pa.struct({"a": pa.int64(), "b": pa.list_(pa.int64())})),
+    ]  # fmt: skip
+    pairs = [(a, b) for a in types for b in types]
+    with editor(tmp_path, browser, "en") as page:
+        found = page.evaluate(
+            "p=>p.map(([a,b])=>[combineWider(a,b)!=null,combineJoins(a,b)])",
+            [[str(a), str(b)] for a, b in pairs],
+        )
+    wrong = []
+    for (a, b), (united, joined) in zip(pairs, found):
+        nested = pa.types.is_nested(a) or pa.types.is_nested(b)
+        # A union first makes decimals of the floats beside a decimal.
+        x, y = (
+            b if pa.types.is_floating(a) and pa.types.is_decimal(b) else a,
+            a if pa.types.is_floating(b) and pa.types.is_decimal(a) else b,
+        )
+        engine = (
+            combine.wider(x, y, numbers=True) is not None,
+            not nested and combine.comparable(a, b) is not None,
+        )
+        if (united, joined) != engine and not (nested and a == pa.null()):
+            wrong.append(f"{a} {b}: editor {united, joined}, engine {engine}")
+    assert not wrong, "\n".join(wrong)
+
+
+def test_union_offers_no_tidy_step_for_a_type_it_cannot_make(tmp_path, browser):  # noqa: F811
+    import pyarrow.parquet as pq
+
+    pq.write_table(pa.table({"v": pa.array([[1]])}), tmp_path / "a.parquet")
+    pq.write_table(pa.table({"v": ["a"]}), tmp_path / "b.parquet")
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {a: a.parquet, b: b.parquet}\n"
+        "transform:\n  both: {union: [a, b]}\n"
+        "serve:\n  qa.out: {from: both, mode: overwrite}\n"
+    )
+    with editor(tmp_path, browser, "en") as page:
+        settings(page, "both")
+        page.locator(".combineAlert").first.wait_for()
+        assert not page.locator('[data-f="union:fix"]').count()

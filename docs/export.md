@@ -19,7 +19,8 @@ reads the current snapshot. `--root` selects the project and the configured
 catalog applies. Relative output paths start in the current directory. Use
 `--overwrite` to replace a file. The CLI writes a temporary file beside the
 destination, then publishes it atomically. Allow enough free space for the
-whole file. Export reads batches under the [memory limit](guide.md#memory-limit).
+whole file. A new file gets your usual permissions, and a replaced one keeps
+its own. Export reads batches under the [memory limit](guide.md#memory-limit).
 
 In the editor, select a target, choose a version in **Snapshot**, pick **CSV**,
 **CSV for Excel** or **Parquet** and click **Export**. A saved source also offers **Export saved
@@ -34,6 +35,8 @@ use the CLI to avoid browser download size limits.
 - JSONL writes one object per line. Dates and times use ISO strings, binary
   uses base64, and maps use lists of key-value pairs. Decimal, UUID and
   non-finite numbers use strings.
+- CSV and JSONL write decimals in plain digits. In CSV, a decimal column with
+  more than six places is quoted.
 
 **Spreadsheet caution.** A spreadsheet may run cells starting with `=`, `+`,
 `-` or `@` as formulas. Icebrewer leaves values unchanged. Import untrusted

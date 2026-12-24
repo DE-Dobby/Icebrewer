@@ -5,9 +5,18 @@
 Union matches exact column names in first-seen order. Repeating an input
 repeats its rows and increases its input count. Use `dedupe` to remove
 duplicates. By default all inputs must have the same columns. Union accepts
-null-only Arrow types and widens within signed integers, unsigned integers,
-floating-point types, strings, or decimals with the same scale. Otherwise
-types must match, including dates and nested fields. Use SQL to cast explicitly.
+null-only Arrow types and widens within integers, floating-point types,
+strings, binary values, decimals, dates, and timestamp
+units. The same holds inside lists, structs and maps, so a file and an Iceberg
+table with the same columns combine. Unsigned integers combine with signed
+ones in a signed type. A day with only whole numbers or only dates still
+combines: union widens integers with floating-point numbers to double,
+integers with decimals to a wider decimal, decimals of different scales, and
+dates with timestamps which have no time zone. Beside a decimal, a float
+stands for its shortest text. A value which does not fit stops the run. Join
+keys, upsert keys and `exists_in` do not widen this way. Otherwise
+types must match; a timestamp with a time zone does not match one without.
+Use SQL to cast explicitly. A list, struct or map cannot be a key.
 
 A join keeps one key, including right-only keys in right and full joins. If
 both inputs have `amt`, the left keeps `amt` and the right becomes

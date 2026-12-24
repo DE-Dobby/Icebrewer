@@ -5,8 +5,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from icebrewer import i18n, storage
+from icebrewer import i18n, run_date, storage
 from test_editor_menus import browser, editor  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("one_day")
 
 SEOUL = ZoneInfo("Asia/Seoul")
 
@@ -195,3 +197,34 @@ serve:
         run(page, "2024-06-01")
         rows = storage.catalog(tmp_path).load_table("shop.daily").scan()
         assert sorted(rows.to_arrow()["id"].to_pylist()) == [2, 3]
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_name_to_be_read_is_the_one_the_run_reads(
+    tmp_path, browser, lang  # noqa: F811
+):
+    dated_job(tmp_path)
+    # Every code a job may use in a file name.
+    path = "more_{run_date:%Y.%y.%m.%d.%j.%b.%B.%a.%A.%G.%V.%u.%U.%%}.csv"
+    (tmp_path / "orders.yaml").write_text(
+        JOB.replace("orders: orders.csv", f"orders: orders.csv\n  more: '{path}'")
+    )
+    with run_date.bound(
+        {"days_ago": 1, "timezone": "Asia/Seoul"}, yesterday()
+    ):
+        read = run_date.fill_path(path)
+    with editor(tmp_path, browser, lang) as page:
+        page.locator(".n:has-text('more_')").click()
+        page.click('[data-b="cfg"]')
+        page.get_by_text(f"{i18n.strings(lang)['rdWillRead']} {read}").wait_for()
+
+
+def test_the_date_goes_before_the_whole_ending_of_a_compressed_file(
+    tmp_path, browser  # noqa: F811
+):
+    dated_job(tmp_path)
+    endings = [".csv"] + [f".csv.{c}" for c in ("gz", "zst", "bz2", "xz")]
+    endings += [ending.upper() for ending in endings] + [".Jsonl.Zst"]
+    with editor(tmp_path, browser, "en") as page:
+        written = page.evaluate("e=>e.map(x=>rdPut('data/x'+x))", endings)
+    assert written == ["data/x_{run_date}" + ending for ending in endings]

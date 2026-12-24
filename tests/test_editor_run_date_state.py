@@ -18,6 +18,8 @@ EN = i18n.strings("en")
 OFF = EN["rdUse"]
 ON = f"{EN['rdName']}: {EN['rdYesterday']} (D-1)"
 
+pytestmark = pytest.mark.usefixtures("one_day")
+
 
 def job(tmp_path):
     (tmp_path / "orders.csv").write_text("id\n1\n")
@@ -80,7 +82,7 @@ def test_a_second_tab_cannot_overwrite_the_run_date(tmp_path, browser):  # noqa:
     job(tmp_path)
     with editor(tmp_path, browser, "en") as page:
         other = page.context.new_page()
-        other.set_default_timeout(5000)
+        other.set_default_timeout(20000)
         other.goto(page.url)
         other.locator(".n").first.wait_for()
         turn_on(page)
@@ -147,6 +149,8 @@ class Connection:
     def run(self, sql, **params):
         if sql.split()[0] in ("BEGIN", "SET", "ROLLBACK"):
             return []
+        if sql == "SELECT pg_backend_pid()":
+            return [[1]]
         if sql.startswith("FETCH "):
             count = int(sql.split()[1])
             rows = self.cursor.fetchmany(count) if count else []

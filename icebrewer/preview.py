@@ -13,11 +13,13 @@ from . import (
     database,
     engine,
     files,
+    formats,
     integrity,
     memory,
     raw,
     replace_day,
     run_date,
+    snapshots,
     storage,
     table_step,
     upsert,
@@ -38,6 +40,7 @@ def readonly(root):
     with storage.catalog_lock(db.parent):
         return storage.LocalCatalog(
             "local",
+            store=db,
             uri=storage.URL.create(
                 "sqlite",
                 database=db.as_uri(),
@@ -54,11 +57,19 @@ def target(cat, s, new, rule, info, refs, key, tolerance):
         table = (
             cat.load_table(s["table"]) if cat and cat.table_exists(s["table"]) else None
         )
+        if cat and not table:
+            storage.refuse_view(cat, s["table"])
     original = new
-    new = table_step.shape(s, new, table.schema() if table else None)
-    new = storage.fit_decimals(new)
-    storage.concrete_types(new, s)
-    old = memory.scan(table.scan()) if table else None
+    failed = []
+    new = table_step.shape(s, new, table.schema() if table else None, failed=failed)
+    new = storage.fit_decimals(formats.microseconds(new))
+    new = storage.signed(new, table.schema() if table else None)
+    if not failed:
+        storage.concrete_types(new, s, not table)
+    old = None
+    if table:
+        with storage.reading(s["table"], table):
+            old = memory.scan(table.scan())
     kept = None
     if s["mode"] == "replace_date":
         replace_day.check_column(s, new, table)
@@ -81,6 +92,8 @@ def target(cat, s, new, rule, info, refs, key, tolerance):
             old, new, s["mode"], key, tolerance, s.get("replace_by")
         )
     if s["mode"] == "upsert":
+        if failed:
+            raise failed[0]
         del old
         plan = upsert.plan(table, s, new)
         metadata = (
@@ -147,6 +160,8 @@ def target(cat, s, new, rule, info, refs, key, tolerance):
             or key not in dest.names
             or new.schema.field(key).type != dest.field(key).type
         }
+        if failed:
+            raise failed[0]
         # The columns are applied already. Only the table's own rules remain.
         checked = {k: v for k, v in s.items() if k not in ("columns", "skip")}
         storage.load(cat, checked, new, None, {}, lambda *_: None)
@@ -302,7 +317,10 @@ def _verify(
                     if snap is not None:
                         require(table.snapshot_by_id(snap), f"Unknown snapshot: {snap}")
                     result["sources"][k] = snap
-                    value = memory.scan(table.scan(snapshot_id=snap, limit=sample))
+                    with storage.reading(s["table"], table):
+                        value = memory.scan(
+                            snapshots.scan(table, snap, limit=sample)
+                        )
                 case "check":
                     value = data[deps[0]]
                 case "load":
@@ -315,8 +333,11 @@ def _verify(
                     identity = s.get("key") or key
                     mapping = table_step.renames(s)
                     if not identity and (unique := (rule or {}).get("unique")):
-                        columns = [unique] if isinstance(unique, str) else unique
-                        if not set(columns) & set(s.get("skip", [])):
+                        columns = unique if isinstance(unique, list) else [unique]
+                        # The check itself reports a rule which names no column.
+                        if all(isinstance(c, str) for c in columns) and not set(
+                            columns
+                        ) & set(s.get("skip", [])):
                             identity = [mapping.get(c, c) for c in columns]
                     if baseline:
                         try:
@@ -350,6 +371,7 @@ def _verify(
                         except Exception as exc:
                             result["ok"] = False
                             result["errors"].append(f"{s['table']}: {exc}")
+                    s = dict(s, _left_out=engine.left_out(steps, k))
                     value = target(
                         cat,
                         s,
@@ -391,6 +413,8 @@ def _verify(
                 record["seconds"] = time.monotonic() - started
             data[k] = value = memory.without_column_ids(value)
             integrity.account(s, {d: data[d] for d in deps}, value, stats)
+            if notes := record.pop("notes", None):
+                stats.setdefault("warnings", []).extend(notes)
             record["account"] = stats
             memory.check()
             record.update(rows=len(value), preview=value.slice(0, 10).to_pylist())

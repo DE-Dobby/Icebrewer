@@ -9,9 +9,7 @@ const sumFits=(fn,kind)=>fn==="sum"||fn==="avg" ? sumNumbers.includes(kind)
   : fn==="min"||fn==="max"||fn==="distinct" ? kind!=="other" : false;
 const sumUnits=["day","week","month","year"];
 const sumPlain=name=>/^[A-Za-z_]\w*$/.test(name);
-const sumWords=new Set("all and any as asc between by case cast cross date desc distinct else end exists false filter from full group having in inner interval is join left like limit not null offset on or order outer over right select table then time timestamp to true union user using when where window with".split(" "));
-// Unquoted SQL names are read in lower case.
-const sumRef=name=>/^[a-z_][a-z0-9_]*$/.test(name)&&!sumWords.has(name)?name:sqlName(name);
+const sumRef=name=>sqlBare(name)?name:sqlName(name);
 function sumColumn(text,columns){
   const quoted=/^"((?:[^"]|"")*)"$/.exec(text);
   const name=quoted?quoted[1].replaceAll('""','"'):/^[A-Za-z_]\w*$/.test(text)?text.toLowerCase():null;
@@ -22,6 +20,14 @@ const sumCalcPattern=new RegExp(`^(sum|avg|min|max)\\(\\s*${sumRefPattern}\\s*\\
 const sumDistinctPattern=new RegExp(`^count\\(\\s*distinct\\s+${sumRefPattern}\\s*\\)$`,"i");
 const sumTruncPattern=new RegExp(`^date_trunc\\(\\s*'(day|week|month|year)'\\s*,\\s*${sumRefPattern}\\s*\\)$`,"i");
 const sumDayPattern=new RegExp(`^cast\\(\\s*date_trunc\\(\\s*'(week|month|year)'\\s*,\\s*${sumRefPattern}\\s*\\)\\s+as\\s+date\\s*\\)$`,"i");
+// A column name alone, which the input no longer has. It stays a column of the
+// lists, shown as missing, and is not taken for a formula.
+function sumGone(text){
+  const quoted=/^"((?:[^"]|"")*)"$/.exec(text);
+  if(quoted)return quoted[1].replaceAll('""','"');
+  return /^[A-Za-z_]\w*$/.test(text)&&!sqlWords.has(text.toLowerCase())?text.toLowerCase():undefined;
+}
+const sumLacks=(columns,name)=>!!columns&&!!name&&!columns.some(c=>c.name===name);
 function sumReadCalc(name,expr,columns){
   const was=key=>({key,expr});
   if(/^count\(\s*\*\s*\)$/i.test(expr))return {fn:"count",col:"",type:"",name,was:was("count:")};
@@ -30,6 +36,8 @@ function sumReadCalc(name,expr,columns){
   const column=match&&sumColumn(ref,columns);
   if(column&&sumFits(fn,columnKind(column.type)))
     return {fn,col:column.name,type:column.type,name,was:was(fn+":"+column.name)};
+  const gone=match&&!column?sumGone(ref):undefined;
+  if(gone!==undefined)return {fn,col:gone,type:"",name,was:was(fn+":"+gone)};
   return {sql:true,expr,name};
 }
 function sumReadGroup(name,expr,columns){
@@ -40,6 +48,8 @@ function sumReadGroup(name,expr,columns){
   column=match&&sumColumn(match[2],columns);
   // date_trunc turns a date into a time, so a date is only exact when cast back.
   if(column&&columnKind(column.type)===(plain?"time":"date"))return made(column,match[1].toLowerCase());
+  const gone=sumGone(expr);
+  if(gone!==undefined)return made({name:gone,type:""},"");
   return {sql:true,expr,name};
 }
 function sumSplit(text){
@@ -60,7 +70,8 @@ function sumRead(n,columns){
   const state={mapped:!!n.groupMap,groups:[],calcs:[]};
   if(n.groupMap)state.groups=n.groupMap.map(([name,expr])=>sumReadGroup(name,expr,columns));
   else if(n.c[0][1].trim()){
-    const parts=sumSplit(n.c[0][1]), found=parts?.map(p=>sumColumn(p,columns));
+    const parts=sumSplit(n.c[0][1]), found=parts?.map(p=>
+      sumColumn(p,columns)||(sumGone(p)!==undefined?{name:sumGone(p),type:""}:undefined));
     if(found&&found.every(Boolean))state.groups=found.map(c=>({col:c.name,type:c.type,unit:"",name:c.name}));
     else state.text=n.c[0][1];
   }
@@ -357,7 +368,7 @@ function sumChip(text,title,id,onRemove,onOpen){
 }
 function sumEscape(element,focus){
   element.addEventListener("keydown",e=>{
-    if(e.key!=="Escape"||!sumOpen)return;
+    if(e.key!=="Escape"||!sumOpen||composing(e))return;
     e.preventDefault();
     e.stopPropagation();
     sumOpen=null;
@@ -395,7 +406,8 @@ function sumAggregate(parts,n,state,columns){
     state.groups.forEach((group,i)=>{
       const unit=group.sql?"SQL":sumUnitLabel(group);
       const base=group.sql?group.name||"SQL":group.col+(unit?" · "+unit:"");
-      const text=!group.sql&&group.name!==group.col?base+" → "+group.name:base;
+      const gone=!group.sql&&sumLacks(columns,group.col);
+      const text=(!group.sql&&group.name!==group.col?base+" → "+group.name:base)+(gone?" · @@summaryNotInInput@@":"");
       const chip=sumChip(text,text,"g"+i,()=>{
         sumOpen=null;
         change(s=>s.groups.splice(i,1),"addGroup");
@@ -406,7 +418,7 @@ function sumAggregate(parts,n,state,columns){
       });
       chip.firstChild.dataset.problem="g"+i;
       chip.firstChild.setAttribute("aria-expanded",sumOpen?.id==="group"+i);
-      if(problem?.part==="g"&&problem.index===i)chip.classList.add("bad");
+      if(gone||problem?.part==="g"&&problem.index===i)chip.classList.add("bad");
       chips.append(chip);
     });
     const taken=new Set(state.groups.filter(g=>!g.sql&&!g.unit).map(g=>g.col));
@@ -532,8 +544,8 @@ function sumAggregate(parts,n,state,columns){
     foot.className="sumFoot";
     const refused=()=>JSON.stringify([sel,i,(n.build||state).calcs[i].expr]);
     const note=stepNote(calc.sql&&sumRefused===refused()?"@@summaryNotList@@":calc.sql?"@@summarySqlNote@@":calc.fn==="count"?"@@summaryCountsEmpty@@":"@@summarySkipsEmpty@@");
-    if(bad){
-      note.textContent=sumMessage(problem);
+    if(bad||!calc.sql&&sumLacks(columns,calc.col)){
+      note.textContent=sumMessage(bad?problem:{code:"missing",row:calc});
       note.classList.add("warn");
     }
     foot.append(note,sumLink(calc.sql?"@@summaryUseList@@":"@@summaryWriteSql@@",`c${i}:mode`,()=>{

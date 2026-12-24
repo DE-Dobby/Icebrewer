@@ -62,9 +62,7 @@ function checksArgList(arg){
 // A text value that would be read as a number, or that holds a comma, is quoted.
 function checksEncode(value,text){
   if(!text)return String(value);
-  let plain=!!value && !/[,"\r\n]|^\s|\s$/.test(value);
-  if(plain) try{JSON.parse(value);plain=false}catch{}
-  return plain?value:JSON.stringify(value);
+  return plainText(value)?value:JSON.stringify(value);
 }
 function checksBounds(arg){
   const parts=arg.trim()?tokens(arg):[];
@@ -244,7 +242,7 @@ function checksPickColumn(n,line,column){
     return checksChanged();
   }
   // One rule of a kind per column. Never overwrite the one that is there.
-  const taken=checksLines(n).find(l=>l.kind===line.kind&&l.index!==line.index&&l.columns[0]===name);
+  const taken=checksLines(n).find(l=>l.kind===line.kind&&(l.index!==line.index||l.at!==line.at)&&l.columns[0]===name);
   if(taken){
     if(!n.rules[line.index].col.trim()){
       n.rules.splice(line.index,1);
@@ -377,12 +375,15 @@ function checksValuesEditor(key,n,line,column){
   const add=document.createElement("div");
   add.className="checksAddValue";
   const typed=checksMark(checksInput("checks:typed","@@checksTypeValue@@","",()=>{}),line,"arg");
+  // While someone types, the field stays when the rest is drawn again, so both
+  // the field and the values chosen are looked up when a value is added.
   const push=()=>{
-    const value=typed.value;
-    if(value&&!chosen.includes(value)){typed.value="";set([...chosen,value])}
+    const field=checksPanel.box.querySelector('[data-f="checks:typed"]'), value=field.value;
+    const held=checksArgList(rule.arg).map(String);
+    if(value&&!held.includes(value)){field.value="";set([...held,value])}
     stepFocus(checksPanel.box,"checks:typed");
   };
-  typed.onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing){e.preventDefault();push()}};
+  typed.onkeydown=e=>{if(e.key==="Enter"&&!composing(e)){e.preventDefault();push()}};
   add.append(typed,stepButton("@@checksAddValue@@","bt","checks:typedAdd",push));
   parts.push(add);
   return parts;
@@ -410,7 +411,15 @@ function checksReference(n,line,column){
   const listed=choices.length && (!rule.arg || choices.includes(table));
   if(!listed||checksView.typing){
     if(checksTables.loading)parts.push(stepNote("@@checksReadingTables@@"));
-    else if(!choices.length)parts.push(stepNote("@@checksNoTables@@"));
+    else{
+      // Why there is no list, and under it what still works: typing the name.
+      if(checksTables.data?.error){
+        const error=stepNote(checksTables.data.error);
+        error.classList.add("checksError");
+        parts.push(error);
+      }
+      if(!choices.length)parts.push(stepNote("@@checksNoTables@@"));
+    }
     parts.push(checksMark(checksInput("checks:arg:"+line.index,"@@checksRefHint@@",rule.arg,v=>rule.arg=v,{spellcheck:"false"}),line,"arg"));
     if(listed)parts.push(stepButton("@@checksChoose@@","sfLink","checks:choose",()=>{checksView.typing=false;checksRender()}));
     return parts;
@@ -739,17 +748,12 @@ function checksRender(){
 }
 stepEditors.chk=(panel,n)=>{
   const key=sel;
-  n.rules??=[];
   if(checksView.key!==key){
     checksView.key=key;
     checksView.all=false;
     checksClose();
     checksView.menu=false;
   }
-  // These generic fields are replaced by the list.
-  for(const field of panel.querySelectorAll("[data-c]"))field.closest("label").remove();
-  for(const rule of panel.querySelectorAll(".rule"))rule.remove();
-  panel.querySelector("#addRule")?.closest(".fs").remove();
   const box=document.createElement("div");
   box.className="checks sf";
   panel.querySelector(".fs").after(box);
@@ -761,7 +765,7 @@ stepEditors.chk=(panel,n)=>{
       checksTyped.set(n.c[1],e.target.value);
       n.c[1][1]=checksPlain(e.target.value.trim());
     }
-    if(!e.target.dataset.f||["checks:values","checks:typed"].includes(e.target.dataset.f)||e.target.type==="search"||e.isComposing)return;
+    if(!e.target.dataset.f||["checks:values","checks:typed"].includes(e.target.dataset.f)||e.target.type==="search"||composing(e))return;
     clearTimeout(checksTimer);
     checksTimer=setTimeout(checksRender,500);
   });
@@ -788,7 +792,6 @@ stepProblems.chk=(key,n)=>{
 };
 // The shared step frame may load after this file.
 document.addEventListener("DOMContentLoaded",()=>{
-  if(typeof stepFields==="undefined")return;
   stepFields.chk=(key,n)=>{
     // Only the open rule has fields on screen; a closed one is marked on its line.
     const at=(rule,index,field)=>checksView.open?.startsWith(rule.kind+":"+index)

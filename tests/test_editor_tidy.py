@@ -502,3 +502,24 @@ def test_overflow_is_shown_before_a_run(tmp_path, browser):  # noqa: F811
         settings(page)
         page.locator("#tidyEffect").filter(has_text=f"{2**62} * 4").wait_for()
         assert "total 열의 값이 너무 커서" in page.inner_text("#tidyEffect")
+
+
+def test_a_value_for_empty_cells_keeps_the_column_type(tmp_path, browser):  # noqa: F811
+    project(tmp_path, "    skip: [memo]\n")
+    with editor(tmp_path, browser, "en") as page:
+        found = page.evaluate(
+            """() => ["int32","int16","float","decimal128(10, 2)","int64"].map(type => {
+                const columns=[{name:"x",type}];
+                const form={...tidyBlankForm("fill"),col:"x",with:"value",value:"5"};
+                const made=tidyFormSQL(form,columns).sql;
+                // Jobs saved before keep their form and their text.
+                return [made,!!tidyParse(made,columns),!!tidyParse("coalesce(x, 5)",columns)];
+            })"""
+        )
+    assert found == [
+        ["coalesce(\"x\", CAST(5 AS INT))", True, True],
+        ["coalesce(\"x\", CAST(5 AS SMALLINT))", True, True],
+        ["coalesce(\"x\", CAST(5 AS REAL))", True, True],
+        ["coalesce(\"x\", CAST('5' AS DECIMAL(10,2)))", True, True],
+        ["coalesce(\"x\", 5)", True, True],
+    ]

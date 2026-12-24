@@ -172,10 +172,13 @@ function chooseFile(current,use){
       return button;
     }));
   }
+  let going=false;
   async function load(body,navigating){
     const id=++request;
+    going=!!navigating;
     const reply=await editorRead("browse",body).catch(()=>null);
     if(id!==request||!dialog.open)return;
+    going=false;
     if(!reply?.entries){note.classList.remove("spoken");note.textContent=reply?.error||"@@browseFailed@@";return}
     if(navigating){
       data=reply;
@@ -184,7 +187,11 @@ function chooseFile(current,use){
       footer();
     }else Object.assign(data,{entries:reply.entries,total:reply.total,truncated:reply.truncated,query:body.query});
     render();
-    if(navigating){list.scrollTop=0;filter.focus()}
+    if(navigating){
+      list.scrollTop=0;filter.focus();
+      // What was typed while the folder was on its way.
+      if(filter.value)filter.oninput();
+    }
   }
   function open(folder){
     clearTimeout(timer);
@@ -192,12 +199,14 @@ function chooseFile(current,use){
     load({folder},true);
   }
   filter.oninput=()=>{
-    if(!data)return;
+    // Asking the old folder now would drop the one which is on its way.
+    if(!data||going)return;
     clearTimeout(timer);
     if(data.complete)render();
     else timer=setTimeout(()=>load({folder:data.folder,query:filter.value},false),150);
   };
   dialog.onkeydown=e=>{
+    if(composing(e))return;
     const items=rows(), at=items.indexOf(document.activeElement);
     if(e.key==="ArrowDown"&&(at>=0||e.target===filter)){
       e.preventDefault();
@@ -278,6 +287,7 @@ function filePicker(field,choices,n){
   field.addEventListener("click",show);
   field.addEventListener("input",sync);
   box.addEventListener("keydown",e=>{
+    if(composing(e))return;
     const items=[...menu.children], at=items.indexOf(document.activeElement);
     if(e.key==="Escape"&&!menu.hidden){
       e.preventDefault();

@@ -13,7 +13,7 @@ from decimal import Decimal
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from . import memory
+from . import combine, memory
 
 TYPES = (
     "boolean",
@@ -24,6 +24,7 @@ TYPES = (
     "date",
     "timestamp",
     "timestamptz",
+    "time",
     "string",
     "binary",
 )
@@ -211,6 +212,8 @@ def arrow_name(dtype):
         return "date"
     if t.is_timestamp(dtype):
         return "timestamptz" if dtype.tz else "timestamp"
+    if t.is_time(dtype):
+        return "time"
     if t.is_string(dtype) or t.is_large_string(dtype) or t.is_string_view(dtype):
         return "string"
     if t.is_binary(dtype) or t.is_large_binary(dtype) or t.is_binary_view(dtype):
@@ -233,6 +236,7 @@ def arrow_type(name):
         "date": pa.date32(),
         "timestamp": pa.timestamp("us"),
         "timestamptz": pa.timestamp("us", "UTC"),
+        "time": pa.time64("us"),
         "string": pa.large_string(),
         "binary": pa.large_binary(),
     }[name]
@@ -242,7 +246,8 @@ INTEGER_TEXT = r"-?[0-9]+"
 DECIMAL_TEXT = r"-?[0-9]+(\.[0-9]+)?"
 FLOAT_TEXT = DECIMAL_TEXT + r"([eE][+-]?[0-9]+)?"
 DATE_TEXT = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
-TIME_TEXT = DATE_TEXT + r"[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,6})?)?"
+CLOCK_TEXT = r"[0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,6})?)?"
+TIME_TEXT = DATE_TEXT + r"[T ]" + CLOCK_TEXT
 ZONE_TEXT = r"(Z|[+-][0-9]{2}:[0-9]{2})"
 
 
@@ -412,6 +417,14 @@ def converter(source, target):
             return datetime.fromisoformat(v).astimezone(timezone.utc)
 
         return zoned
+    if name == "time" and kind == "string":
+
+        def clock(v):
+            if not re.fullmatch(CLOCK_TEXT, v):
+                raise ValueError
+            return time.fromisoformat(v)
+
+        return clock
     if name == "string":
         if kind == "binary":
             return lambda v: v.decode("utf-8")
@@ -421,7 +434,7 @@ def converter(source, target):
             return lambda v: format(v, "f") if isinstance(v, Decimal) else str(v)
         if kind in ("float", "double"):
             return lambda v: v if isinstance(v, str) else repr(v)
-        if kind == "date":
+        if kind in ("date", "time"):
             return lambda v: v.isoformat()
         if kind in ("timestamp", "timestamptz"):
             return lambda v: (v.astimezone(timezone.utc) if v.tzinfo else v).isoformat()
@@ -480,7 +493,130 @@ def cannot(column, target, values):
     message = f"Cannot convert value in column {column} to {target}"
     if example is not None:
         message += f", for example {shown(example)}"
-    return ValueError(message)
+    error = ValueError(message)
+    error.example = example
+    return error
+
+
+NUMBERS = ("int", "long", "float", "double", "decimal")
+
+
+def same_value(source, target):
+    """Whether a table column takes this kind when no value changes."""
+    source, kind = source.split("(")[0], target.split("(")[0]
+    if source == "date":
+        return kind == "timestamp"
+    return source in NUMBERS and kind in NUMBERS
+
+
+def remedy(value, actual):
+    """The type of a new table which holds a number an existing column cannot."""
+    if actual == "float" and isinstance(value, float):
+        return "double"
+    number = Decimal(repr(value) if isinstance(value, float) else value)
+    if not number.is_finite():
+        return "double"
+    scale = max(0, -number.as_tuple().exponent)
+    digits = max(number.adjusted() + 1, 0)
+    if scale == 0:
+        if actual in ("float", "double") and digits <= 36:
+            return '"decimal(38,2)"'
+        if -(2**63) <= number < 2**63:
+            return "long"
+        return '"decimal(38,0)"' if digits <= 38 else "double"
+    if digits + max(scale, 2) <= 18:
+        return f'"decimal(18,{max(scale, 2)})"'
+    return f'"decimal(38,{scale})"' if digits + scale <= 38 else "double"
+
+
+def fitted(column, values, target):
+    """``convert`` for a column of an existing table, which cannot change."""
+    try:
+        return convert(column, values, target)
+    except ValueError as exc:
+        example = getattr(exc, "example", None)
+        if example is None or not same_value(arrow_name(example.type), target):
+            raise
+        if arrow_name(example.type) == "date":
+            raise
+        advice = remedy(example.as_py(), target)
+        raise ValueError(
+            f"Cannot convert value in column {column} to {target}, "
+            f"for example {shown(example)}. An existing column keeps its type, "
+            f"so change the value in a SQL step or load into a new table with columns: {{{column}: {{type: {advice}}}}}"
+        ) from None
+
+
+def adopts(dtype, field):
+    """Whether an existing table column converts values of this Arrow type."""
+    source, target = arrow_name(dtype), iceberg_name(field.field_type)
+    return source != target and same_value(source, target)
+
+
+def empty(values):
+    """A column without a single value takes whatever type the table has."""
+    return values.null_count == len(values)
+
+
+def nulls_typed(dtype, target):
+    """``dtype`` with the table's type where a nested field has only nulls."""
+    t = pa.types
+    if t.is_null(dtype):
+        return target
+    if t.is_struct(dtype) and t.is_struct(target):
+        return pa.struct(
+            [
+                f.with_type(nulls_typed(f.type, target.field(f.name).type))
+                if target.get_field_index(f.name) >= 0
+                else f
+                for f in dtype
+            ]
+        )
+    lists = (t.is_list, t.is_large_list, t.is_fixed_size_list)
+    if any(f(dtype) for f in lists) and any(f(target) for f in lists):
+        value = nulls_typed(dtype.value_type, target.value_type)
+        return pa.large_list(value) if t.is_large_list(dtype) else pa.list_(value)
+    return dtype
+
+
+def stored(field):
+    """The Arrow type of an existing table column."""
+    from pyiceberg.io.pyarrow import schema_to_pyarrow
+
+    return schema_to_pyarrow(field.field_type, include_field_ids=False)
+
+
+def follows(values, field):
+    """Whether a column changes on its way into an existing table column."""
+    if empty(values) or adopts(values.type, field):
+        return True
+    return pa.types.is_nested(values.type) and (
+        nulls_typed(values.type, stored(field)) != values.type
+    )
+
+
+def proven(values, source, dtype):
+    """Cast natively between numbers or from dates, or None without the proof.
+
+    A float or double stands for its shortest decimal text, so decimals are
+    compared through that text and never by Arrow's own float arithmetic."""
+    kind = source.split("(")[0]
+    try:
+        if pa.types.is_decimal(dtype) and kind in ("float", "double"):
+            result = values.cast(pa.string()).cast(dtype, safe=True)
+            back = result.cast(values.type)
+        elif pa.types.is_floating(dtype) and kind == "decimal":
+            result = values.cast(dtype, safe=False)
+            back = result.cast(pa.string()).cast(values.type, safe=True)
+        else:
+            result = combine.cast(values, dtype)
+            back = result.cast(values.type, safe=True)
+    except pa.ArrowException:
+        return None
+    same = pc.equal(back, values)
+    if pa.types.is_floating(values.type) and pa.types.is_floating(dtype):
+        same = pc.or_kleene(same, pc.and_(pc.is_nan(back), pc.is_nan(values)))
+    return result if pc.all(same).as_py() is not False else None
 
 
 def convert(column, values, target):
@@ -512,6 +648,9 @@ def convert(column, values, target):
             return values.cast(dtype, safe=True)
         except pa.ArrowException:
             pass
+    elif same_value(source, target):
+        if (result := proven(values, source, dtype)) is not None:
+            return result
     function = converter(source, target)
     if function is None:
         raise cannot(column, target, values)
@@ -590,12 +729,51 @@ def kept(names, skip, added=0):
     return left
 
 
-def shape(step, data, schema=None):
+def takes(values, field):
+    """Whether a load takes a column of this type into an existing table column.
+
+    The first answer is for a column left as it is, the second for one which the
+    step converts. Only types are judged: a value which does not convert still
+    stops the run.
+    """
+    from pyiceberg.schema import Schema
+
+    from . import formats, storage, upsert
+
+    if empty(values):
+        # It takes the table's type, which a required list element still refuses.
+        values = pa.array([], stored(field))
+    target = iceberg_name(field.field_type)
+    source = arrow_name(values.type)
+    convertible = (target in TYPES or decimal_type(target)) and source != target
+    converted = bool(convertible and converter(source, target))
+    if adopts(values.type, field):
+        return True, True
+    dtype = values.type
+    if pa.types.is_nested(dtype):
+        dtype = nulls_typed(dtype, stored(field))
+    column = pa.schema([pa.field(field.name, dtype, not field.required)])
+    try:
+        data = column.empty_table()
+        data = storage.fit_decimals(formats.microseconds(data))
+        data = storage.signed(data, Schema(field))
+        fits = upsert.compatible(Schema(field), data.schema)
+    except (ValueError, TypeError, NotImplementedError):
+        fits = False
+    if not fits:
+        return False, converted
+    # What a step would convert is converted, also where the type would do.
+    return True, converted or not convertible
+
+
+def shape(step, data, schema=None, *, failed=None):
     """Apply columns, skip and required flags to what a step delivers.
 
     ``schema`` is the existing table's. Its types and required flags win. A step
     with columns, skip or table converts to those types even where type is omitted.
     Also usable on its own as ``shape({"columns": {name: {from, type}}}, data)``.
+    Preview passes ``failed`` to collect what a load would refuse for numbers
+    and dates which the step did not ask to convert, and to compare them still.
     """
     spec, skip = step.get("columns", {}), step.get("skip", [])
     fields = {f.name: f for f in schema.fields} if schema else {}
@@ -603,7 +781,11 @@ def shape(step, data, schema=None):
     mandatory.update(name for name, column in spec.items() if column.get("required"))
     convert_to_table = any(k in step for k in ("columns", "skip", "table_options"))
     if not spec and not skip and not mandatory and not (fields and convert_to_table):
-        return data
+        if not any(
+            name in fields and follows(data[name], fields[name])
+            for name in data.column_names
+        ):
+            return data
     mapping = renames(step)
     for source in [*mapping, *skip]:
         if source not in data.column_names:
@@ -632,15 +814,33 @@ def shape(step, data, schema=None):
                     raise ValueError(
                         f"Column {name} is {actual} in the table, not {target}"
                     )
-            values = convert(name, values, target)
+            apply = fitted if name in fields else convert
+            values = apply(name, values, target)
             dtype = values.type
-        elif convert_to_table and name in fields:
+        elif name in fields and empty(values):
+            dtype = stored(fields[name])
+            values = pa.chunked_array([pa.nulls(len(values), dtype)], dtype)
+        elif name in fields and (
+            convert_to_table or adopts(values.type, fields[name])
+        ):
             target = iceberg_name(fields[name].field_type)
             # Other table types are left to the ordinary type check.
             convertible = target in TYPES or decimal_type(target)
             if convertible and arrow_name(values.type) != target:
-                values = convert(name, values, target)
+                try:
+                    # A raw copy has no step or columns: which the advice of
+                    # fitted could use. storage.load says what it can do.
+                    apply = convert if "_owner" in step else fitted
+                    values = apply(name, values, target)
+                except ValueError as exc:
+                    if convert_to_table or failed is None:
+                        raise
+                    failed.append(exc)
                 dtype = values.type
+        if name in fields and pa.types.is_nested(dtype):
+            typed = nulls_typed(dtype, stored(fields[name]))
+            if typed != dtype:
+                values, dtype = values.cast(typed), typed
         nullable = field.nullable
         if name in mandatory:
             if values.null_count:
@@ -1003,12 +1203,25 @@ def notes(step, data, metadata, table=None):
     options = step.get("table_options")
     if table is not None and differs(options, table):
         found.append(dict(kind="tableOptionsIgnored"))
+    # An upsert refuses a missing column.
+    if table is not None and step.get("mode") != "upsert":
+        found.extend(missing_columns(step, data, table))
     spec = metadata.spec()
     if spec.fields and len(data) > PARTITION_NOTE:
         count = partition_count(metadata.schema(), spec, table_types(metadata, data))
         if count > PARTITION_NOTE:
             found.append(dict(kind="manyPartitions", count=count))
     return found
+
+
+def missing_columns(step, data, table):
+    """A note on the table columns which this load fills with NULL.
+
+    Not those which the job itself leaves out, there the user knows it.
+    """
+    known = {*data.column_names, *step.get("skip", ()), *step.get("_left_out", ())}
+    columns = [f.name for f in table.schema().fields if f.name not in known]
+    return [dict(kind="filledNull", columns=columns)] if columns else []
 
 
 def planned_metadata(options, schema):

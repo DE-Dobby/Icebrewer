@@ -1,6 +1,10 @@
+import sys
+import unicodedata
+
 import pytest
 
-from icebrewer import jobs, project_files, server
+from icebrewer import browse, files, jobs, project_files, server
+from icebrewer.project_files import suggestions
 
 
 def test_choices(tmp_path):
@@ -70,3 +74,28 @@ def test_discovery_uses_pipeline_limits(tmp_path):
         "collect: {a: " + "[" * 70 + "1" + "]" * 70 + "}"
     )
     assert project_files.discover(tmp_path) == ["valid.yaml"]
+
+
+def test_a_decomposed_name_is_found_as_typed(tmp_path):
+    def apart(text):
+        return unicodedata.normalize("NFD", text)
+
+    (tmp_path / apart("매출")).mkdir()
+    (tmp_path / apart("매출") / apart("지점.csv")).write_text("a\n1\n")
+    (tmp_path / apart("매출[1].csv")).write_text("a\n1\n")
+    found = suggestions(tmp_path, "매출", seconds=5)["paths"]
+    chooser = browse.listing(tmp_path, str(tmp_path / apart("매출")))
+    chosen = chooser["entries"][0]["value"]
+    assert len(found) == 2
+    assert chosen in found
+    # Both open, and where the disk takes either spelling they are composed.
+    assert (tmp_path / chosen).is_file()
+    pattern = chooser["patterns"][0]["value"]
+    # Ask what a job asks. Python 3.12's own glob compares folder names letter
+    # by letter.
+    assert len(files.matches(tmp_path / pattern, tmp_path)) == 1
+    if sys.platform == "darwin":
+        assert chosen == "매출/지점.csv"
+        assert pattern == "매출/*.csv"
+    # A pattern is matched letter by letter, so this one keeps the disk's.
+    assert apart("매출[[]1].csv") in found

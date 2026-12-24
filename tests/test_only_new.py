@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import pytest
@@ -175,7 +176,7 @@ def test_concurrent(tmp_path, monkeypatch):
     publish = storage.publish
 
     def race(*args):
-        barrier.wait(timeout=10)
+        barrier.wait(timeout=60)
         publish(*args)
 
     monkeypatch.setattr(storage, "publish", race)
@@ -309,11 +310,11 @@ def test_concurrent_commit_during_read(tmp_path, monkeypatch):
     put(tmp_path, "b.csv", 2)
     original = engine.read_file
 
-    def race(path):
+    def race(path, **options):
         with monkeypatch.context() as inner:
             inner.setattr(engine, "read_file", original)
             engine.execute(doc, tmp_path)
-        return original(path)
+        return original(path, **options)
 
     monkeypatch.setattr(engine, "read_file", race)
     with pytest.raises(ValueError, match="conflict"):
@@ -350,3 +351,21 @@ serve:
     again = jobs.run(tmp_path, "incoming")
     logged = jobs.logs(tmp_path, "incoming", again["run_id"])
     assert logged["steps"]["publish"]["outcome"] == "no_new_files"
+
+
+@pytest.mark.parametrize("renamed", ["folder", "file"])
+def test_a_change_of_case_alone_is_the_same_file(tmp_path, renamed):
+    (tmp_path / "Data").mkdir()
+    put(tmp_path / "Data")
+    insensitive = (tmp_path / "data").exists()
+    if insensitive and sys.platform != "darwin":
+        pytest.skip("Only macOS is asked whether two spellings are one file")
+    doc = graph("*/*.csv")
+    engine.execute(doc, tmp_path)
+    if renamed == "folder":
+        (tmp_path / "Data").rename(tmp_path / "data")
+    else:
+        (tmp_path / "Data/a.csv").rename(tmp_path / "Data/A.csv")
+    engine.execute(doc, tmp_path)
+    # Where case tells names apart, the new name is another file.
+    assert ids(tmp_path) == ([1] if insensitive else [1, 1])

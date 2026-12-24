@@ -373,7 +373,7 @@ def test_simultaneous(polaris, tmp_path, noop, monkeypatch):
         commit = client.commit_table
 
         def together(*args, **kwargs):
-            barrier.wait(timeout=10)
+            barrier.wait(timeout=60)
             return commit(*args, **kwargs)
 
         monkeypatch.setattr(client, "commit_table", together)

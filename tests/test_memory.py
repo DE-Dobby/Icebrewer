@@ -186,3 +186,85 @@ def test_dedupe_after_a_count(metered, tmp_path):
         {"region": "kr", "n": 2},
         {"region": "us", "n": 1},
     ]
+
+
+@pytest.fixture
+def resident(monkeypatch):
+    """A faked resident size, in a process which has had no meter yet."""
+    from types import SimpleNamespace
+
+    size = [100]
+    in_use = [0]
+    monkeypatch.setattr(memory, "_in_use", lambda: in_use[0])
+    monkeypatch.setattr(memory, "_first_in_use", 0)
+    process = SimpleNamespace(memory_info=lambda: SimpleNamespace(rss=size[0]))
+    monkeypatch.setattr(memory.psutil, "Process", lambda: process)
+    monkeypatch.setattr(memory, "_first", None)
+    monkeypatch.setattr(memory, "_idle", 0)
+    monkeypatch.setattr(memory, "settings", lambda root: {"limit_bytes": 500})
+    return size, in_use
+
+
+def test_macos_takes_off_what_was_given_back(monkeypatch, tmp_path, resident):
+    resident, in_use = resident
+    monkeypatch.setattr(memory.sys, "platform", "darwin")
+    with memory.monitor(tmp_path) as first:
+        resident[0] = 450
+        memory.check()
+        resident[0] = 900
+        with pytest.raises(memory.LimitExceeded):
+            memory.check()
+        assert first.report()["peak_bytes"] == 900
+    with memory.monitor(tmp_path) as second:
+        assert memory.check() == 400
+        assert second.report()["peak_bytes"] == 100
+        resident[0] = 1300
+        with pytest.raises(memory.LimitExceeded):
+            memory.check()
+    # New data on idle pages is counted although the process does not grow.
+    with memory.monitor(tmp_path):
+        assert memory.check() == 400
+        in_use[0] = 450
+        with pytest.raises(memory.LimitExceeded):
+            memory.check()
+    in_use[0] = 0
+    # The kernel has taken pages back, so they are not idle any more.
+    with memory.monitor(tmp_path):
+        resident[0] = 300
+        assert memory.check() == 400
+        resident[0] = 700
+        with pytest.raises(memory.LimitExceeded):
+            memory.check()
+
+
+def test_meters_at_the_same_time_share_one_budget(monkeypatch, tmp_path, resident):
+    resident, _ = resident
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(memory.sys, "platform", "darwin")
+    with memory.monitor(tmp_path):
+        resident[0] = 100
+
+    def other():
+        with memory.monitor(tmp_path) as meter:
+            return meter.sample()
+
+    with memory.monitor(tmp_path):
+        resident[0] = 400
+        # A second budget would count 100 again and let 400 more in.
+        with ThreadPoolExecutor(1) as pool:
+            assert pool.submit(other).result() == 400
+        memory._active.get().serial_retry()
+        assert memory._active.get().peak == 400
+    with memory.monitor(tmp_path):
+        assert memory.check() == 400
+
+
+def test_linux_counts_the_resident_size(monkeypatch, tmp_path, resident):
+    resident, _ = resident
+    monkeypatch.setattr(memory.sys, "platform", "linux")
+    with memory.monitor(tmp_path):
+        resident[0] = 900
+    with pytest.raises(memory.LimitExceeded):
+        with memory.monitor(tmp_path):
+            memory.check()

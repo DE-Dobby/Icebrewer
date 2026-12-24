@@ -1,17 +1,20 @@
 """Translate band-oriented YAML to the engine graph and back."""
 
 import json
+import math
 import re
+from decimal import Decimal, InvalidOperation
 from io import StringIO
 from tempfile import NamedTemporaryFile
 
 from ruamel.yaml import YAML, YAMLError
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.composer import Composer
-from ruamel.yaml.constructor import DuplicateKeyError
+from ruamel.yaml.constructor import DuplicateKeyError, RoundTripConstructor
+from ruamel.yaml.representer import RoundTripRepresenter
 from ruamel.yaml.scalarstring import LiteralScalarString
 
-from .state import state_path
+from .state import state_path, utf8_text
 from . import (
     combine,
     database,
@@ -25,7 +28,7 @@ from . import (
     table_step,
     upsert,
 )
-from .integrity import RULES
+from .integrity import RULES, Written, written
 
 BANDS = ("collect", "transform", "serve")
 SECTIONS = (*BANDS, "version", "name", "after", "notify", "run_date")
@@ -47,9 +50,34 @@ class PipelineComposer(Composer):
         raise ValueError("YAML aliases are unsupported. Write out the pipeline fields.")
 
 
+class PipelineConstructor(RoundTripConstructor):
+    def written_float(self, node):
+        value = self.construct_yaml_float(node)
+        try:
+            if math.isfinite(value):
+                Decimal(node.value.replace("_", ""))
+        except InvalidOperation:
+            # Such as 1:30.5, a number of YAML 1.1. Only a float holds it.
+            return value
+        return Written(value, node.value)
+
+
+class PipelineRepresenter(RoundTripRepresenter):
+    def written_float(self, value):
+        return self.represent_scalar("tag:yaml.org,2002:float", value.text)
+
+
+PipelineConstructor.add_constructor(
+    "tag:yaml.org,2002:float", PipelineConstructor.written_float
+)
+PipelineRepresenter.add_representer(Written, PipelineRepresenter.written_float)
+
+
 def codec():
     y = YAML()
     y.Composer = PipelineComposer
+    y.Constructor = PipelineConstructor
+    y.Representer = PipelineRepresenter
     y.max_depth = 64
     y.preserve_quotes = True
     y.width = 4096
@@ -157,6 +185,12 @@ def source(s):
     if "path" in s:
         fields(s, ["path", "only_new", *formats.CSV_OPTIONS])
         out = dict(type="file", path=string(s["path"], "path"), **title(s))
+        other = re.match(r"\s*([A-Za-z][A-Za-z0-9+.-]+)://", out["path"])
+        if other and other[1] != "s3":
+            raise ValueError(
+                f"Cannot read {other[1]}:// addresses. Use a local path or "
+                "s3://bucket/key, and write s3a://, s3n:// and S3:// as s3://"
+            )
         if out["path"].lstrip().lower().startswith("s3:"):
             s3.split(out["path"])
         run_date.check_path(out["path"])
@@ -176,7 +210,9 @@ def source(s):
 
 def transform(s, editor):
     kinds = (KINDS | {TIDY}).intersection(s)
-    require("skip" not in s or TIDY in s or kinds, "Missing value for columns")
+    # skip alone is a tidy step too: it only leaves columns out.
+    if not kinds and "skip" in s:
+        kinds = {TIDY}
     require(
         len(kinds) == 1,
         "Expected exactly one of filter, dedupe, join, union, sql, group_by, split, embed",
@@ -421,7 +457,7 @@ def compile_graph(raw, editor=False):
 
 
 def read_pipeline(path):
-    return compile_graph(parse(path.read_text()))
+    return compile_graph(parse(utf8_text(path)))
 
 
 def sequence(values):
@@ -440,6 +476,21 @@ def yaml_value(value):
     if not any(isinstance(v, (dict, list)) for v in value.values()):
         out.fa.set_flow_style()
     return out
+
+
+def saved_ids(submitted, saved):
+    """The ID the saved file gives each load and check the editor sent."""
+    ids = {}
+    for k, s in submitted.items():
+        if s["type"] == "load":
+            dest = next(
+                key
+                for key, v in saved.items()
+                if v.get("table") == s["table"] and v["type"] == "load"
+            )
+            ids[k] = dest
+            ids[s["inputs"][0]] = saved[dest]["inputs"][0]
+    return ids
 
 
 def encode(steps, raw):
@@ -605,7 +656,9 @@ def encode(steps, raw):
                     if s.get("keep"):
                         m["keep"] = yaml_value(s["keep"])
                 elif t == "tidy":
-                    m["columns"] = yaml_value(s.get("columns", {}))
+                    # A step written with skip alone stays written that way.
+                    if s.get("columns") or not s.get("skip") or "columns" in old:
+                        m["columns"] = yaml_value(s.get("columns", {}))
                     if s.get("skip"):
                         m["skip"] = sequence(s["skip"])
                 else:
@@ -636,8 +689,11 @@ def same_value(a, b):
             and len(a) == len(b)
             and all(same_value(x, y) for x, y in zip(a, b))
         )
-    return a == b and all(
-        isinstance(a, t) == isinstance(b, t) for t in (bool, int, float)
+    return (
+        a == b
+        and all(isinstance(a, t) == isinstance(b, t) for t in (bool, int, float))
+        # Long numbers which differ can be the same float.
+        and (not isinstance(a, float) or written(a) == written(b))
     )
 
 
@@ -782,10 +838,12 @@ def render(text, steps, rule=KEEP):
 
 
 def atomic(path, text, *, before_replace=None):
-    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as f:
-        f.write(text)
+    f = NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8")
     fpath = path.parent / f.name
     try:
+        # A full disk fails the write. Nothing may stay behind then either.
+        with f:
+            f.write(text)
         if before_replace:
             before_replace()
         fpath.replace(path)
@@ -808,6 +866,6 @@ def positions(path, steps, save=False):
             ),
         )
     elif file.exists():
-        for k, (x, y) in json.loads(file.read_text()).items():
+        for k, (x, y) in json.loads(file.read_text(encoding="utf-8")).items():
             if k in steps:
                 steps[k].update(x=x, y=y)

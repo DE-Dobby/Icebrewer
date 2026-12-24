@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "icebrewer"
-version = "0.1.0"
+version = "0.1.1"
 description = "Local visual pipeline editor and Apache Iceberg runner"
 readme = "docs/package.md"
 authors = [{name = "Daeseong Kim"}]
@@ -27,7 +27,7 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Topic :: Database",
 ]
-dependencies = ["sqlglot>=30,<31","keyring>=25,<26","psutil>=5.9","datafusion==56.0.0","pyiceberg[sql-sqlite,pyiceberg-core]==0.12.0","pyarrow>=20","pyyaml>=6","ruamel.yaml>=0.19.1","zstandard>=0.22"]
+dependencies = ["sqlglot>=30,<31","keyring>=25,<26","psutil>=5.9","datafusion==56.0.0","pyiceberg[sql-sqlite,pyiceberg-core]==0.12.0","pyarrow>=20","ruamel.yaml>=0.19.1","zstandard>=0.22"]
 
 [project.urls]
 Documentation = "https://github.com/DE-Dobby/Icebrewer/blob/main/docs/guide.md"
@@ -50,9 +50,9 @@ icebrewer = ["*.svg", "*.html", "*.json", "fonts/*.woff2", "fonts/LICENSE.txt"]
 "icebrewer.docs" = ["releasing.md"]
 
 [project.optional-dependencies]
-avro = ["fastavro>=1.10"]
+avro = ["fastavro[snappy]>=1.10"]
 s3 = ["botocore>=1.35"]
 postgres = ["pg8000>=1.31.5,<2"]
 mysql = ["PyMySQL[rsa]>=1.2.4,<2"]
-pdf = ["pypdf>=5"]
+pdf = ["pypdfium2>=5.16,<6"]
 vectors = ["onnxruntime>=1.20", "tokenizers>=0.21,<1", "numpy>=1.26"]

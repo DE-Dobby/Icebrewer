@@ -3,8 +3,10 @@ from decimal import Decimal
 
 import pyarrow as pa
 import pytest
+from pyarrow import parquet
 
-from icebrewer import engine, jobs, pipeline, preview, server
+from icebrewer import combine, compare, engine, integrity, jobs, pipeline, preview, server
+from icebrewer import storage, table_step
 from icebrewer.i18n import translate_error
 
 
@@ -38,7 +40,7 @@ def test_lossless_only():
     result = union(small, large)
     assert result["a"].to_pylist() == [1, 2**60 + 1]
     assert result["b"].to_pylist() == [Decimal("2.10"), Decimal("125.36")]
-    with pytest.raises(ValueError, match="a1 column a"):
+    with pytest.raises(ValueError, match="column a has a value which does not fit"):
         union(large, pa.table({"a": [1.0], "b": [None]}))
     assert union(large, pa.table({"a": [None], "b": [None]}))["a"].null_count == 1
 
@@ -301,3 +303,201 @@ serve:
         "id": "code",
         "region": "area",
     }
+
+
+# The first of each pair is how a file reads, the second how Iceberg does.
+FORMS = [
+    (pa.binary(), pa.large_binary(), b"a"),
+    (pa.string_view(), pa.large_string(), "a"),
+    (pa.timestamp("ms"), pa.timestamp("us"), 0),
+    (pa.timestamp("ms", "+00:00"), pa.timestamp("us", "UTC"), 0),
+    (pa.uint8(), pa.int32(), 200),
+    (pa.uint32(), pa.int64(), 2**32 - 1),
+    (pa.uint64(), pa.int64(), 5),
+    (pa.decimal128(10, 2), pa.decimal128(38, 2), Decimal("1.50")),
+    (pa.date64(), pa.date32(), date(2020, 1, 1)),
+]
+NESTED = [
+    (pa.list_(pa.string()), pa.large_list(pa.large_string()), ["a"]),
+    (
+        pa.struct([("a", pa.string()), ("b", pa.binary())]),
+        pa.struct([("a", pa.large_string()), ("b", pa.large_binary())]),
+        {"a": "x", "b": b"y"},
+    ),
+    (
+        pa.map_(pa.string(), pa.int32()),
+        pa.map_(pa.large_string(), pa.int32()),
+        [("k", 1)],
+    ),
+]
+
+
+def read_twice(a, b, value):
+    return pa.table({"k": pa.array([value], a)}), pa.table({"k": pa.array([value], b)})
+
+
+@pytest.mark.parametrize("a,b,value", FORMS + NESTED)
+def test_one_type_read_two_ways_is_united(a, b, value):
+    x, y = read_twice(a, b, value)
+    for first, second in ((x, y), (y, x)):
+        assert len(union(first, second)) == 2
+
+
+@pytest.mark.parametrize("a,b,value", FORMS)
+def test_one_type_read_two_ways_is_one_key(a, b, value):
+    x, y = read_twice(a, b, value)
+    step = dict(type="join", inputs=["l", "r"], key="k", how="full")
+    assert len(engine.transform(step, {"l": x, "r": y})) == 1
+    assert integrity.bad_mask("exists_in", x["k"], "r", {"r": y["k"]}).to_pylist() == [
+        False
+    ]
+    assert compare.compare(x, y, "upsert", ["k"]).get("warning") is None
+
+
+@pytest.mark.parametrize("a,b,value", NESTED)
+def test_a_nested_key_is_named(a, b, value):
+    x, y = read_twice(a, b, value)
+    step = dict(type="join", inputs=["l", "r"], key="k")
+    with pytest.raises(ValueError, match="Key column k holds"):
+        engine.transform(step, {"l": x, "r": y})
+
+
+def test_a_key_of_another_type_is_named():
+    x = pa.table({"id": [1]})
+    y = pa.table({"code": ["1"]})
+    step = dict(type="join", inputs=["l", "r"], key={"id": "code"})
+    with pytest.raises(ValueError, match="column id and column code") as error:
+        engine.transform(step, {"l": x, "r": y})
+    assert "id 열과 code 열" in translate_error(f"j: {error.value}", "ko")
+
+
+def test_an_unsigned_value_which_does_not_fit_is_named():
+    x = pa.table({"n": pa.array([2**64 - 1], pa.uint64())})
+    y = pa.table({"n": [1]})
+    with pytest.raises(ValueError, match="column n has a value which does not fit"):
+        union(x, y)
+
+
+@pytest.mark.parametrize(
+    "a,b,dtype",
+    [
+        (pa.array([3]), pa.array([2.5]), pa.float64()),
+        (pa.array([3]), pa.array([Decimal("1.25")], pa.decimal128(10, 2)), None),
+        (pa.array([0.1]), pa.array([Decimal("1.25")], pa.decimal128(10, 2)), None),
+        (
+            pa.array([Decimal("0.5")], pa.decimal128(5, 1)),
+            pa.array([Decimal("1.25")], pa.decimal128(10, 2)),
+            None,
+        ),
+        (pa.array([date(2026, 1, 1)]), pa.array([0], pa.timestamp("us")), None),
+        (
+            pa.array([{"v": 3}]),
+            pa.array([{"v": 2.5}]),
+            pa.struct([("v", pa.float64())]),
+        ),
+    ],
+)
+def test_a_day_of_whole_values_still_unites(a, b, dtype):
+    x, y = pa.table({"k": a}), pa.table({"k": b})
+    for first, second in ((x, y), (y, x)):
+        result = union(first, second)["k"]
+        assert len(result) == 2
+        assert dtype is None or result.type == dtype
+
+
+def test_a_float_beside_a_decimal_keeps_its_text():
+    x = pa.table({"k": [0.1]})
+    y = pa.table({"k": pa.array([Decimal("1.25")], pa.decimal128(10, 2))})
+    assert union(x, y)["k"].to_pylist() == [Decimal("0.10"), Decimal("1.25")]
+
+
+@pytest.mark.parametrize(
+    "a,b",
+    [
+        (pa.array([2**53 + 1]), pa.array([2.5])),
+        (pa.array([float("nan")]), pa.array([Decimal("1.25")])),
+    ],
+)
+def test_a_value_the_wider_type_cannot_hold_stops_the_union(a, b):
+    with pytest.raises(ValueError, match="has a value which does not fit"):
+        union(pa.table({"k": a}), pa.table({"k": b}))
+
+
+def test_text_and_numbers_do_not_unite_and_keys_stay_strict():
+    with pytest.raises(ValueError, match="column k has type"):
+        union(pa.table({"k": [1]}), pa.table({"k": ["a"]}))
+    step = dict(type="join", inputs=["l", "r"], key="k")
+    with pytest.raises(ValueError, match="Incompatible join key"):
+        engine.transform(
+            step, {"l": pa.table({"k": [1]}), "r": pa.table({"k": [1.0]})}
+        )
+
+
+@pytest.mark.parametrize(
+    "a, b, strict, rows",
+    [
+        (pa.int64(), pa.float32(), None, pa.float64()),
+        (pa.int64(), pa.decimal128(10, 2), None, pa.decimal128(21, 2)),
+        (pa.uint64(), pa.decimal128(10, 2), None, pa.decimal128(22, 2)),
+        (pa.date32(), pa.timestamp("us"), None, pa.timestamp("us")),
+        (pa.date32(), pa.timestamp("us", "UTC"), None, None),
+        (pa.string_view(), pa.string(), pa.large_string(), pa.large_string()),
+        (pa.time32("s"), pa.time64("us"), pa.time64("us"), pa.time64("us")),
+        (pa.string(), pa.int64(), None, None),
+        (pa.decimal128(10, 2), pa.float64(), None, None),
+    ],
+)
+def test_one_function_says_which_type_holds_both(a, b, strict, rows):
+    for x, y in ((a, b), (b, a)):
+        assert combine.wider(x, y) == strict
+        assert combine.wider(x, y, numbers=True) == rows
+
+
+def test_only_the_files_of_a_pattern_put_nested_fields_together():
+    a, b = pa.struct([("a", pa.int64())]), pa.struct([("b", pa.int64())])
+    assert combine.wider(a, b, numbers=True) is None
+    merged = combine.wider(a, b, numbers=True, fields=True)
+    assert [f.name for f in merged] == ["a", "b"]
+
+
+FINE = "1.00000000000000000001"  # More places than Arrow has room for beside int64.
+
+
+@pytest.mark.parametrize("pattern", [False, True])
+def test_whole_numbers_beside_a_long_decimal(tmp_path, pattern):
+    def write(name, value):
+        kind = pa.decimal128(21, 20) if isinstance(value, Decimal) else pa.int64()
+        table = pa.table({"x": pa.array([value], kind)})
+        parquet.write_table(table, tmp_path / f"{name}.parquet")
+
+    path = tmp_path / "j.yaml"
+    path.write_text(
+        "collect: {a: '*.parquet'}\nserve: {s.t: {from: a, mode: overwrite}}\n"
+        if pattern
+        else "collect: {a: a.parquet, b: b.parquet}\n"
+        "transform: {u: {union: [a, b]}}\nserve: {s.t: {from: u, mode: overwrite}}\n"
+    )
+
+    def stored():
+        jobs.run(tmp_path, path)
+        table = storage.catalog(tmp_path).load_table("s.t").scan().to_arrow()
+        return sorted(table["x"].to_pylist())
+
+    write("a", Decimal(FINE))
+    write("b", 2)
+    assert stored() == [Decimal(FINE), Decimal(2)]
+    # And into the column the table now has, from whole numbers alone.
+    write("a", 3)
+    assert stored() == [Decimal(2), Decimal(3)]
+    # One which does not fit is still refused, and named.
+    write("a", Decimal(FINE))
+    write("b", 10**18)
+    with pytest.raises(Exception, match=r"(input b column x|x in .*b\.parquet)"):
+        jobs.run(tmp_path, path)
+
+
+def test_long_decimal_column_takes_whole_numbers_natively():
+    values = pa.chunked_array([pa.array([2, None], pa.int64())])
+    target = pa.decimal128(38, 20)
+    result = table_step.proven(values, "long", target)
+    assert result.type == target and result.to_pylist() == [Decimal(2), None]

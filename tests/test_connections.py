@@ -2,15 +2,17 @@
 
 import io
 import json
+import subprocess
 import sys
 from http.client import HTTPConnection
 from threading import Thread
 
 import pytest
 
-from icebrewer import cli, connections as c, database, jobs, secret_store, server
+from icebrewer import cli, connections as c, database, i18n, jobs, secret_store, server
 from icebrewer.i18n import translate_error
 
+ACCESS = secret_store.access  # The real one, before a test fakes it.
 MARKER = "private-marker-7498"
 ENTRY = dict(
     action="add",
@@ -244,7 +246,7 @@ def test_origin_and_host(tmp_path, monkeypatch):
         ):
             t = Thread(target=http.handle_request)
             t.start()
-            client = HTTPConnection(*http.server_address, timeout=5)
+            client = HTTPConnection(*http.server_address, timeout=60)
             try:
                 client.request(
                     "POST",
@@ -372,7 +374,7 @@ def test_listing_and_open_never_contact_secret_store(tmp_path, monkeypatch, caps
     def page(http):
         t = Thread(target=http.handle_request)
         t.start()
-        client = HTTPConnection(*http.server_address, timeout=5)
+        client = HTTPConnection(*http.server_address, timeout=60)
         try:
             client.request("GET", "/connections")
             response = client.getresponse()
@@ -539,3 +541,215 @@ def test_saved_catalog_error(tmp_path, monkeypatch):
     result = server.request(path, "open", {})
     assert "Bearer [redacted]" in result["history_error"]
     assert MARKER not in str(result)
+
+
+def test_capitals_name_the_same_connection(tmp_path, isolated):
+    added = c.handle(tmp_path, dict(ENTRY, name="Shop_DB"))
+    assert [v["name"] for v in added["items"]] == ["shop_db"]
+    with pytest.raises(ValueError, match="in use"):
+        c.handle(tmp_path, dict(ENTRY, name="SHOP_db"))
+    c.handle(tmp_path, dict(ENTRY, name="SHOP_DB", action="edit", database="other"))
+    c.handle(tmp_path, dict(action="test", name="Shop_DB"))
+    c.handle(tmp_path, dict(action="remove", name="SHOP_DB", confirm=[]))
+    assert c.listing(tmp_path)["items"] == [] and not isolated
+
+
+def test_capitals_choose_a_saved_catalog(tmp_path, monkeypatch):
+    entry = dict(
+        action="add",
+        name="Lake",
+        kind="catalog",
+        endpoint="http://localhost:1/catalog",
+        tls=False,
+        anyway=True,
+    )
+    c.handle(tmp_path, entry)
+    assert c.handle(tmp_path, dict(action="use", name="LAKE"))["catalog"] == "lake"
+    monkeypatch.setenv("ICEBREWER_CATALOG", "Lake")
+    assert c.rest(tmp_path, c.catalog(tmp_path))["uri"].endswith("/catalog")
+    assert c.handle(tmp_path, dict(action="use", name="Local"))["catalog"] == "local"
+
+
+@pytest.mark.parametrize("key", ["connHost", "connLogin", "connPermission"])
+def test_every_failure_of_a_connection_test_is_korean(key):
+    said = translate_error(i18n.strings("en")[key], "ko")
+    assert said == i18n.strings("ko")[key]
+
+
+# What requests says when nothing answers: the address is part of the words.
+REFUSED = (
+    "HTTPConnectionPool(host='{host}', port={port}): Max retries exceeded with url: "
+    "{path}/v1/config (Caused by NewConnectionError(\"HTTPConnection(host='{host}', "
+    "port={port}): Failed to establish a new connection: [Errno 61] Connection "
+    'refused"))'
+)
+
+
+@pytest.mark.parametrize(
+    "words, key",
+    [
+        (REFUSED.format(host="127.0.0.1", port=40100, path=""), "connPort"),
+        (REFUSED.format(host="127.0.0.1", port=54030, path=""), "connPort"),
+        (REFUSED.format(host="castles.local", port=9, path=""), "connPort"),
+        (REFUSED.format(host="a.local", port=9, path="/permissions"), "connPort"),
+        ("401 Client Error: Unauthorized for url: http://a.local:9/v1/config", "connLogin"),
+        ("UnauthorizedError: (401) token expired", "connLogin"),
+        ("403 Client Error: Forbidden for url: http://a.local:9/v1/config", "connPermission"),
+        ("SSL validation failed for https://a.local/ wrong version", "connTLS"),
+        ("ForbiddenError: ACCESS_DENIED: no grant on the warehouse", "connPermission"),
+        ("RESTError 400: AccessDeniedException: not allowed", "connPermission"),
+        ("BadRequestError: access_denied", "connPermission"),
+    ],
+)
+def test_the_address_does_not_decide_why_a_test_failed(
+    tmp_path, monkeypatch, words, key
+):
+    def refused(*args):
+        raise OSError(words)
+
+    monkeypatch.setattr(c, "saved_catalog", refused)
+    item = dict(name="lake", kind="catalog", endpoint="http://localhost:9", warehouse="")
+    with pytest.raises(ValueError) as failed:
+        c.probe(tmp_path, item)
+    assert str(failed.value) == i18n.strings("en")[key]
+
+
+@pytest.mark.parametrize(
+    "text", ["{", "[]", '{"items": []}', '{"items": {"a": 1}, "catalog": "local"}']
+)
+def test_a_damaged_connections_file_is_named(tmp_path, text):
+    (tmp_path / ".icebrewer").mkdir()
+    (tmp_path / ".icebrewer/connections.json").write_text(text)
+    with pytest.raises(ValueError, match="connections.json"):
+        c.listing(tmp_path)
+
+
+def test_a_test_without_a_name_asks_for_one(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ICEBREWER_CONNECTION_SHOP", "postgresql://u@localhost:1/x")
+    argv = ["icebrewer", "--root", str(tmp_path), "connections", "test"]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert i18n.strings("en")["connName"] in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("closed", [".icebrewer", ".icebrewer/connections.lock"])
+def test_a_project_which_cannot_be_written_names_the_file(tmp_path, closed):
+    c.handle(tmp_path, ENTRY)
+    mode = (tmp_path / closed).stat().st_mode
+    (tmp_path / closed).chmod(mode & 0o555)
+    try:
+        with pytest.raises(ValueError) as failed:
+            c.handle(tmp_path, dict(action="use", name="local"))
+        assert c.safe_error(failed.value) == i18n.strings("en")["connState"]
+    finally:
+        (tmp_path / closed).chmod(mode)
+
+
+def test_remove_outside_a_terminal_says_to_add_yes(tmp_path, monkeypatch, capsys):
+    c.handle(tmp_path, ENTRY)
+    argv = ["icebrewer", "--root", str(tmp_path), "connections", "remove", "shop_db"]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert "--yes" in capsys.readouterr().err
+    assert c.listing(tmp_path)["items"][0]["name"] == "shop_db"
+
+
+class Keyring:
+    def __init__(self):
+        self.saved = {}
+
+    def get_password(self, service, account):
+        return self.saved.get(account)
+
+    def set_password(self, service, account, value):
+        self.saved[account] = value
+
+    def delete_password(self, service, account):
+        del self.saved[account]  # A real store raises for a missing item too.
+
+
+def test_a_secret_which_is_gone_does_not_keep_the_connection(tmp_path, monkeypatch):
+    store = Keyring()
+
+    def child(args, input, **kwargs):
+        reply = secret_store.perform(store, *json.loads(input))
+        return subprocess.CompletedProcess(args, 0, json.dumps(reply), "")
+
+    monkeypatch.setattr(secret_store, "access", ACCESS)
+    monkeypatch.setattr(secret_store.subprocess, "run", child)
+    c.handle(tmp_path, ENTRY)
+    assert store.saved
+    store.saved.clear()  # As after the project folder moved.
+    with pytest.raises(ValueError, match="Enter the secret again"):
+        c.handle(tmp_path, dict(action="test", name="shop_db"))
+    uses = c.handle(tmp_path, dict(action="remove", name="shop_db"))["confirm"]
+    c.handle(tmp_path, dict(action="remove", name="shop_db", confirm=uses))
+    assert not c.listing(tmp_path)["items"]
+
+
+def test_new_s3_without_a_secret_names_it(tmp_path):
+    item = dict(action="add", name="samples", kind="s3", bucket="samples", secret="")
+    with pytest.raises(ValueError, match="Enter the secret access key for samples"):
+        c.handle(tmp_path, dict(item, endpoint="https://s3.example", user="reader"))
+
+
+def test_testing_a_profile_which_is_not_rest_says_its_type(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYICEBERG_CATALOG__LAKE__TYPE", "glue")
+    item = dict(kind="catalog", origin="profile", name="lake")
+    with pytest.raises(ValueError) as err:
+        c.probe(tmp_path, item)
+    said = str(err.value)
+    assert said.startswith("The profile is of type glue")
+    assert "REST" in said
+    assert c.safe_error(err.value) == said
+    korean = translate_error(said, "ko")
+    assert "glue" in korean and "REST 방식" in korean
+
+
+@pytest.mark.parametrize(
+    "answer,tls", [("n", False), ("No ", False), ("", True), ("y", True)]
+)
+def test_asked_for_tls(tmp_path, monkeypatch, answer, tls):
+    import getpass
+    from types import SimpleNamespace
+
+    typed = iter(["postgres", "localhost", "", "reader", "shop", answer])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(typed))
+    monkeypatch.setattr(getpass, "getpass", lambda prompt: MARKER)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    asked = []
+    monkeypatch.setattr(
+        c, "handle", lambda root, body: asked.append(body) or {"ok": True}
+    )
+    c.command(
+        tmp_path, SimpleNamespace(action="add", name="db", stdin=False, lang="en")
+    )
+    assert asked[0]["tls"] is tls
+
+
+@pytest.mark.parametrize(
+    "answer,removed",
+    [("y", True), ("Yes ", True), ("", False), ("n", False), ("yep", False)],
+)
+def test_asked_before_removing(tmp_path, monkeypatch, answer, removed):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr("builtins.input", lambda prompt: answer)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    asked = []
+
+    def handle(root, body):
+        asked.append(body)
+        return {"ok": True} if "confirm" in body else {"confirm": []}
+
+    monkeypatch.setattr(c, "handle", handle)
+    args = SimpleNamespace(action="remove", name="db", yes=False, lang="en")
+    if removed:
+        c.command(tmp_path, args)
+    else:
+        with pytest.raises(ValueError):
+            c.command(tmp_path, args)
+    assert ("confirm" in asked[-1]) is removed

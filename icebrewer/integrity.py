@@ -1,17 +1,51 @@
 """Row accounting and target checks shared by preview and execution."""
 
+import json
+import math
+import sys
 from collections import Counter
-from decimal import Decimal
+from datetime import date
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
 
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from . import combine, memory, run_date
+from . import combine, memory, run_date, snapshots
 
 RULES = ("unique", "min_rows", "not_null", "values", "range", "exists_in")
 
 
+class Written(float):
+    """A float which keeps the text it was written as.
+
+    A float holds only about 17 digits, and a decimal column up to 76.
+    """
+
+    def __new__(cls, value, text=""):
+        self = super().__new__(cls, value)
+        self.text = text
+        return self
+
+
+def written(value):
+    """The number as it was written, to compare with an exact column."""
+    if isinstance(value, Written) and math.isfinite(value):
+        return Decimal(value.text.replace("_", ""))
+    return value
+
+
+def shown(value):
+    """A value of a check, as a job writes it."""
+    if isinstance(value, Written):
+        return value.text
+    if isinstance(value, date):
+        return value.isoformat()
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
 def normalized(col):
+    if isinstance(col.type, pa.BaseExtensionType):  # A uuid. Arrow cannot group it.
+        col = col.cast(col.type.storage_type)
     if pa.types.is_floating(col.type):
         return pc.if_else(
             pc.equal(col, 0),
@@ -21,14 +55,17 @@ def normalized(col):
     return col
 
 
+def readable(column, compared):
+    """What an example gives: a uuid as itself, not as the bytes compared."""
+    return column if isinstance(column.type, pa.BaseExtensionType) else compared
+
+
 def join_stats(left, right, how, out):
-    if left.type != right.type:
-        dtype = (
-            pa.large_string()
-            if left.type in (pa.string(), pa.large_string(), pa.string_view())
-            else pa.int64()
-        )
-        left, right = left.cast(dtype), right.cast(dtype)
+    dtype = combine.comparable(left.type, right.type)
+    if left.type != dtype:
+        left = left.cast(dtype)
+    if right.type != dtype:
+        right = right.cast(dtype)
 
     def counts(key):
         freq = pc.value_counts(normalized(key))
@@ -86,7 +123,7 @@ def paired_stats(left, right, mapping, how, out):
     codes, dictionaries = [], []
     for lk, rk in mapping.items():
         a, b = left[lk], right[rk]
-        dtype = combine.wider(a.type, b.type)
+        dtype = combine.comparable(a.type, b.type)
         both = pa.concat_arrays(
             [
                 normalized(a.cast(dtype)).combine_chunks(),
@@ -189,37 +226,107 @@ class References:
             table = self.cat.load_table(name)
             pin = table.metadata.current_snapshot_id
             self.sources["exists_in:" + name] = pin
-            self.cache[name] = memory.scan(table.scan(snapshot_id=pin))
+            from .storage import reading  # Which imports this module.
+
+            with reading(name, table):
+                self.cache[name] = memory.scan(snapshots.scan(table, pin))
         return self.cache[name][key]
 
 
-def literal(v, t):
-    if v == "$run_date" and pa.types.is_date(t):
+def literal(v, t, column):
+    if pa.types.is_date(t):
+        if v != "$run_date":
+            raise ValueError(
+                f"Column {column} is a date, which is checked with $run_date only, got {shown(v)}"
+            )
         day = run_date.current()
         if not day:
             raise ValueError(f"$run_date {run_date.NEEDS_RULE}")
         return pa.scalar(day.date, type=t)
     if pa.types.is_boolean(t):
-        ok = type(v) is bool
-    elif pa.types.is_integer(t):
-        ok = isinstance(v, int) and not isinstance(v, bool)
-    elif pa.types.is_floating(t) or pa.types.is_decimal(t):
-        ok = isinstance(v, (int, float)) and not isinstance(v, bool)
+        if type(v) is not bool:
+            raise ValueError(
+                f"Column {column} is {t}. Write true or false without quotes, got {shown(v)}"
+            )
+    elif pa.types.is_integer(t) or pa.types.is_floating(t) or pa.types.is_decimal(t):
+        ok = number(v) and (not pa.types.is_integer(t) or isinstance(v, int))
+        if not ok or (pa.types.is_decimal(t) and not math.isfinite(v)):
+            raise ValueError(
+                f"Column {column} is {t}. Write a number without quotes, got {shown(v)}"
+            )
     elif t in combine.STRINGS:
-        ok = isinstance(v, str)
+        if not isinstance(v, str):
+            raise ValueError(
+                f"Column {column} is {t}. Write text in quotes, got {shown(v)}"
+            )
     else:
-        ok = False
-    if not ok:
-        raise ValueError(f"Incompatible value for {t}")
-    return pa.scalar(Decimal(str(v)) if pa.types.is_decimal(t) else v, type=t)
+        raise ValueError(f"Column {column} is {t}, which this check cannot compare")
+    if pa.types.is_decimal(t):
+        v = Decimal(str(v))
+    elif pa.types.is_floating(t):
+        v = float(v)
+    return pa.scalar(v, type=t)
 
 
-def bad_mask(kind, col, arg, refs):
+def exact(t):
+    return pa.types.is_integer(t) or pa.types.is_decimal(t)
+
+
+def number(value):
+    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
+
+
+def beyond(value, t):
+    """1 for a number above everything a column of this type holds, -1 below."""
+    # NaN is neither above nor below, and a decimal refuses to be compared with it.
+    if not number(value) or value != value:
+        return 0
+    if pa.types.is_integer(t):
+        signed = pa.types.is_signed_integer(t)
+        top = 2 ** (t.bit_width - signed) - 1
+        bottom = -top - 1 if signed else 0
+    elif pa.types.is_decimal(t):
+        top = Decimal((0, (9,) * t.precision, -t.scale))
+        bottom = top.copy_negate()
+    elif pa.types.is_floating(t) and isinstance(value, int):
+        top = sys.float_info.max
+        bottom = -top
+    else:
+        return 0
+    return (value > top) - (value < bottom)
+
+
+def fitted(value, t, rounding):
+    """A number rounded to what an exact column can hold.
+
+    A day's values decide whether a column is whole, or how many decimals it
+    has. Anything but a finite number is left to ``literal``.
+    """
+    # A job's numbers are subclasses of float and int.
+    if not number(value) or not math.isfinite(value):
+        return value
+    step = Decimal(1).scaleb(-(t.scale if pa.types.is_decimal(t) else 0))
+    with localcontext() as context:
+        context.prec = 400
+        if not isinstance(value, Decimal):
+            value = Decimal(str(float(value) if isinstance(value, float) else int(value)))
+        found = value.quantize(step, rounding=rounding)
+    return int(found) if pa.types.is_integer(t) else found
+
+
+def bad_mask(kind, col, arg, refs, column=""):
+    if pa.types.is_dictionary(col.type):
+        col = col.cast(col.type.value_type)
     if pa.types.is_string_view(col.type):
         col = col.cast(pa.large_string())
     t = col.type
     if kind == "not_null":
         return pc.is_null(col)
+    # A column without a value has no type, and nothing in it to refuse.
+    if pa.types.is_null(t):
+        return pa.chunked_array([pa.repeat(False, len(col))], pa.bool_())
+    if exact(t) and kind in ("range", "values") and isinstance(arg, list):
+        arg = [written(v) for v in arg]
     if kind == "range":
         # A date column has a range only up to or from the run date.
         dated = pa.types.is_date(t) and isinstance(arg, list) and "$run_date" in arg
@@ -234,42 +341,63 @@ def bad_mask(kind, col, arg, refs):
             raise ValueError("Expected [minimum, maximum]")
         mask = pc.is_nan(col) if pa.types.is_floating(t) else pc.is_null(col)
         lo, hi = arg
+        # A day with only whole numbers reads as integers. A bound with a
+        # fraction means the same there as the whole number inside it.
+        low, high = beyond(lo, t), beyond(hi, t)
+        bounds = all(number(v) and v == v for v in arg)
+        if (exact(t) or low or high) and bounds and hi < lo:
+            raise ValueError("Reversed range")
+        # A bound past what the type holds lets every value pass, or none.
+        if low == 1 or high == -1:
+            mask = pc.is_valid(col)
+        lo, hi = None if low else lo, None if high else hi
+        if exact(t):
+            lo, hi = fitted(lo, t, ROUND_CEILING), fitted(hi, t, ROUND_FLOOR)
         if lo is not None:
-            mask = pc.or_(mask, pc.less(col, literal(lo, t)))
+            mask = pc.or_(mask, pc.less(col, literal(lo, t, column)))
         if hi is not None:
-            mask = pc.or_(mask, pc.greater(col, literal(hi, t)))
+            mask = pc.or_(mask, pc.greater(col, literal(hi, t, column)))
         if (
-            lo is not None
+            not exact(t)
+            and lo is not None
             and hi is not None
-            and literal(hi, t).as_py() < literal(lo, t).as_py()
+            and literal(hi, t, column).as_py() < literal(lo, t, column).as_py()
         ):
             raise ValueError("Reversed range")
     else:
         if kind == "values":
             if not isinstance(arg, list) or not arg:
                 raise ValueError("Expected allowed values")
-            allowed = pa.array([literal(v, t) for v in arg], type=t)
+            # One which the type cannot hold is no value of the column.
+            arg = [v for v in arg if not beyond(v, t)]
+            if exact(t):
+                # One with more decimals than the column is no value of it.
+                arg = [
+                    fitted(v, t, ROUND_FLOOR)
+                    for v in arg
+                    if fitted(v, t, ROUND_FLOOR) == fitted(v, t, ROUND_CEILING)
+                ]
+            allowed = pa.array([literal(v, t, column) for v in arg], type=t)
         else:
             allowed = refs.get(arg)
+            if pa.types.is_nested(t):
+                raise ValueError("exists_in requires scalar columns")
             if t != allowed.type:
-                if pa.types.is_signed_integer(t) and pa.types.is_signed_integer(
-                    allowed.type
-                ):
-                    col, allowed = col.cast(pa.int64()), allowed.cast(pa.int64())
-                elif all(x in combine.STRINGS for x in (t, allowed.type)):
-                    allowed = allowed.cast(t)
-                else:
+                dtype = combine.comparable(t, allowed.type)
+                if dtype is None or pa.types.is_nested(dtype):
                     raise ValueError(
                         f"Incompatible reference types {t} and {allowed.type}"
                     )
-        mask = pc.invert(pc.is_in(col, value_set=allowed))
+                col, allowed = col.cast(dtype), allowed.cast(dtype)
+        # -0.0 is 0.0, as in the other rules.
+        mask = pc.invert(pc.is_in(normalized(col), value_set=normalized(allowed)))
     return pc.fill_null(pc.and_(col.is_valid(), mask), False)
 
 
 def violations(kind, cols, arg, full, new, refs):
     if kind != "unique":
         col = full[cols[0]]
-        mask = bad_mask(kind, col, arg, refs)
+        mask = bad_mask(kind, col, arg, refs, cols[0])
         if not pc.any(mask).as_py():
             return [], [], None
         fresh = (
@@ -278,7 +406,7 @@ def violations(kind, cols, arg, full, new, refs):
             else pa.nulls(len(new), type=col.type)
         )
         bad = pc.filter(col, mask).to_pylist()
-        incoming = pc.filter(fresh, bad_mask(kind, fresh, arg, refs)).to_pylist()
+        incoming = pc.filter(fresh, bad_mask(kind, fresh, arg, refs, cols[0])).to_pylist()
         return bad, incoming, f"{kind} failed"
     arrays = [normalized(full[c]) for c in cols]
     if any(pa.types.is_nested(a.type) for a in arrays):
@@ -292,9 +420,10 @@ def violations(kind, cols, arg, full, new, refs):
         if not len(duplicates) and not col.null_count:
             return [], [], None
 
-        def bad(arr):
+        def bad(arr, values):
             return pc.filter(
-                arr, pc.or_(arr.is_null(), pc.is_in(arr, value_set=duplicates))
+                readable(values, arr),
+                pc.or_(arr.is_null(), pc.is_in(arr, value_set=duplicates)),
             ).to_pylist()
 
         incoming = (
@@ -303,13 +432,15 @@ def violations(kind, cols, arg, full, new, refs):
             else pa.nulls(len(new), type=col.type)
         )
         return (
-            bad(col),
-            bad(incoming),
+            bad(col, full[cols[0]]),
+            bad(incoming, new[cols[0]] if cols[0] in new.column_names else incoming),
             "Null key" if col.null_count else "Duplicate key",
         )
 
     def keys(table):
-        return list(zip(*(normalized(table[c]).to_pylist() for c in cols)))
+        return list(
+            zip(*(readable(table[c], normalized(table[c])).to_pylist() for c in cols))
+        )
 
     rows = keys(full)
     counts = Counter(map(repr, rows))
@@ -347,15 +478,6 @@ def evaluate(rule, full, new, refs, planning=False):
                     raise ValueError(f"Unknown column {c}")
             if planning:
                 return
-            if (
-                kind == "values"
-                and full[cols[0]].type in combine.STRINGS
-                and isinstance(arg, list)
-                and any(not isinstance(v, str) for v in arg)
-            ):
-                raise ValueError(
-                    f"Column {cols[0]} is text. Use quotes around each allowed value"
-                )
             all_bad, fresh, reason = violations(kind, cols, arg, full, new, refs)
             if all_bad:
                 # Staged file order is arbitrary. Subtract incoming violations

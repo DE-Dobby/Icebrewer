@@ -38,10 +38,11 @@ def listed(root, pattern):
 
 
 def refused(root, pattern, folder):
+    """``folder`` as the message has to name it."""
     with pytest.raises(ValueError) as caught:
         listed(root, pattern)
     assert str(caught.value) == (
-        f"Cannot read the folder {root / folder}. Check its permissions"
+        f"Cannot read the folder {folder}. Check its permissions"
     )
 
 

@@ -514,6 +514,58 @@ def test_run_and_preview_open_the_unfinished_step(tmp_path, browser, button, lan
         assert not page.locator("#stepLeave[open], #report[open]").count()
 
 
+@pytest.mark.parametrize("heals", [True, False])
+def test_saving_when_the_answer_about_the_draft_is_lost(tmp_path, browser, heals):  # noqa: F811
+    """The server has written the draft and the page has not heard so, as when
+    it is slow. That write is the page's own: Save must not call it another's."""
+    project(tmp_path)
+    with editor(tmp_path, browser, "en") as page:
+        (tmp_path / "other.csv").write_text(ORDERS)
+
+        def lose_the_answer(route):
+            assert route.fetch().ok
+            route.abort()
+
+        page.route("**/draft_put", lose_the_answer)
+        settings(page, "orders")
+        with page.expect_event("requestfailed"):
+            page.fill('#ins [data-c="0"]', "other.csv")
+        if heals:
+            # The write before leaving meets the lost one, and not only Save.
+            page.unroute("**/draft_put")
+        page.click('a[href="/jobs"]')
+        page.locator("#leave[open]").wait_for()
+        if heals:
+            assert page.evaluate("!draftCode && !unconfirmed()")
+        page.click("#saveLeave")
+        page.wait_for_url("**/jobs")
+    assert "other.csv" in (tmp_path / "orders.yaml").read_text()
+
+
+def test_a_save_refused_for_the_draft_says_why(tmp_path, browser):  # noqa: F811
+    t = i18n.strings("en")
+    project(tmp_path)
+    before = (tmp_path / "orders.yaml").read_text()
+    with editor(tmp_path, browser, "en") as page:
+        (tmp_path / "other.csv").write_text(ORDERS)
+        settings(page, "orders")
+        page.fill('#ins [data-c="0"]', "other.csv")
+        kept(page)
+        # Another tab writes the same draft.
+        page.evaluate("""async()=>{
+          const state=draftState();
+          state.steps.orders.path="theirs.csv";
+          await draftRequest("put",{path:draftPath,...draftPair(),name:draftName,revision,state});
+        }""")
+        page.fill('#ins [data-c="0"]', "mine.csv")
+        page.click("#save")
+        page.wait_for_function(
+            "said=>document.querySelector('#alert').textContent===said",
+            arg=t["draftChanged"],
+        )
+    assert (tmp_path / "orders.yaml").read_text() == before
+
+
 @pytest.mark.parametrize("lang", LANGS)
 def test_leaving_the_editor(tmp_path, browser, lang):  # noqa: F811
     t = i18n.strings(lang)

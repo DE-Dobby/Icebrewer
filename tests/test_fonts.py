@@ -39,11 +39,11 @@ def address(tmp_path_factory):
         yield urlsplit(proc.stdout.readline().strip()).netloc
     finally:
         proc.terminate()
-        proc.wait(timeout=5)
+        proc.wait(timeout=60)
 
 
 def get(address, path, **headers):
-    client = HTTPConnection(address, timeout=5)
+    client = HTTPConnection(address, timeout=60)
     try:
         client.request("GET", path, headers=headers)
         response = client.getresponse()

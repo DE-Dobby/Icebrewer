@@ -51,7 +51,7 @@ def test_type_error(tmp_path, invoke, mode):
     (tmp_path / "orders.csv").write_text("id,amount\n1,10.25\n2,0\n3,25\n")
     for action, lang in [("run", "en"), ("verify", "ko")]:
         text = invoke(action, "orders.yaml", "--lang", lang, failed=True)
-        assert "amount" in text and "long" in text and "double" in text
+        assert "amount" in text and "long" in text and "10.25" in text
         assert "Column id" not in text and "❌" not in text and "SQL" in text
         assert ("new table" if lang == "en" else "새 테이블") in text
     report = json.loads(invoke("run", "orders.yaml", "--json", failed=True))

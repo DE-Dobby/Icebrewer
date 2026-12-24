@@ -69,6 +69,8 @@
         font-weight: 700;
       }
       #draftKept {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}
+      #copyNotice {padding:5px 16px;overflow-wrap:anywhere;color:var(--od);font-size:13px}
+      #copyNotice p {margin:2px 0}
       #draftNotice {padding:5px 16px;overflow-wrap:anywhere;color:var(--mu);font-size:13px}
       #draftNotice button {border:0;background:none;color:var(--od);text-decoration:underline}
       .sp {
@@ -640,19 +642,6 @@
         margin-top: 12px;
         min-height: 33px;
       }
-      .gh {
-        position: fixed;
-        z-index: 9;
-        pointer-events: none;
-        background: #fff;
-        border-radius: 11px;
-        padding: 10px 16px;
-        color: #d4470c;
-        font: 600 13.5px var(--sans);
-        box-shadow:
-          0 0 0 1.5px #d4470c,
-          0 12px 28px -8px rgba(60, 30, 10, 0.35);
-      }
       @media (min-width: 1080px) {
         .app {
           /* Only the viewport and inspector scroll, including keyboard focus. */
@@ -835,14 +824,6 @@
       .previewing .n.ok small span:last-child:not(:empty):before {
         content: "≈ ";
       }
-      .rule {
-        margin: 12px 0;
-        border-top: 1px solid var(--ln);
-        padding-top: 10px;
-      }
-      .rule button {
-        justify-self: end;
-      }
       .warn {
         color: var(--od);
       }
@@ -869,6 +850,9 @@
       .ih input {font-size:15px}
       .sf {display:flex;gap:8px}
       .sf input {flex:1;min-width:0;border:1px solid var(--ln);border-radius:8px;padding:6px 12px}
+      /* Not .sf: the step editors lay that out as a column. */
+      #searchForm {display:flex;gap:8px}
+      #searchForm input {flex:1;min-width:0;border:1px solid var(--ln);border-radius:8px;padding:6px 12px}
       .hr,.piece {padding:6px 0;border-bottom:1px solid var(--ln);overflow-wrap:anywhere}
       .hr {display:grid;grid-template-columns:42px minmax(0,1fr);gap:0 12px}
       .hr b {color:var(--o)}
@@ -876,6 +860,11 @@
       .piece summary {cursor:pointer}
       #memoryOverride:empty { display: none; }
       #receipt {padding:5px 16px;overflow-wrap:anywhere;max-height:90px;overflow:auto;font-size:13px}
+      #goneNote {display:none}
+      /* A narrow window gives the area only the height of what it holds. */
+      .app.gone .vb {min-height:240px}
+      .app.gone #goneNote {display:block;position:absolute;inset:0;z-index:2;padding:48px 24px;text-align:center;font-weight:600;overflow-wrap:anywhere}
+      .app:is(.gone,.unopened) :is(#emptySteps,.vw,#lbs,#saveState,#rdChip,#plans,#addLoad,#ins) {display:none!important}
       #receipt button {margin-left:8px}
       #unused:empty {display:none}
       #priorError {overflow-wrap:anywhere;font-size:13px}
@@ -939,6 +928,7 @@
         ><button class="bt" id="transformOnly" hidden>@@transformOnly@@</button><button class="bt p" id="go">@@run@@</button>
       </div>
       <div id="menuHint" hidden aria-hidden="true"><b></b><small></small></div>
+      <!-- copy -->
       <div id="draftNotice" hidden><span id="draftMessage" role="status"></span>
         <button id="discardDraft" hidden>@@draftDiscard@@</button></div>
       <div id="rawConflict" role="alert"></div>
@@ -1018,6 +1008,7 @@
             <div id="finder"><input type="search" id="findStep" placeholder="@@findStep@@" aria-label="@@findStep@@"><span id="longest"></span></div>
             <div id="delays"></div>
           </div>
+          <div id="goneNote" role="alert"></div>
           <div id="emptySteps" hidden>
             <button class="emptyAdd">+ @@addSource@@</button>
             <button class="emptyAdd" disabled>+ @@addTransform@@</button>
@@ -1043,7 +1034,7 @@
       <!-- assist.html -->
       <!-- table-step.html -->
     </div>
-    <!-- lineage -->
+    <!-- lineage.html -->
     <!-- studio.html -->
     <!-- stations.svg -->
     <!-- activation.html -->
@@ -1186,8 +1177,9 @@
         $ = (i) => document.getElementById(i),
         ic = (t) =>
           `<svg class="i" viewBox="0 0 16 16"><path d="${I[t]}"/></svg>`,
+        // A nested value has no prototype (parseData), so String() cannot take it.
         esc = (s) =>
-          String(s)
+          String(s && typeof s === "object" ? JSON.stringify(s) : s)
             .replace(/&/g, "&amp;")
             .replace(/</g, "&lt;")
             .replace(/"/g, "&quot;");
@@ -1524,8 +1516,14 @@
           [title, types.map(k => [k, titles[k] || T[k][1], hints[k]])]);
         popup(opener, cx, cy, rows, t => {
           f(t);
-          $("ins").querySelector("[data-c],select")?.focus({preventScroll:true});
+          focusNewStep();
         });
+      }
+      // The first control which shows, and the new step where the panel has none.
+      function focusNewStep() {
+        const first=[...$("ins").querySelectorAll("[data-c],select,.fs input,.fs textarea,.fs button")]
+          .find(e=>e.checkVisibility({visibilityProperty:true})&&!e.disabled);
+        (first||cv.querySelector(`[data-k="${CSS.escape(sel||"")}"]`))?.focus({preventScroll:true});
       }
       function next(k, cx, cy, at) {
         // A check only guards a load, so nothing else is offered after it.
@@ -1612,7 +1610,7 @@
           case "filt": if(value)v[0]=detail=condWords(value); break;
           case "cols": detail=tidySummary(n); v.push(detail); break;
           case "file": {
-            const ext=value.match(/\.(csv|jsonl?|parquet|avro|tsv|xlsx|pdf|txt)(?:\.(?:gz|zst|bz2|xz))?$/i);
+            const ext=value.match(/\.(csv|jsonl?|parquet|avro|orc|tsv|xlsx|pdf|txt)(?:\.(?:gz|zst|bz2|xz))?$/i);
             kind=ext ? ext[1].toUpperCase() : "@@cardFile@@";
             detail=value.replace(/\{run_date(?::[^}]*)?\}/g,"@@rdName@@").split(/[\\/]/).pop() || n.s;
             break;
@@ -1654,6 +1652,7 @@
         const active=document.activeElement;
         const focused=active.closest(".n")?.dataset.k,edge=active.closest(".pl")?.dataset.p;
         positionRows();
+        dropLostInsertions();
         stale();
         renderCards();
         bands();
@@ -1773,7 +1772,7 @@
       }
       const csvPath = path => /\.(?:csv|tsv)(?:\.(?:gz|zst|bz2|xz))?$/i.test(path);
       const rawLabels = {rawSaved:"@@rawSaved@@",rawUsed:"@@rawUsed@@",rawPreview:"@@rawPreview@@"};
-      const rawNote = r => r?.raw_status ? rawLabels[r.raw_status] + " · " + r.raw + (r.raw_status === "rawUsed" ? "" : " · " + num(r.raw_rows) + rowLabel(r.raw_rows)) : "";
+      const rawNote = r => r?.raw_status ? rawLabels[r.raw_status] + " · " + r.raw + (r.raw_status === "rawUsed" || r.raw_rows == null ? "" : " · " + num(r.raw_rows) + rowLabel(r.raw_rows)) : "";
       const liveTitle = s => (s.title||s.name||"") + (s.raw ? " · " + (s.raw_status === "rawUsed" ? "@@rawUsed@@ " : "↓ ") + s.raw : "");
       function exportBar(raw) {
         return `<div class="exportBar"><select id="exportFormat" aria-label="@@exportFormat@@">
@@ -1842,19 +1841,8 @@
           agg:[1],dd:[0],sql:[0],load:n.c[1]?.[1] === "upsert" ? n.byGroup ? [0,2,3] : [0,2] : [0]}[n.t] || [];
       }
       let validating=false;
-      function incomplete(key,n) {
-          const missing = requiredFields(n).some(i => !String(n.c[i][1]).trim())
-            || (n.t === "join" && !validPairs(n))
-            || (n.t === "db" && !n.c[1][1].trim() && !n.c[2][1].trim())
-            || (n.raw != null && !n.raw.trim())
-            || (n.t === "load" && n.c[0][1].endsWith("."))
-            || (n.t === "load" && n.c[1][1] === "replace_date" && !n.dateColumn)
-            || n.rules?.some(r => !r.col.trim() || (r.kind !== "not_null" && !r.arg.trim()));
-          const needed = ["join","union"].includes(n.t) ? 2 : Number(!!T[n.t][3]);
-          return missing || E.filter(e => e[1] === key).length < needed;
-      }
-      const integerFields = {min_rows:"@@badMin@@", row_limit:"@@dbPositive@@",
-        split:"@@badSplit@@", overlap:"@@badSplit@@"};
+      // Whole numbers, each with the least it may be.
+      const integerFields = {min_rows:0, row_limit:1, split:1, overlap:0};
       function invalidDraft(n) {
         const badQuote = text => tokens(text).some(x => x.includes('"') && quotedValue(x).invalidQuote);
         const badList = text => badQuote(text) || columnsFrom(text).some(x => !x);
@@ -1863,8 +1851,8 @@
         for (const [i,[label,value]] of n.c.entries()) {
           const field = schema[n.t][i+1], selector = n.t==="load" && i>1 ? `[data-pick="${i}"]` : `[data-c="${i}"]`;
           if (!value) continue;
-          if (Object.hasOwn(integerFields,field) && !/^\d+$/.test(value))
-            return [selector,integerFields[field]];
+          if (Object.hasOwn(integerFields,field) && !(/^\d+$/.test(value) && +value>=integerFields[field]))
+            return [selector,"@@wholeFrom@@".replace("{field}",()=>label).replace("{min}",integerFields[field]),"number"];
           if ((field==="unique" || (n.t==="load" && field==="key" && n.c[1][1]==="upsert")) && badList(value))
             return [selector,"@@badString@@".replace("{key}",label)];
           if (field==="metrics" && !n.metricMap) {
@@ -1952,7 +1940,6 @@
         for(const field of fields) {
           const i=Number(field.dataset.c);
           if(t==="filt" && i===0) field.placeholder="@@filterExample@@";
-          if(t==="join" && i===1) field.placeholder="@@joinExample@@";
           if(optional.includes(i)) folded.append(field.closest("label"));
           if((["ice","load"].includes(t) && i===0) || field.id==="rawTable") field.setAttribute("list","knownTables");
           if(({dd:[0],join:[1],agg:[0],embed:[0],chk:[0],load:[2,3]}[t] || []).includes(i) || field.dataset.field==="col")
@@ -1966,7 +1953,6 @@
           field.setAttribute("aria-describedby",hint.id);
         }
         if(folded.children.length>1) form.append(folded);
-        if($("addRule")) $("addRule").setAttribute("aria-label","@@rulesPlus@@");
       }
       async function snapshotRows(box, table, snapshot) {
         try {
@@ -1974,9 +1960,10 @@
             method:"POST", headers:{"Content-Type":"application/json"},
             body:JSON.stringify({table,snapshot})
           });
-          const {rows,types}=await readData(response);
+          const {rows,types,error}=await readData(response);
           // Rendering a new selection detaches the previous request's box.
           if (!box.isConnected) return;
+          if (error) { box.textContent=error; return; }
           const cols=Object.keys(rows[0] || {});
           expandSample(N[sel],rows,N[sel].sn[pick??N[sel].cur].rows,types);
           box.innerHTML=rows.length ? `<table><tr>${cols.map(c=>`<th>${esc(c)}</th>`).join("")}</tr>${
@@ -2007,12 +1994,23 @@
         };
         box.append(" ",button);
       }
+      // A step waiting to go between two others is a plain step once that
+      // line, or either end of it, is gone.
+      function dropLostInsertions(){
+        for(const [key,n] of Object.entries(N)){
+          if(!n.insert)continue;
+          const {a,b}=n.insert, joined=(from,to)=>E.some(e=>e[0]===from&&e[1]===to);
+          if(!joined(a,b)||!joined(a,key)||reach(b,key))delete n.insert;
+        }
+      }
       let checkingInsert=false;
       async function finishInsert(key){
-        const n=N[key], {a,b,i}=n.insert;
+        const n=N[key], {a,b}=n.insert;
+        // Removing another step or line moves this one in the list.
+        const i=E.findIndex(([from,to])=>from===a&&to===b);
         const current=graphKey();
         const steps=serialize();
-        if(E[i]?.[0]!==a||E[i][1]!==b||reach(b,key)||!steps[key].inputs.includes(a)) {
+        if(i<0||reach(b,key)||!steps[key].inputs.includes(a)) {
           $("alert").textContent="@@stale@@";
           return;
         }
@@ -2107,10 +2105,10 @@
         let q;
 
         if (tab == "search" && searchable)
-          q = `<form id="searchForm" class="sf"><input required aria-label="@@searchQuery@@" placeholder="@@searchQuery@@"><button class="bt p">@@findText@@</button></form>
+          q = `<form id="searchForm"><input required aria-label="@@searchQuery@@" placeholder="@@searchQuery@@"><button class="bt p">@@findText@@</button></form>
             <p class="mu">@@distanceHint@@</p><div id="hits" aria-live="polite"></div>`;
         else if (tab == "cfg")
-          q = `${E.some((e) => e[1] == sel) ? `<p class="mu" id="stepInputs">${esc("@@stepInputs@@".replace("{names}", () => E.filter((e) => e[1] == sel).map((e) => N[e[0]].n).join(", ")))}</p>` : ""}<div class="fs">${(sn ? [] : n.c)
+          q = `${E.some((e) => e[1] == sel) ? `<p class="mu" id="stepInputs">${esc("@@stepInputs@@".replace("{names}", () => E.filter((e) => e[1] == sel).map((e) => N[e[0]].n).join(", ")))}</p>` : ""}<div class="fs">${(sn || ["chk","join","union"].includes(n.t) ? [] : n.c)
             .map(([label, val], i) => {
               if (n.t == "db" && i == 0) {
                 const names = new Set(["", ...connections, val]);
@@ -2124,16 +2122,7 @@
                   ? {"": "@@csvDefault@@", true: "@@csvFirst@@", false: "@@csvGenerate@@"}
                   : i == 1 && n.t == "file"
                   ? {"": "@@allFiles@@", true: "@@newFiles@@"}
-                  : i == 0 && n.t == "join"
-                    ? {
-                        inner: "INNER",
-                        left: "LEFT",
-                        right: "RIGHT",
-                        full: "FULL",
-                      }
-                    : n.t == "union"
-                      ? { strict: "@@strictColumns@@", fill: "@@fillNull@@" }
-                      : null;
+                  : null;
               let field = opts
                 ? `<select data-c="${i}">${Object.entries(opts)
                     .map(
@@ -2166,7 +2155,8 @@
               const label =
                 s.mode === "append"
                   ? `@@append@@ · +${num(s.added)}${rowLabel(s.added)}`
-                  : `${modes[s.mode] || (s.mode === "delete" ? "@@deleted@@" : "@@snapshot@@")} · @@total@@ ${num(s.rows)}${rowLabel(s.rows)}`;
+                  : (modes[s.mode] || (s.mode === "delete" ? "@@deleted@@" : "@@snapshot@@")) +
+                    (s.rows == null ? "" : ` · @@total@@ ${numRows(s.rows)}`);
               const day = s.run_date ? "<small><b>@@rdName@@ " + esc(s.run_date) + "</b></small>" : "";
               return `<button class="sn ${state}" data-s="${i}" title="${esc(s.id)}"><b>#${num(i + 1)} · ${snapTime(s.time)}</b>${day}<small>${esc(label)}</small></button>`;
             })
@@ -2178,10 +2168,9 @@
             p === n.cur
               ? ""
               : `<button class="bt" id="rb">@@move@@${p < n.cur ? "@@rollback@@" : "@@forward@@"}</button>`;
-          q = (S[sel]==="already" ? "<p>@@stepAlreadyDone@@</p>" : "") + `<div class="sc"><div class="tl">${buttons}</div></div><div class="ft"><span>${caption}${num(x.rows)}${x.rows === 1 ? "@@rowEnd@@" : "@@rowsEnd@@"}</span>${restore}</div>`;
+          q = (S[sel]==="already" ? "<p>@@stepAlreadyDone@@</p>" : "") + `<div class="sc"><div class="tl">${buttons}</div></div><div class="ft"><span>${x.rows == null ? time : `${caption}${num(x.rows)}${x.rows === 1 ? "@@rowEnd@@" : "@@rowsEnd@@"}`}</span>${restore}</div>`;
         } else q = "";
         if (tab == "cfg") q += sourceOptions(n);
-        if (tab == "cfg" && n.t == "chk") q += ruleEditor(n);
         const rawCopy = n.raw && n.raw === n.record?.raw && n.record.snapshot != null;
         const selected = n.sn?.[pick ?? n.cur];
         const showSample = !sn || (selected && selected.id === n.record?.sample_snapshot);
@@ -2241,7 +2230,7 @@
             const data = await readData(response);
             if (data.error) throw Error(data.error);
             hits.innerHTML = data.hits.map(h =>
-              `<div class="hr"><b>${h.distance.toFixed(3)}</b><span>${esc(h.text)}</span><small>${esc(h.path || "")}</small></div>`
+              `<div class="hr"><b>${h.distance==null?"—":h.distance.toFixed(3)}</b><span>${esc(h.text)}</span><small>${esc(h.path || "")}</small></div>`
             ).join("") || "@@empty@@";
           } catch (e) {
             hits.textContent = e.message;
@@ -2249,27 +2238,6 @@
             form.querySelector("button").disabled = false;
           }
         };
-        if ($("addRule")) {
-          $("addRule").onchange = (e) => {
-            if (e.target.value)
-              n.rules.push({ kind: e.target.value, col: "", arg: "" });
-            insp();
-            stale();
-          };
-          b.querySelectorAll("[data-drop]").forEach(
-            (x) =>
-              (x.onclick = () => {
-                n.rules.splice(+x.dataset.drop, 1);
-                insp();
-                stale();
-              }),
-          );
-          b.querySelectorAll("[data-rule]").forEach(
-            (x) =>
-              (x.oninput = () =>
-                (n.rules[+x.dataset.rule][x.dataset.field] = x.value)),
-          );
-        }
         b.querySelectorAll("[data-b]").forEach(
           (x) =>
             (x.onclick = () => {
@@ -2553,6 +2521,7 @@
           x,
           y,
           c: T[t][2].map((f) => [...f]),
+          rules: [],
         };
         if(t==="load" && from && Object.keys(N).some(k=>N[k].raw && reach(k,from))) N[k].c[1][1]="overwrite";
         if (t == "sql" && from) N[k].c[0][1] = "SELECT * FROM " + from;
@@ -2702,6 +2671,7 @@
       function warningText(a, w) {
         if (w.kind === "rawAppend") return "@@rawAppend@@";
         if (w.kind === "tableOptionsIgnored") return "@@tableOptionsIgnored@@";
+        if (w.kind === "filledNull") return "@@filledNull@@ · " + w.columns.join(", ");
         if (w.kind === "manyPartitions") return "@@manyPartitions@@ · " + num(w.count);
         const parts = w.kind === "dropped"
           ? ["@@dropped@@", numRows(a.dropped)]
@@ -2815,9 +2785,16 @@
           kind,
           col: kind==="not_null" ? columnText(col) : col,
           arg: Array.isArray(v)
-            ? v.map(x => x?.number ?? x?.invalidQuote ?? JSON.stringify(x)).join(", ")
+            // Quoted only where the text would be read as something else.
+            ? v.map(x => x?.number ?? x?.invalidQuote
+                ?? (typeof x==="string" && plainText(x) ? x : JSON.stringify(x))).join(", ")
             : v ?? "",
         }));
+      }
+      // Text which reads back as itself without quotes.
+      function plainText(value) {
+        if(!value || /[,"\r\n]|^\s|\s$|^-?\.(nan|inf)$/.test(value))return false;
+        try{JSON.parse(value);return false}catch{return true}
       }
       // Split only between literals. Escaped quotes and backslashes inside
       // JSON strings don't start or end a field.
@@ -2854,6 +2831,7 @@
       function literal(v) {
         if(v.includes('"'))return quotedValue(v);
         if (!v) return null;
+        if(/^-?\.(nan|inf)$/.test(v))return {number:v};
         try {
           const value=JSON.parse(v);
           if(typeof value==="number" && (!Number.isSafeInteger(value)||/[.eE]/.test(v)))
@@ -2890,28 +2868,6 @@
           }
         }
       }
-      function ruleEditor(n) {
-        n.rules ??= [];
-        const html = n.rules
-          .map(
-            (
-              { kind, col, arg },
-              i,
-            ) => `<div class="fs rule"><label>${ruleLabels[kind]}<input data-rule="${i}" data-field="col" value="${esc(col)}" placeholder="@@column@@"></label>
- ${kind == "not_null" ? "" : `<input data-rule="${i}" data-field="arg" aria-label="${ruleLabels[kind]}" value="${esc(arg)}" placeholder="${kind == "range" ? "@@rangeHint@@" : kind == "values" ? "@@listHint@@" : "@@keyHint@@"}">`}<button class="tx" data-drop="${i}">@@remove@@</button></div>`,
-          )
-          .join("");
-        return (
-          html +
-          `<div class="fs"><select id="addRule"><option value="">+ @@rulesPlus@@</option>${Object.keys(
-            ruleLabels,
-          )
-            .slice(2)
-            .map((k) => `<option value="${k}">${ruleLabels[k]}</option>`)
-            .join("")}</select></div>`
-        );
-      }
-
       // Drafts retain inactive fields. Only project the applicable ones into YAML.
       function serialize(draft=false) {
         return nameMap(
@@ -3032,17 +2988,12 @@
       let job = params.has("file")
         ? {filename: params.get("file"), fresh: params.has("new")}
         : params.get("job");
-      function memorySize(bytes) {
-        const gb = bytes / 1e9;
-        const digits = gb > 0 && gb < .01 ? Math.ceil(-Math.log10(gb)) + 1 : 2;
-        return num(gb, {minimumFractionDigits: digits, maximumFractionDigits: digits}) + " GB";
-      }
       function memorySummary(m) {
         if (!m) return "";
         const step = m.peak_step;
         return `<span class="memorySummary">
           <span>@@memoryPeak@@ <b>${memorySize(m.peak_bytes)}</b> @@memoryOf@@ ${memorySize(m.limit_bytes)}</span>
-          ${step ? '<span class="mu">· @@memoryAt@@ ' + esc(N[step]?.n || step) + '</span>' : ""}
+          ${step ? '<span class="mu">· @@memoryAt@@ ' + esc(m.peak_name || N[step]?.n || step) + '</span>' : ""}
         </span>`;
       }
       // Keep the base graph in memory. The disk draft contains editable fields
@@ -3092,6 +3043,8 @@
       }
       function draftState() {
         return {steps:serialize(true),sel,tab,reviewReload,filename:job?.filename,
+          ...(source===null ? {} : {base:source}),
+          ...(sourceLacks ? {without:sourceLacks} : {}),
           ...(runDate||savedRunDate ? {run_date:runDate} : {}),
           automatic:Object.entries(N).filter(([,n])=>n.autoRaw||n.suggestId).map(([k,n])=>[k,!!n.autoRaw,!!n.suggestId]),
           pendingInsert:Object.entries(N).filter(([,n])=>n.insert).map(([key,n])=>[key,n.insert])};
@@ -3108,6 +3061,26 @@
         }
         if(!draftLocked)draftTimer=setTimeout(()=>flushDraft(),900);
       }
+      // A write can be applied and its answer lost, or one sent while the page
+      // was left can reach the disk after the next page read the draft. The tab
+      // notes what it sends, so as not to take its own write for another tab's.
+      const sentAs=state=>{
+        const text=JSON.stringify([state.steps,state.run_date??null]);
+        let hash=0;
+        for(let i=0;i<text.length;i++)hash=Math.imul(hash,31)+text.charCodeAt(i)|0;
+        return text.length+":"+hash;
+      };
+      const sentDrafts=()=>JSON.parse(sessionStorage.getItem("draftSent")||"[]");
+      async function adoptOwnDraft(){
+        // Where the answer to the first write was lost, only the path finds it.
+        if(!draftRef && !draftPath)return false;
+        const data=await draftRequest("get",{id:draftRef?.id??null,path:draftPath}).catch(()=>null);
+        const record=data?.draft;
+        if(!record || record.token===draftRef?.token || !sentDrafts().includes(sentAs(record.state)))return false;
+        draftRef={id:record.id,token:record.token};
+        keptGraph=null;
+        return true;
+      }
       // Serialize writes, including a clean undo that arrives during a put.
       async function flushDraft(exiting=false,renew=false){
         clearTimeout(draftTimer);
@@ -3115,21 +3088,29 @@
         if(!baseline || draftLocked)return false;
         writing=(async()=>{
           try{
-            while(true){
+            for(let adopted=false;;){
               const graph=graphKey();
-              if(graph===baseline){
-                if(draftRef)await draftRequest("drop",draftPair(),exiting);
-                clearDraft();
-              } else if(graph!==keptGraph || renew){
-                const data=await draftRequest("put",{path:draftPath,id:null,token:null,...draftPair(),
-                  name:draftName,revision:job?.fresh ? null : revision,state:draftState()},exiting);
-                draftRef=data;
-                keptGraph=graph;
-                if(job?.fresh){
-                  const url=new URL(location.href);
-                  url.searchParams.set("draft",data.id);
-                  history.replaceState(null,"",url);
+              try{
+                if(graph===baseline){
+                  if(draftRef)await draftRequest("drop",draftPair(),exiting);
+                  clearDraft();
+                } else if(graph!==keptGraph || renew){
+                  const state=draftState();
+                  sessionStorage.setItem("draftSent",JSON.stringify([...sentDrafts().slice(-3),sentAs(state)]));
+                  const data=await draftRequest("put",{path:draftPath,id:null,token:null,...draftPair(),
+                    name:draftName,revision:job?.fresh ? null : revision,state},exiting);
+                  draftRef=data;
+                  keptGraph=graph;
+                  if(job?.fresh){
+                    const url=new URL(location.href);
+                    url.searchParams.set("draft",data.id);
+                    history.replaceState(null,"",url);
+                  }
                 }
+              }catch(e){
+                if(e.error!=="draft_changed" || adopted || !await adoptOwnDraft())throw e;
+                adopted=true;
+                continue;
               }
               if(graph===graphKey())break;
             }
@@ -3306,7 +3287,7 @@
           runs
             .map(
               (r, i) =>
-                `<button class="bt" data-index="${i}">${r.run_date ? "<b>@@rdName@@ "+esc(r.run_date)+"</b> · " : ""}${new Date(r.started).toLocaleString("@@lang@@")} · ${statusText[r.status]} · ${num(r.duration)}@@sec@@${memorySummary(r.memory)}${tableRows(r.tables)}</button>`,
+                `<button class="bt" data-index="${i}">${r.run_date ? "<b>@@rdName@@ "+esc(r.run_date)+"</b> · " : ""}${new Date(r.started).toLocaleString("@@lang@@")} · ${statusText[r.status]}${r.interrupted?" · @@interruptedReason@@":""} · ${num(r.duration)}@@sec@@${memorySummary(r.memory)}${tableRows(r.tables)}</button>`,
             )
             .join("") || "@@never@@";
         if(runs.some(r=>r.run_date))body.insertAdjacentHTML("beforeend",'<p class="mu">@@rdHistoryNote@@</p>');
@@ -3318,13 +3299,24 @@
       };
       async function showRun(r) {
           if (!r) return;
-          const d = await readData(
-            await fetch("/past", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ job, run_id: r.run_id }),
-            })
-          );
+          let d;
+          try {
+            d = await readData(
+              await fetch("/past", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ job, run_id: r.run_id }),
+              })
+            );
+            if (d.error) throw Error(d.error);
+          } catch (e) {
+            // Over the list, so that the run can be chosen again.
+            $("logbody").querySelector(".logFailed")?.remove();
+            const said = Object.assign(document.createElement("p"), {className:"logFailed", textContent:e.message});
+            said.setAttribute("role", "alert");
+            $("logbody").prepend(said);
+            return;
+          }
           $("logbody").onclick = null;
           const day=d.run_date||r.run_date;
           const failed=Object.entries(d.steps).filter(([,s])=>s.status==="failed").map(([k])=>N[k]?.n||k);
@@ -3351,6 +3343,16 @@
       }
       let leaving = false;
       const dirty = () => baseline && graphKey() !== baseline;
+      nameSilentServer({
+        leaving:()=>leaving,
+        unsaved:dirty,
+        asked:options=>busy&&options?.method==="POST",
+        show:sentence=>$("alert").textContent=sentence,
+        clear:sentence=>{
+          if($("alert").textContent===sentence)$("alert").textContent="";
+          $("alert").removeAttribute("title");
+        },
+      });
       window.addEventListener("beforeunload", e => {
         if (!leaving && unconfirmed()) {
           flushDraft(true);
@@ -3406,6 +3408,11 @@
         $("removedEdit").hidden=true;
         clearResults();
         return true;
+      }
+      // What the editor fills in by itself is part of the user's last edit.
+      function amendEdit() {
+        present=configuration();
+        queueDraft();
       }
       function clearResults() {
         cv.querySelectorAll(".eg .e.finished").forEach(line=>line.classList.remove("finished"));
@@ -3478,12 +3485,21 @@
           </details>` : ""}`
         ).join("");
       }
+      // "publish: …" or "serve.checked: …" means nothing to a reader: name the
+      // step as its card does.
+      function namedStep(error) {
+        const at=/^(?:serve\.)?([^:\s]+): /.exec(error);
+        if (!at || !N[at[1]]) return {error};
+        // A check's message already says which kind of step it is.
+        const name=N[at[1]].t==="chk" ? "" : N[at[1]].n+": ";
+        return {key:at[1], error:name+error.slice(at[0].length)};
+      }
       function previewStatus(errors) {
         const failed = errors.length > 0;
         $("previewTitle").textContent = failed ? "@@previewFailed@@" : "@@notLoaded@@";
         $("report").querySelector("details").hidden=failed;
         $("loadNow").disabled = $("loadNow").hidden = $("readAgain").hidden = failed;
-        $("previewErrors").innerHTML = errors.map(e => `<p class="error">${esc(e)}</p>`).join("");
+        $("previewErrors").innerHTML = errors.map(e => `<p class="error">${esc(namedStep(e).error)}</p>`).join("");
       }
       function previewReport(d) {
         previewStatus(d.errors);
@@ -3652,7 +3668,9 @@
       function scheduleProgress(delay) {
         clearTimeout(pollTimer);
         pollRequest?.abort();
-        if (!document.hidden && (!busy || localRun))
+        // Where nothing was opened there is no job to follow, and its last run
+        // would take the reason away.
+        if (revision && !document.hidden && (!busy || localRun))
           pollTimer = setTimeout(pollProgress, delay);
       }
       document.addEventListener("visibilitychange", () => scheduleProgress(0));
@@ -3748,7 +3766,7 @@
             Object.entries(d.results).map(([k,{preview,...rest}])=>[k,rest]))}} : null;
         }
         if (d.counts_version) {
-          const note = d.counts_version === "earlier" ? "@@earlierCounts@@" : "@@legacyCounts@@";
+          const note = "@@earlierCounts@@";
           $("notice").textContent = $("notice").hidden ? note : $("notice").textContent + " " + note;
           $("notice").hidden = false;
         }
@@ -3776,7 +3794,7 @@
           S[k] = result?.status==="blocked" ? "blocked"
             : n.error || result?.status==="failed" ? "failed"
             : result?.outcome==="no_new_files" ? "no_new_files"
-            : result?.status==="skipped" ? (outcome?.tables_total && outcome?.status!=="interrupted" ? "already" : "skipped")
+            : result?.status==="skipped" ? (result.outcome==="already_loaded" ? "already" : "skipped")
             : result?.rows!=null || result?.status==="done" ? "ok"
             : op==="run" && d.error && !d.resume_refusal && !result ? "skipped" : "new";
           if (!d.counts_version && d.failure?.step===k && !result?.status) {S[k]="failed"; n.error=d.error}
@@ -3784,6 +3802,10 @@
       }
 
       let revision, baseline, pending, checking;
+      // The YAML this job was read from, kept in case the file goes.
+      let source=null, sourceLacks=null;
+      // A new job: no file yet, so none it can be saved to.
+      let unwritten=false;
       // Focus can finish reloading before the click handler even starts.
       let reviewReload = false;
       function showTargets() {
@@ -3805,13 +3827,21 @@
         method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({job}),
       }).then(r => readData(r));
 
+      // A job whose file is gone and of which nothing is left to save.
+      function showGone(d) {
+        document.querySelector(".app").classList.toggle("gone",!!d);
+        $("goneNote").textContent=d ? (d.registered ? "@@fileGoneRegistered@@" : "@@fileGoneOpened@@")
+          .replace("{file}",()=>d.gone) : "";
+      }
       function conflict(current, error = "") {
         if(job?.fresh && !draftPath){
           $("alert").textContent="@@jobTaken@@";
           return;
         }
         pending = current;
-        $("changedDetail").textContent = error || (current.missing ? "@@fileGone@@" : "");
+        const lacks=current.missing && sourceLacks?.length ? " " + "@@fileGoneLacks@@".replace("{parts}",
+          () => sourceLacks.map(k => k==="comments" ? "@@fileGoneComments@@" : k).join(", ")) : "";
+        $("changedDetail").textContent = error || (current.missing ? "@@fileGone@@" + lacks : "");
         $("loadFile").disabled = !!job?.fresh || !!current.missing;
         $("conflict").showModal();
       }
@@ -3822,7 +3852,8 @@
       };
       $("keepEdits").onclick = () => {
         $("conflict").close();
-        action("save", {steps:serialize(), revision:pending.revision, replace:true});
+        action("save", {steps:serialize(), revision:pending.revision, replace:true,
+          ...(source===null ? {} : {base:source})});
       };
 
       let recheck = false;
@@ -3900,7 +3931,10 @@
               $("alert").textContent ||= busy ? "@@actionBusy@@" : "@@actionError@@";
             return;
           }
-          if (op !== "verify" && revision !== requested) return;
+          if (op !== "verify" && revision !== requested) {
+            $("alert").textContent ||= "@@fileChanged@@";
+            return;
+          }
           if (reviewReload && (op === "run" || op === "rollback")) {
             $("reviewed").focus();
             return;
@@ -3967,15 +4001,24 @@
             // edited draft so a superseded tab cannot run a stale definition.
             const renew=op==="run" && dirty() && !!draftRef;
             if(unconfirmed() || renew)await flushDraft(false,renew);
-            if(draftCode==="draft_changed" || draftCode==="draft_secret" || (renew && draftError))return;
+            if(draftCode==="draft_changed" || draftCode==="draft_secret" || (renew && draftError)){
+              // The notice alone is easy to miss: say why the click did nothing.
+              $("alert").textContent=draftError;
+              return;
+            }
             if(draftRef && op==="save")payload.draft=draftPair();
           }
-          const r = await fetch("/" + op, {
+          const send = async () => readData(await fetch("/" + op, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),
-          });
-          let d = await readData(r);
+          }));
+          let d = await send();
+          // Nothing was written, so the same request can go again.
+          if (d.error === "draft_changed" && payload.draft && await adoptOwnDraft()) {
+            payload.draft = draftPair();
+            d = await send();
+          }
           if(op==="open" && initialDraft && !d.steps && !job.fresh){
             const suggestion=await editorRead("suggest",{name:job.filename});
             if(suggestion.filename){
@@ -3983,7 +4026,12 @@
               d=await editorRead("open",{job});
             }
           }
-          if (d.error?.startsWith?.("draft_")) {draftFailure(d);return}
+          if (d.error?.startsWith?.("draft_")) {
+            draftFailure(d);
+            // The notice alone is easy to miss: say why the click did nothing.
+            $("alert").textContent=draftError;
+            return;
+          }
           if (d.already_running) {
             following = true;
             $("alert").textContent = d.error;
@@ -4005,18 +4053,13 @@
               $("report").querySelector("details").open = true;
               $("report").showModal();
             }
-            // "publish: …" or "serve.checked: …" means nothing to a reader:
-            // name the step as its card does, and show it.
-            const at=/^(?:serve\.)?([^:\s]+): /.exec(d.error);
-            if (at && N[at[1]]) {
-              sel=at[1]; es=null; draw();
-              // A check's message already says which kind of step it is.
-              d.error=(N[sel].t==="chk"?"":N[sel].n+": ")+d.error.slice(at[0].length);
-            }
+            const {key,error}=namedStep(d.error);
+            if (key) { sel=key; es=null; draw(); d.error=error; }
             $("alert").textContent ||= d.error;
-            if (at && N[at[1]]) offerDedupe($("alert"), sel, repeatedKey(d.error));
+            if (key) offerDedupe($("alert"), sel, repeatedKey(d.error));
             throw Error(d.error);
           }
+          if (["run","save"].includes(op)) { source=d.source; sourceLacks=null; unwritten=false; }
           if (op == "run" || op == "save") {
             if (job?.fresh || (currentDraftId() && job?.filename)) {
               job.fresh = false;
@@ -4057,6 +4100,11 @@
               conflict(d);
               return;
             }
+            document.querySelector(".app").classList.remove("unopened");
+            unwritten=!!d.missing;
+            source=draft?.base ?? d.source;
+            sourceLacks=draft?.without ?? null;
+            showGone(d.gone && !draft?.steps ? d : null);
             N = Object.create(null);
             E = [];
             S = Object.create(null);
@@ -4139,7 +4187,15 @@
             return;
           }
           if (op == "run" || op == "rollback") tab = "main";
-          if (d.error) {
+          if (d.downstream_failed) {
+            // This job's own steps are done. The failure belongs to a later job.
+            msg = "@@completed@@";
+            // What happened, then what to do about it.
+            $("alert").textContent = ["@@downstreamFailed@@",
+              d.downstream_resumable ? "@@downstreamResume@@" : "@@downstreamFix@@"].join(" ")
+              .replaceAll("{job}",()=>d.downstream_failed)
+              .replace("{error}",()=>d.error.replace(/\.?$/,"."));
+          } else if (d.error) {
             const key = Object.keys(N).find(k=>S[k]==="failed") || d.failure?.step;
             sel = key ?? sel;
             es = null;
@@ -4184,6 +4240,11 @@
             N = Object.create(null);
             E = [];
             sel = null;
+            document.querySelector(".app").classList.add("unopened");
+            // The reason stands under the copy notice: not in both.
+            document.querySelectorAll("#copyNotice p").forEach(line=>{
+              if(line.textContent===$("alert").textContent)line.remove();
+            });
             document.querySelector(".app").inert = true;
           }
         } finally {
@@ -4228,7 +4289,7 @@
             action("save",{steps:serialize()});
           return;
         }
-        if (document.querySelector("dialog[open]")||localRun||liveRun) return;
+        if (document.querySelector("dialog[open]")||localRun||liveRun||composing(v)) return;
         if (v.key === "Escape" && fromFinder && !mn && !v.defaultPrevented) {
           fromFinder=expanded=false;
           draw();

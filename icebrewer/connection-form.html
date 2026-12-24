@@ -107,6 +107,8 @@ const database=k=>k==="postgres"||k==="mysql";
 const adding=!!done||location.search==="?add";
 const draft=!done&&(adding||location.search==="?back") && JSON.parse(sessionStorage.getItem("connectionReturn")||"null");
 let manual=false, editing=null, suggested="", parsed="", busy=false;
+// Counts openings and closings: a late answer belongs to the form which asked.
+let opened=0;
 const status=new Map();
 function finish(name){
   if(done)return done(name);
@@ -116,7 +118,7 @@ function finish(name){
 }
 $("back").hidden=!draft;
 $("back").onclick=()=>finish();
-if(!done)$("lang").onclick=()=>{
+if(!done)$("language").onclick=()=>{
  document.cookie="lang=@@nextLang@@; Path=/; Max-Age=31536000; SameSite=Strict";
  location.reload();
 };
@@ -206,7 +208,7 @@ function layout(){
 }
 function resetError(){$("feedback").textContent="";$("anyway").hidden=true}
 function openForm(item=null){
- editing=item;manual=!!item;suggested=parsed="";
+ opened++;editing=item;manual=!!item;suggested=parsed="";
  $("form").reset();resetError();
  $("heading").textContent=item?"@@connEdit@@":"@@connAdd@@";
  $("name").readOnly=!!item;
@@ -220,6 +222,7 @@ function openForm(item=null){
  $(manual?"kind":"address").focus();
 }
 function closeForm(){
+ opened++;
  $("form").hidden=true;$("open").hidden=false;$("form").reset();$("secret").value="";
  $("open").focus();
 }
@@ -276,17 +279,20 @@ async function save(anyway){
  if(!manual&&(!parsed||parsed!==$("address").value)){ $("feedback").textContent="@@connAddress@@";return }
  const body={action:editing?"edit":"add",name:$("name").value,kind,secret:$("secret").value,tls:$("tls").checked,anyway};
  for(const k of fields())body[k]=$(k).value;
+ const form=opened;
  busy=true;$("save").disabled=true;$("feedback").textContent=anyway?"":"@@connSaving@@";
  try{
   const result=await api(body);
   if(result.failure){
+    if(form!==opened)return;
     $("feedback").textContent=result.failure;$("anyway").hidden=false;return;
   }
   status.set("saved"+body.name,anyway?"@@connSaved@@":"✓ @@connOK@@");
+  if(form!==opened)return show(result);
   closeForm();
   if(adding&&(draft||done)&&database(kind))return finish(body.name);
   show(result);
- }catch(e){$("feedback").textContent=e.message}
+ }catch(e){if(form===opened)$("feedback").textContent=e.message}
  finally{busy=false;$("save").disabled=false}
 }
 $("form").onsubmit=e=>{e.preventDefault();save(false)};
@@ -295,11 +301,12 @@ if(done){
  for(const o of [...$("kind").options])if(!database(o.value))o.remove();
  $("address").placeholder="postgresql://reader@localhost/shop";
 }
-api({}).then(data=>{show(data);if(adding)openForm()}).catch(e=>$("notice").textContent=e.message);
+api({}).then(data=>{show(data);if(adding&&$("form").hidden)openForm()}).catch(e=>$("notice").textContent=e.message);
 if(!done){
  let parallelRevision;
  const mode=$("parallelMode"), value=$("parallelValue"), message=$("parallelStatus");
  mode.onchange=()=>{value.hidden=mode.value==="auto";message.textContent=""};
+ value.oninput=()=>{message.textContent="";value.removeAttribute("aria-invalid")};
  async function parallel(save){
    $("saveParallel").disabled=true;
    try {
@@ -319,11 +326,12 @@ if(!done){
    } finally {$("saveParallel").disabled=false}
  }
  $("saveParallel").onclick=()=>{
-   if(!value.hidden){value.required=true;if(!value.reportValidity())return}
+   const whole=/^\d+$/.test(value.value)&&+value.value>=1&&+value.value<=9999;
+   value.setAttribute("aria-invalid",String(!value.hidden&&!whole));
+   if(!value.hidden&&!whole){message.textContent="@@parallelRange@@";value.focus();return}
    parallel(true);
  };
  parallel(false);
- $("language").onclick=$("lang").onclick;
  $("setMemory").onclick=openMemory;
  const update=async()=>{
    const d=await fetch("/memory",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(r=>r.json());

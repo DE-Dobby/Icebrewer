@@ -1,11 +1,16 @@
+import atexit
+import html
 import importlib
 import json
+import logging
 import math
+import os
 import pkgutil
 import re
 import secrets
 import socketserver
 import sys
+from decimal import Decimal
 from contextlib import ExitStack, contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,12 +29,15 @@ from . import (
     overview,
     preview,
     project_files,
+    resume as recovery,
     run_date,
+    snapshots,
     storage,
     versions,
 )
 from .comparison_view import blocks, display_types
 from .i18n import language, strings, translate_error
+from .integrity import Written, written
 from . import pipeline
 from .pipeline import (
     DuplicateKey,
@@ -42,7 +50,7 @@ from .pipeline import (
     same_value,
 )
 from .privacy import diagnostic
-from .state import Changed, content, digest, state_path
+from .state import Changed, content, digest, state_path, utf8_text
 
 MAX_BODY = drafts.LIMIT
 FONTS = frozenset(
@@ -86,7 +94,19 @@ FRAGMENTS = (
     "tidy.html",
     "checks.html",
     "sql-step.html",
+    "lineage.html",
 )
+
+
+def localize_drafts(result, lang):
+    """Say in the editor's language why draft recovery could not be used."""
+    say = lambda text: translate_error(text, lang) if isinstance(text, str) else text
+    keys = ["ignored", "draft_ignored", "draft_warning"]
+    if result.get("error") == "draft_unavailable":
+        keys.append("reason")
+    for key in keys:
+        if value := result.get(key):
+            result[key] = list(map(say, value)) if isinstance(value, list) else say(value)
 
 
 def read_body(headers, stream):
@@ -126,15 +146,36 @@ def map_rule_numbers(step, convert):
                     step[rule][col] = [convert(v) for v in items]
 
 
+# JSON has no such numbers, so they travel as YAML writes them.
+NOT_FINITE = {".nan": math.nan, ".inf": math.inf, "-.inf": -math.inf}
+
+
+NUMBER = r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
+
+
+def number_token(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return ".nan" if math.isnan(value) else ".inf" if value > 0 else "-.inf"
+    if not isinstance(value, Written):
+        return str(value)
+    if re.fullmatch(NUMBER, value.text):
+        return value.text
+    # A spelling which JSON does not have, such as +1.5 or .5.
+    token = str(written(value))
+    return token if re.search(r"[.eE]", token) else token + ".0"
+
+
 def parse_number(value):
     if isinstance(value, dict) and set(value) == {"number"}:
         token = value["number"]
-        if isinstance(token, str) and re.fullmatch(
-            r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", token
-        ):
+        if isinstance(token, str) and token in NOT_FINITE:
+            return NOT_FINITE[token]
+        if isinstance(token, str) and re.fullmatch(NUMBER, token):
             n = json.loads(token)
-            if isinstance(n, int) or math.isfinite(n):
+            if isinstance(n, int):
                 return n
+            if math.isfinite(n):
+                return Written(n, token)
         raise ValueError("Invalid number")
     return value
 
@@ -151,17 +192,21 @@ def snapshot_details(table, snap):
             and parent.summary
             and parent.summary.operation.value == "delete"
             and parent.summary.get("run-id") == summary.get("run-id")
+            and parent.summary.get(files.JOB) == summary.get(files.JOB)
             and parent.summary.get("total-records") == "0"
         ):
             mode = "overwrite"
+    # Summary.get gives None, not the default, for a key which is not there, and
+    # an append of no rows writes no added-records.
     return {
         "id": str(snap.snapshot_id),
         "current": table.current_snapshot() == snap,
         "run_id": summary.get("run-id"),
+        "job": summary.get(files.JOB),
         "time": snap.timestamp_ms,
         "mode": mode,
-        "added": int(summary.get("added-records", "0")),
-        "rows": int(summary.get("total-records", "0")),
+        "added": int(summary.get("added-records") or 0),
+        "rows": storage.stored_rows(snap),  # None beside delete files.
         **storage.changes(summary),
     }
 
@@ -397,13 +442,19 @@ def project_listing(root, query=""):
 
 
 def dated_file(root, body):
-    """Whether the file a dated path means is there, else other dates of it."""
+    """Whether the file a dated path means is there, else other dates of it.
+
+    With ``expand``, only the path as the run of that day writes it.
+    """
     from . import files
 
     path = str(body["path"])
+    rule = run_date.parse(body["run_date"])
+    if body.get("expand"):
+        with run_date.bound(rule, body["date"]):
+            return {"path": run_date.fill_path(path)}
     if path.startswith("s3://"):
         return {"missing": False}
-    rule = run_date.parse(body["run_date"])
     with run_date.bound(rule, body["date"]):
         wanted = files.pattern_for(root, path)
     if files.matches(wanted, root):
@@ -457,14 +508,64 @@ def registered_rule(root, path, body):
         if isinstance(job, str):
             text = jobs.lookup(root, jobs.identifier(job))["version"]
         elif path and job is None and path.is_file():
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
     except (OSError, ValueError):
         pass
     return rule_of(text, body)
 
 
-def request(path, action, body, root=None, name=None, *, observed=None):
+def unlisted(root, filename, action, body):
+    """A name from a link or a tab which the list of Jobs would not offer.
+
+    Returns only where no file is, to say so or to write it anew. A file which
+    is there is never written: opening it says why it cannot be opened.
+    """
+    anew = action == "save" and body.get("replace") is True
+    if action not in ("open", "revision") and not anew:
+        raise Changed()
+    path = root / filename
+    if (
+        path.name != filename
+        or "\\" in filename
+        or path.suffix.lower() not in (".yaml", ".yml")
+        or path.is_symlink()
+        or (path.exists() and not path.is_file())
+    ):
+        if action != "open":
+            raise Changed()
+        raise ValueError(strings("en")["fileNotLinkable"].format(file=filename))
+    if not path.exists():
+        return
+    if action != "open":
+        raise Changed()
+    if path.stat().st_size > 256 * 1024:
+        said = strings("en")["fileTooLarge"]
+        raise ValueError(said.format(file=filename, name=filename))
+    text = utf8_text(path, path.read_bytes())
+    with suppress(RecursionError):
+        # What is wrong with the text is what "icebrewer ui" would say.
+        compile_graph(parse(text))
+    raise ValueError(strings("en")["fileNotJob"].format(file=filename))
+
+
+def registered_elsewhere(root, path, name, prior):
+    """Why opening this file cannot show the job which has its name."""
+    file = Path(prior["path"])
+    copied = any(
+        jobs.another_project(folder, root)
+        for folder in file.parents
+        if not path.resolve().is_relative_to(folder)
+    )
+    if copied:
+        said = strings("en")["jobOfCopy"]
+    else:
+        said = strings("en")["jobElsewhere"]
+    return said.format(job=name, file=file, local=path.resolve())
+
+
+def request(path, action, body, root=None, *, observed=None):
     root = root or path.parent
+    name = None
     if action.startswith("draft_"):
         return drafts.request(root, action, body)
     if action == "busy":
@@ -477,7 +578,8 @@ def request(path, action, body, root=None, name=None, *, observed=None):
             table = preview.readonly(root).load_table(name)
             if not any(s.snapshot_id == pin for s in storage.published(table)):
                 raise ValueError("Unknown snapshot")
-            sample = memory.scan(table.scan(snapshot_id=pin, limit=10))
+            with storage.reading(name, table):
+                sample = memory.scan(snapshots.scan(table, pin, limit=10))
             memory.check(sample.nbytes * 4)
             rows = sample.to_pylist()
             memory.check()
@@ -561,7 +663,11 @@ def request(path, action, body, root=None, name=None, *, observed=None):
     if action == "run" and body.get("resume") is True and not run_id:
         raise ValueError("Resume requires the original run ID")
     if action in ("run", "start") and run_id is not None:
-        if not isinstance(run_id, str) or not re.fullmatch("[0-9a-f]{32}", run_id):
+        # A resumed run may have any ID the command line took, and jobs.run
+        # compares it with the stored one. A new run gets the editor's own form.
+        resumes = action == "run" and body.get("resume") is True
+        form = r"(?s).*\S.*" if resumes else "[0-9a-f]{32}"
+        if not isinstance(run_id, str) or not re.fullmatch(form, run_id):
             raise ValueError(strings("en")["invalidRunId"])
     choice = body.get("job")
     fresh = False
@@ -575,7 +681,7 @@ def request(path, action, body, root=None, name=None, *, observed=None):
                     return {"suggestion": suggestion}
                 raise ValueError(strings("en")["jobTaken"])
         elif not project_files.candidate(root, filename):
-            raise Changed()
+            unlisted(root, filename, action, body)
         path = root / filename
     elif choice is not None:
         jobs.identifier(choice)
@@ -664,6 +770,10 @@ def request(path, action, body, root=None, name=None, *, observed=None):
         )
         if name in registered and registered[name]["path"] != str(path.resolve()):
             if fresh or not moved_draft(root, path, registered[name]):
+                if action == "open" and not fresh:
+                    raise ValueError(
+                        registered_elsewhere(root, path, name, registered[name])
+                    )
                 raise ValueError(strings("en")["jobTaken"])
             registered[name] = dict(registered[name], path=str(path.resolve()))
         data, token = snapshot(root, path, name, registered.get(name))
@@ -685,7 +795,16 @@ def request(path, action, body, root=None, name=None, *, observed=None):
             return answer
         if action != "open" and body.get("revision") != token:
             raise Changed()
-        text = data.decode() if data is not None else "{}"
+        text = utf8_text(path, data) if data is not None else "{}"
+        # "Keep my edits" after the file went: the job the editor had open is
+        # the base, so that what the editor does not show is written back too.
+        if (
+            data is None
+            and action == "save"
+            and body.get("replace") is True
+            and isinstance(body.get("base"), str)
+        ):
+            text = body["base"]
         if fresh:
             text = "name: " + json.dumps(path.stem, ensure_ascii=False) + "\n"
     if action == "validate-insert":
@@ -789,15 +908,13 @@ def request(path, action, body, root=None, name=None, *, observed=None):
         report["steps"] = body["steps"]
         return report
     name = name or jobs.file_id(root, path)
-    if name == path.stem:
-        name = project_files.job_id(path)
     if action == "progress":
         run = next(iter(jobs.logs(root, name, latest=True)), None)
         if not run:
             return {"run": None, "same_version": False, "run_date": None}
         ran_revision = run.pop("revision")
         try:
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
             same = ran_revision == jobs.revision(text)
             if same and "steps" in body:
                 edited = render(text, body["steps"])
@@ -808,7 +925,7 @@ def request(path, action, body, root=None, name=None, *, observed=None):
         except Exception:
             same = False  # A partially edited document cannot safely receive counts.
         try:
-            rule = rule_of(path.read_text(), body)
+            rule = rule_of(path.read_text(encoding="utf-8"), body)
         except (OSError, ValueError):
             rule = None
         chosen = run.get("run_date") or body.get("date")
@@ -839,15 +956,7 @@ def request(path, action, body, root=None, name=None, *, observed=None):
             text = render(text, compile_graph(parse(text), editor=True)["steps"], form)
         raw = parse(text)
         saved = compile_graph(raw, editor=True)["steps"]
-        for k, s in submitted.items():
-            if s["type"] == "load":
-                dest = next(
-                    key
-                    for key, v in saved.items()
-                    if v.get("table") == s["table"] and v["type"] == "load"
-                )
-                remap[k] = dest
-                remap[s["inputs"][0]] = saved[dest]["inputs"][0]
+        remap = pipeline.saved_ids(submitted, saved)
 
         cleanup = {}
 
@@ -879,10 +988,16 @@ def request(path, action, body, root=None, name=None, *, observed=None):
             if fresh:
                 check()
                 try:
-                    with path.open("x") as out:
-                        out.write(text)
+                    out = path.open("x", encoding="utf-8")
                 except FileExistsError:
                     raise ValueError(strings("en")["jobTaken"]) from None
+                try:
+                    with out:
+                        out.write(text)
+                except BaseException:
+                    # Half a job file would take the name from the next save.
+                    path.unlink(missing_ok=True)
+                    raise
             elif data != text.encode():
                 atomic(path, text, before_replace=check)
             else:
@@ -935,6 +1050,16 @@ def request(path, action, body, root=None, name=None, *, observed=None):
         "draft_path": drafts.location(root, path),
         **(cleanup if action == "save" else {}),
         "missing": action == "open" and data is None,
+        # A job which was there and is not: not a new one still to be written.
+        "gone": drafts.location(root, path)
+        if action == "open"
+        and data is None
+        and not fresh
+        and (name in registered or isinstance(choice, dict))
+        else None,
+        "registered": name in registered,
+        # What the editor keeps in case the file goes.
+        "source": None if action == "open" and data is None else text,
         "steps": steps,
         "file": doc["name"] or path.name,
         "remap": remap,
@@ -973,10 +1098,10 @@ def request(path, action, body, root=None, name=None, *, observed=None):
         except Exception as exc:
             response["revision"] = failure_token
             response["error"] = str(exc)
-            if body.get("resume") and str(exc).startswith(
-                "Cannot verify the original job file"
-            ):
-                response["resume_refusal"] = "legacy_file"
+            if getattr(exc, "downstream", None):
+                response["downstream_failed"] = exc.downstream
+            if missed := getattr(exc, "not_run", None):
+                response["not_run"] = missed
             if body.get("resume") and str(exc) in {
                 "source_changed",
                 "newer_run",
@@ -990,18 +1115,15 @@ def request(path, action, body, root=None, name=None, *, observed=None):
             if body.get("resume") and str(exc).endswith(run_date.ZONE_CHANGED):
                 response["resume_refusal"] = "timezone_changed"
             response["memory"] = getattr(exc, "memory", None)
+            # A later job of the chain is resumed from its own screen.
+            job = getattr(exc, "resume_target", None)
+            if job and exc.resume["available"]:
+                response["downstream_resumable"] = True
     elif action == "rollback":
         step = steps[body["key"]]
         if step["type"] != "load" or step["table"] != body["table"]:
             raise ValueError("Target changed")
         storage.rollback(storage.catalog(root), step["table"], int(body["snapshot"]))
-    elif action != "save" and action != "open":
-        raise ValueError("Unknown action")
-    for k, s in steps.items():
-        if not re.fullmatch("[a-z_][a-z_0-9]*", k):
-            raise ValueError("Invalid step id")
-        if s.get("snapshot") is not None:
-            s["snapshot"] = str(s["snapshot"])
     try:
         response["history"] = history(root, steps)
     except Exception as exc:
@@ -1014,23 +1136,31 @@ def request(path, action, body, root=None, name=None, *, observed=None):
         root,
         {s.get("run_id") for found in response["history"].values() for s in found},
     )
-    for key, snapshots in response["history"].items():
-        for snap in snapshots:
-            run_id = snap.pop("run_id", None)
-            if run_id in days:
-                snap["run_date"] = days[run_id]
-            if run_id and run and run_id == run["run_id"] and snap["current"]:
+    job = recovery.job_file(root, path)
+    for key, published in response["history"].items():
+        for snap in published:
+            run_id, wrote = snap.pop("run_id", None), snap.pop("job", None)
+            if (run_id, wrote) in days:
+                snap["run_date"] = days[run_id, wrote]
+            if (
+                run_id
+                and run
+                and run_id == run["run_id"]
+                and wrote in (None, job)
+                and snap["current"]
+            ):
                 response["results"][key]["sample_snapshot"] = snap["id"]
-    if action == "run" and "error" in response:
+    if action == "run" and "error" in response and "downstream_failed" not in response:
         response["failure"] = failure_context(
             steps, response["results"], response["error"], before, response["history"]
         )
     response["runs"] = jobs.logs(root, name, editor_steps=steps, editor_path=path)
     if response["runs"]:
         latest = response["runs"][0]
-        if response.get("resume_refusal") == "source_changed" and latest["resume"][
-            "reason"
-        ] in ("legacy_file", "different_file"):
+        if (
+            response.get("resume_refusal") == "source_changed"
+            and latest["resume"]["reason"] == "different_file"
+        ):
             response["resume_refusal"] = latest["resume"]["reason"]
     if response["runs"] and action in ("open", "run"):
         last_run = response["runs"][0]
@@ -1055,8 +1185,7 @@ def request(path, action, body, root=None, name=None, *, observed=None):
         )
     ):
         # A refused resume started no steps. Keep the original run visible.
-        # Read the revision and counts from the same run, including pre-v3
-        # records for which the YAML revision was never recorded.
+        # Read the revision and counts from the same run.
         last = jobs.logs(root, name, response["runs"][0]["run_id"], latest=True)
         if last["status"] != "running":
             counts_revision = last["revision"]
@@ -1078,14 +1207,7 @@ def request(path, action, body, root=None, name=None, *, observed=None):
             response["last_load"] = jobs.last_load(root, name, targets)
             if response["last_load"]:
                 counts_revision = response["last_load"].pop("revision")
-    if counts_revision is None:
-        applied_text = registered.get(name, {}).get("version")
-        response["counts_version"] = (
-            "earlier"
-            if applied_text is not None and applied_text != text
-            else "unknown"
-        )
-    elif counts_revision != jobs.revision(text):
+    if counts_revision != jobs.revision(text):
         response["counts_version"] = "earlier"
     return response
 
@@ -1115,7 +1237,7 @@ def browser_result(result):
                 map_rule_numbers(
                     step,
                     lambda v: (
-                        {"number": str(v)}
+                        {"number": number_token(v)}
                         if isinstance(v, float) or unsafe_integer(v)
                         else v
                     ),
@@ -1150,6 +1272,8 @@ def redacted(value):
 def clean(value, *, browser=False):
     if browser and unsafe_integer(value):
         return str(value)
+    if browser and isinstance(value, Decimal):
+        return format(value, "f")
     if isinstance(value, float) and not math.isfinite(value):
         return str(value)
     if isinstance(value, dict):
@@ -1175,6 +1299,28 @@ class Server(ThreadingHTTPServer):
         # uses. On some Macs that takes so long that the editor seems not to start.
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
+
+
+# The exit status of an editor which a signal is stopping.
+_leaving = None
+
+
+def leave_now():
+    """End a stopped editor without taking Python apart.
+
+    Request threads may still be inside Arrow or DataFusion, and shutting the
+    interpreter down around them can abort or crash the process. This runs after
+    jobs are stopped, pool threads are joined and later exit handlers have run.
+    """
+    if _leaving is not None:
+        logging.shutdown()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(_leaving)
+
+
+# Registered before anything which requests import, so that it runs after their handlers.
+atexit.register(leave_now)
 
 
 def import_modules():
@@ -1221,8 +1367,7 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             file = root / filename
         if file is None:
             raise ValueError(strings("en")["jobTaken"])
-        name = jobs.file_id(root, file)
-        return project_files.job_id(file) if name == file.stem else name
+        return jobs.file_id(root, file)
 
     @contextmanager
     def operation_for(route, body):
@@ -1298,6 +1443,10 @@ def serve(path, port, root, lang=None, *, publish_port=None):
         def valid_host(self):
             return self.headers.get_all("Host") == [browser_host]
 
+        def refuse(self, message, status):
+            body = {"error": translate_error(message, self.language())}
+            self.reply(json.dumps(body).encode(), "application/json", status=status)
+
         def reply(self, data, mime, nonce=None, status=200, cache="no-store"):
             self.send_response(status)
             if nonce:
@@ -1319,11 +1468,12 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             self.wfile.write(data)
 
         def language(self):
-            from http.cookies import SimpleCookie
-
-            cookie = SimpleCookie(self.headers.get("Cookie", ""))
-            if "lang" in cookie and cookie["lang"].value in ("en", "ko"):
-                return cookie["lang"].value
+            # Every port of 127.0.0.1 shares its cookies. http.cookies raises,
+            # or stops reading, at one of another program which it cannot parse.
+            for cookie in self.headers.get("Cookie", "").split(";"):
+                name, _, value = cookie.strip().partition("=")
+                if name == "lang" and value in ("en", "ko"):
+                    return value
             return default_lang
 
         def do_GET(self):
@@ -1360,19 +1510,15 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                     )
                     else "index.html"
                 )
-                .read_text()
+                .read_text(encoding="utf-8")
             )
             for asset in FRAGMENTS:
                 marker = f"<!-- {asset} -->"
                 if marker in page:
                     page = page.replace(
-                        marker, Path(__file__).with_name(asset).read_text()
+                        marker,
+                        Path(__file__).with_name(asset).read_text(encoding="utf-8"),
                     )
-            if "<!-- lineage -->" in page:
-                page = page.replace(
-                    "<!-- lineage -->",
-                    Path(__file__).with_name("lineage.html").read_text(),
-                )
             lang = self.language()
             labels = dict(
                 strings(lang), lang=lang, nextLang="en" if lang == "ko" else "ko"
@@ -1383,15 +1529,29 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                 {kind: other[key] for kind, key in DEFAULT_NAMES.items()}
             )
             if "<!-- header -->" in page:
-                header = Path(__file__).with_name("header.html").read_text()
+                header = (
+                    Path(__file__).with_name("header.html").read_text(encoding="utf-8")
+                )
                 current = "/connections" if route == "/connections" else "/jobs"
                 link = f'href="{current}"'
                 header = header.replace(f"<a {link}", f'<a {link} aria-current="page"')
                 page = page.replace("<!-- header -->", header)
             nonce = secrets.token_urlsafe(24)
             page = page.replace("<script>", f'<script nonce="{nonce}">')
+            page = re.sub(r"@@(\w+)@@", lambda m: labels[m[1]], page)
+            if "<!-- copy -->" in page:
+                # After the labels, since a folder may hold "@@" in its name.
+                # The editor page is about one job, so it names no other's file.
+                found = jobs.copy_warnings(root, lang, gone=route == "/jobs")
+                warnings = "".join(f"<p>{html.escape(w)}</p>" for w in found)
+                page = page.replace(
+                    "<!-- copy -->",
+                    f'<div id="copyNotice" role="alert">{warnings}</div>'
+                    if warnings
+                    else "",
+                )
             self.reply(
-                re.sub(r"@@(\w+)@@", lambda m: labels[m[1]], page).encode(),
+                page.encode(),
                 "text/html",
                 nonce,
             )
@@ -1406,13 +1566,9 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             try:
                 body = read_body(self.headers, self.rfile)
             except OverflowError:
-                return self.reply(
-                    b'{"error":"Request too large"}', "application/json", status=413
-                )
+                return self.refuse("Request too large", 413)
             except (ValueError, RecursionError, TimeoutError):
-                return self.reply(
-                    b'{"error":"Invalid JSON request"}', "application/json", status=400
-                )
+                return self.refuse("Invalid JSON request", 400)
             try:
                 with (
                     operation_for(self.path, body),
@@ -1469,6 +1625,7 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                     if self.path == "/connections"
                     else str(exc)
                 }
+            localize_drafts(result, self.language())
             if result.get("error") in drafts.ERROR_CODES or self.path == "/draft_get":
                 # Editor-localized codes and opaque typed input must round-trip.
                 return self.reply(json.dumps(result).encode(), "application/json")
@@ -1480,6 +1637,18 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                     ].format(job=job)
                     for job, reason in result["skipped_downstream"].items()
                 ]
+            if (missed := result.get("not_run")) and missed["jobs"]:
+                words = strings(lang)
+                notes = [words["notRun"].format(jobs=", ".join(missed["jobs"]))]
+                if missed["by_hand"]:
+                    named = ", ".join(
+                        f"{x['job']} ({x['date']})" if x["date"] else x["job"]
+                        for x in missed["by_hand"]
+                    )
+                    notes.append(
+                        words["notRunOpen"].format(job=missed["failed"], jobs=named)
+                    )
+                result["skip_notes"] = [*result.get("skip_notes", []), *notes]
             if self.path == "/run" and result.get("runs"):
                 last = result["runs"][0]
                 for key, step in result.get("results", {}).items():
@@ -1503,6 +1672,9 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                             )
                         job["failure_reason"] = list_failure(reason, lang)
                         break
+                else:
+                    if (job.get("last") or {}).get("interrupted"):
+                        job["failure_reason"] = list_failure("Interrupted", lang)
             for item in (result.get("run") or {}).get("steps", {}).values():
                 if item.get("error"):
                     item["short_error"] = short_failure(item["error"], lang)
@@ -1515,10 +1687,10 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                     )
                 if item.get("error"):
                     item["short_error"] = short_failure(item["error"], lang)
-            sent = body.get("steps") if isinstance(body, dict) else None
+            sent = body.get("steps")
             names = {
                 key: step["name"]
-                for key, step in (sent or {}).items()
+                for key, step in (sent if isinstance(sent, dict) else {}).items()
                 if isinstance(step, dict) and step.get("name")
             }
             for item in [result, *result.get("results", {}).values()]:
@@ -1532,6 +1704,8 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                     item["summary"] = blocks(item, lang)
             if self.path == "/past":
                 for item in result.get("steps", {}).values():
+                    if item.get("error") == "Interrupted":
+                        item["status"] = "interrupted"
                     if item.get("error"):
                         item["error"] = translate_error(item["error"], lang)
             if "errors" in result:
@@ -1546,8 +1720,13 @@ def serve(path, port, root, lang=None, *, publish_port=None):
         browser_host = (
             "127.0.0.1" if publish_port == 80 else f"127.0.0.1:{browser_port}"
         )
-        print(f"http://{browser_host}/", flush=True)
         try:
+            # Inside, since a signal can arrive as soon as the address is out.
+            print(f"http://{browser_host}/", flush=True)
             server.serve_forever()
         except KeyboardInterrupt:
             return
+        except SystemExit as stop:  # A signal, raised by the command line.
+            global _leaving
+            _leaving = stop.code
+            raise

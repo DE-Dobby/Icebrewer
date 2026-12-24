@@ -196,7 +196,7 @@ def test_screen_filters(tmp_path, condition, kinds):
 
 
 @pytest.mark.parametrize(
-    "rule", ['{values: {t: ["$run_date"]}}', '{range: {t: ["$run_date", null]}}']
+    "rule", ['{values: {t: ["$run_date"]}}', '{range: {t: [null, "$run_date"]}}']
 )
 def test_check_of_a_zoned_column_never_passes_quietly(tmp_path, rule):
     path = write(tmp_path, "Asia/Seoul", "{from: s, filter: id >= 0}", moments("UTC"))

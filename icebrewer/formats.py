@@ -32,6 +32,7 @@ CSV_TYPES = {
     "date": pa.date32(),
 }
 COMPRESSED = {".gz", ".zst", ".bz2", ".xz"}
+DOCUMENTS = (".md", ".markdown", ".txt", ".pdf")
 
 
 def extensions(name):
@@ -121,6 +122,36 @@ def precise(value):
     )
 
 
+def rounded(value):
+    """Whether the shortest text of the nearest double is another number."""
+    return value.is_finite() and Decimal(repr(float(value))) != value
+
+
+def finite(token):
+    try:
+        return Decimal(token.strip()).is_finite()
+    except InvalidOperation:
+        return False
+
+
+# The words which a CSV column of numbers or dates reads as a missing value.
+MISSING = pa.array(arrow_csv.ConvertOptions().null_values, pa.string())
+
+
+def without_missing(column):
+    """``column`` with those words as None."""
+    return pc.if_else(
+        pc.is_in(column, value_set=MISSING), pa.scalar(None, pa.string()), column
+    )
+
+
+def only_missing(column):
+    """Whether a text column holds nothing but those words and empty fields."""
+    # is_in says False for a null, which is missing already.
+    found = pc.is_in(column.drop_null(), value_set=MISSING)
+    return pc.all(found).as_py() is not False
+
+
 def exact_numbers(tokens, name, *, required=False):
     """Use a common base-ten scale, falling back to the untouched tokens."""
     try:
@@ -138,10 +169,34 @@ def exact_numbers(tokens, name, *, required=False):
     except (InvalidOperation, ValueError, OverflowError, pa.ArrowInvalid):
         pass
     if required:
+        if not all(v is None or finite(v) for v in tokens):
+            raise ValueError(
+                f"Column {name} has a value which is not a number. "
+                "Set types: text or correct the value"
+            )
         raise ValueError(
             f"Column {name} exceeds decimal range. Use types: text or reduce the precision to 38 digits"
         )
     return pa.array(tokens, type=pa.string())
+
+
+NONFINITE = ("nan", "inf", "-inf")
+
+
+def json_kind(value):
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (Number, int, float)):
+        return "number"
+    return type(value).__name__ if not isinstance(value, str) else "text"
+
+
+def mixed(name, kinds):
+    if "number" in kinds:
+        return ValueError(
+            f"Column {name} mixes numbers and other JSON types. Use one type"
+        )
+    return ValueError(f"Column {name} mixes JSON types. Use one type in every row")
 
 
 def json_values(values, name):
@@ -150,6 +205,12 @@ def json_values(values, name):
     present = [v for v in values if v is not None]
     if not present:
         return values
+    kinds = {json_kind(v) for v in present}
+    if kinds == {"number", "text"}:
+        if any(type(v) is str and v not in NONFINITE for v in present):
+            raise mixed(name, kinds)
+    elif len(kinds) > 1:
+        raise mixed(name, kinds)
     if all(isinstance(v, dict) for v in present):
         for key in dict.fromkeys(k for v in present for k in v):
             items = json_values([v.get(key) for v in present], name + "." + key)
@@ -159,13 +220,11 @@ def json_values(values, name):
         flat = iter(json_values([item for v in present for item in v], name))
         for row in present:
             row[:] = islice(flat, len(row))
-    elif any(type(v) in (Number, int, float) for v in present) and any(
-        type(v) is str and v in ("nan", "inf", "-inf") for v in present
-    ):
+    elif kinds == {"number", "text"}:
         # JSONL exports quote non-finite values. Keep all-string columns literal.
         if not all(
             (type(v) in (Number, int) and Decimal(str(float(v))) == Decimal(str(v)))
-            or (type(v) is str and v in ("nan", "inf", "-inf"))
+            or (type(v) is str and v in NONFINITE)
             for v in present
         ):
             raise ValueError(
@@ -173,14 +232,16 @@ def json_values(values, name):
             )
         return [None if v is None else float(v) for v in values]
     elif any(isinstance(v, Number) for v in present):
-        if not all(type(v) in (Number, int) for v in present):
+        # A float here is NaN or Infinity written without quotes.
+        if not all(type(v) in (Number, int, float) for v in present):
             raise ValueError(
                 f"Column {name} mixes numbers and other JSON types. Use one type"
             )
         if all(
             type(v) is int
             or (
-                len(v) <= 20
+                type(v) is Number
+                and len(v) <= 20
                 and re.fullmatch(r"-?[0-9]+", v)
                 and -(2**63) <= int(v) < 2**63
             )
@@ -238,13 +299,31 @@ def json_table(text, limit):
     return pa.table({k: json_values([row.get(k) for row in rows], k) for k in names})
 
 
-def csv_table(data, header, delimiter, types=None, text_columns=()):
+def read_csv(data, *, read_options, **options):
+    """Arrow reads in blocks and a row has to fit in two of them."""
+    while True:
+        try:
+            return arrow_csv.read_csv(
+                pa.BufferReader(data), read_options=read_options, **options
+            )
+        except pa.ArrowInvalid as exc:
+            size = read_options.block_size
+            if "straddling" not in str(exc) or size >= min(len(data), 2**30):
+                raise
+            memory.check()
+            # Kept for the later reads of the same bytes.
+            read_options.block_size = min(size * 8, 2**30)
+
+
+def csv_table(data, header, delimiter, types=None, text_columns=(), **kinds):
     try:
-        return _csv_table(data, header, delimiter, types, text_columns)
+        return _csv_table(data, header, delimiter, types, text_columns, **kinds)
     except pa.ArrowInvalid as exc:
         if "CSV parse error" not in str(exc):
             raise
         # On error only, count physical lines including quoted newlines.
+        # A field of any length is no quoting mistake.
+        csv.field_size_limit(2**31 - 1)
         rows = csv.reader(
             io.TextIOWrapper(io.BytesIO(data), encoding="utf-8-sig", newline=""),
             delimiter=delimiter,
@@ -272,12 +351,41 @@ def csv_table(data, header, delimiter, types=None, text_columns=()):
         raise
 
 
-def identifier(column, *, overflow=True):
+def matching(column, pattern):
+    """Whether a whole value, apart from padding, is spelled like ``pattern``."""
+    return pc.any(
+        pc.match_substring_regex(column, rf"^[ \t]*(?:{pattern})[ \t]*$")
+    ).as_py()
+
+
+# Every spelling which identifier() cares about begins like this: a zero before
+# a digit or x, a plus sign, digits before an exponent or 19 digits.
+MAYBE_IDENTIFIER = r"^[ \t]*(?:[+-]?0[0-9xX]|\+[0-9]|[0-9]+[eE]|-?[0-9]{19})"
+
+
+def identifier(column, *, overflow=True, spelled=True, fractions=False):
+    """Whether a number would lose the characters of a code in this column.
+
+    ``spelled`` covers what a declared number type accepts: hexadecimal,
+    zeros before a fraction and a whole number with an exponent. ``fractions``
+    says that the column holds numbers, so an exponent belongs to one.
+    """
+    # One cheap look first. Almost every column of numbers ends here.
+    if not pc.any(pc.match_substring_regex(column, MAYBE_IDENTIFIER)).as_py():
+        return False
     # Match tokens, not substrings of decimals, dates or quoted descriptions.
-    if pc.any(
-        pc.match_substring_regex(column, r"^[ \t]*([+-]?0[0-9]+|\+[0-9]+)[ \t]*$")
-    ).as_py():
+    if matching(column, r"[+-]?0[0-9]+|\+[0-9]+"):
         return True
+    if spelled:
+        if matching(column, r"-?0[xX][0-9a-fA-F]+|[+-]?0[0-9]+(\.[0-9]*|(\.[0-9]*)?[eE][+-]?[0-9]+)"):
+            return True
+        # 12E3 is a code. A column which also has fractions holds numbers.
+        if (
+            not fractions
+            and matching(column, r"[0-9]+[eE][0-9]+")
+            and not pc.any(pc.match_substring(column, ".")).as_py()
+        ):
+            return True
     if not overflow:
         return False
     long = pc.filter(
@@ -297,11 +405,17 @@ def identifier(column, *, overflow=True):
 def possible_identifiers(data, delimiter, schema):
     # A conservative byte filter avoids a second parse of ordinary integer
     # files. Overflow infers a float. Quotes and padding count as boundaries.
-    if b"+" in data or any(pa.types.is_floating(f.type) for f in schema):
+    if any(pa.types.is_floating(f.type) for f in schema) or b"+" in data:
         return True
     boundaries = delimiter.encode() + b'"\r\t -'
     normalized = data.translate(bytes.maketrans(boundaries, b"\n" * len(boundaries)))
-    return data.startswith(b"0") or re.search(rb"\n0[0-9]", normalized)
+    return (
+        data.startswith(b"0")
+        or data.removeprefix(codecs.BOM_UTF8)[:2] in (b"0x", b"0X")
+        or re.search(rb"\n0[0-9xX]", normalized)
+        # Such a delimiter is translated away from the start of a 0x value.
+        or (delimiter in "0xX" and (b"0x" in data or b"0X" in data))
+    )
 
 
 def validate_quotes(data, delimiter):
@@ -329,7 +443,80 @@ def validate_quotes(data, delimiter):
         )
 
 
-def _csv_table(data, header, delimiter, types=None, text_columns=()):
+def finer(name):
+    return ValueError(
+        f"Column {name} has timestamps finer than a microsecond. Set types: text or reduce the precision"
+    )
+
+
+# A date, a time of day or both, as Arrow reads them.
+CLOCK = r"[0-9]{2}(:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?)?"
+ZONE = r"(Z|[+-][0-9]{2}(:?[0-9]{2})?)"
+DAY_OR_TIMESTAMP = rf"^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}([ T]{CLOCK}{ZONE}?)?$"
+
+
+def fraction_times(column, name):
+    """Times with fractions which Arrow has left as text, or None.
+
+    Arrow tries them in nanoseconds, which only reach 1677 to 2262."""
+
+    def every(values, pattern):
+        return pc.all(pc.match_substring_regex(values, pattern)).as_py()
+
+    if not pc.any(pc.match_substring_regex(column, r":[0-9]{2}\.[0-9]")).as_py():
+        return None
+    values = without_missing(column)
+    clock = every(values, rf"^{CLOCK}$")
+    if not clock and not every(values, DAY_OR_TIMESTAMP):
+        return None
+    values = pc.replace_substring_regex(
+        values, r"(\.[0-9]{6})0+($|Z|[+-])", r"\1\2"
+    )
+    if pc.any(pc.match_substring_regex(values, r"\.[0-9]{7}")).as_py():
+        raise finer(name)
+    try:
+        if clock:
+            days = pc.binary_join_element_wise("1970-01-01", values, " ")
+            return days.cast(pa.timestamp("us")).cast(pa.time64("us"))
+        zoned = pc.match_substring_regex(values, rf"[ T][0-9:.]+{ZONE}$")
+        low, high = pc.min_max(zoned).values()
+        if low != high:
+            return None
+        return values.cast(pa.timestamp("us", "UTC" if high.as_py() else None))
+    except pa.ArrowInvalid:
+        return None
+
+
+def check_years(table):
+    """Python and most tools know the years 1 to 9999 only."""
+    for field in table.schema:
+        if not (pa.types.is_date(field.type) or pa.types.is_timestamp(field.type)):
+            continue
+        kind = pa.int32() if pa.types.is_date32(field.type) else pa.int64()
+        low, high = pc.min_max(table[field.name].cast(kind)).values()
+        if not low.is_valid:
+            continue
+        # The first and last value which datetime holds, in the column's unit.
+        day = 1
+        if not pa.types.is_date(field.type):
+            day = 86400 * 1000 ** ("s", "ms", "us", "ns").index(field.type.unit)
+        if low.as_py() < -719162 * day or high.as_py() >= 2932897 * day:
+            raise ValueError(
+                f"Column {field.name} has a date before year 1 or after 9999. "
+                "Set types: text or correct the value"
+            )
+
+
+def _csv_table(
+    data,
+    header,
+    delimiter,
+    types=None,
+    text_columns=(),
+    *,
+    number_columns=(),
+    typed_columns=(),
+):
     validate_quotes(data, delimiter)
     # Ignore padding before a header. Without a header the first physical
     # line is data, even if it is the only line and has no characters.
@@ -338,6 +525,11 @@ def _csv_table(data, header, delimiter, types=None, text_columns=()):
     only_blanks = (
         not header and data.startswith((b"\n", b"\r")) and not data.strip(b"\r\n")
     )
+    # Arrow takes an empty last field of an unfinished line for a quoted one,
+    # and reads no columns from a file which is a single unfinished line.
+    if data and not data.endswith((b"\n", b"\r")):
+        memory.check(extra_bytes=len(data))
+        data += b"\n"
     options = dict(
         read_options=arrow_csv.ReadOptions(autogenerate_column_names=not header),
         parse_options=arrow_csv.ParseOptions(
@@ -350,9 +542,7 @@ def _csv_table(data, header, delimiter, types=None, text_columns=()):
     forced = {name: pa.string() for name in text_columns}
     forced.update({k: CSV_TYPES[v] for k, v in (types or {}).items()})
     convert = arrow_csv.ConvertOptions(column_types=forced)
-    table = arrow_csv.read_csv(
-        pa.BufferReader(data), convert_options=convert, **options
-    )
+    table = read_csv(data, convert_options=convert, **options)
     for i, name in enumerate(table.column_names, 1):
         if not name.strip():
             raise ValueError(f"Empty CSV header at column {i}. Give the column a name")
@@ -371,9 +561,7 @@ def _csv_table(data, header, delimiter, types=None, text_columns=()):
     ):
         # A blank record in a single-column export is one missing field.
         options["parse_options"].ignore_empty_lines = False
-        table = arrow_csv.read_csv(
-            pa.BufferReader(data), convert_options=convert, **options
-        )
+        table = read_csv(data, convert_options=convert, **options)
     if not len(table):
         for name, kind in (types or {}).items():
             if kind == "decimal":
@@ -392,8 +580,8 @@ def _csv_table(data, header, delimiter, types=None, text_columns=()):
     ]
     if numeric and possible_identifiers(data, delimiter, table.schema):
         memory.check()
-        tokens = arrow_csv.read_csv(
-            pa.BufferReader(data),
+        tokens = read_csv(
+            data,
             **options,
             convert_options=arrow_csv.ConvertOptions(
                 include_columns=numeric,
@@ -401,7 +589,11 @@ def _csv_table(data, header, delimiter, types=None, text_columns=()):
             ),
         )
         for name in numeric:
-            if identifier(tokens[name]):
+            if identifier(
+                tokens[name],
+                spelled=name not in (types or {}),
+                fractions=name in number_columns,
+            ):
                 if name in (types or {}):
                     raise ValueError(
                         f"Column {name} contains identifiers. Set types: {{{name}: text}}"
@@ -414,11 +606,12 @@ def _csv_table(data, header, delimiter, types=None, text_columns=()):
                 # Short fractions round-trip normally. Only inspect long
                 # or scientific spellings in Python.
                 suspect = pc.filter(raw, pc.match_substring_regex(raw, r".{16}|[eE]"))
-                if any(precise(Decimal(v.as_py())) for v in suspect):
-                    if name in (types or {}):
+                if name in (types or {}):
+                    if any(rounded(Decimal(v.as_py())) for v in suspect):
                         raise ValueError(
                             f"Column {name} loses precision as float. Set types: decimal or text"
                         )
+                elif any(precise(Decimal(v.as_py())) for v in suspect):
                     table = table.set_column(
                         table.schema.get_field_index(name),
                         name,
@@ -438,9 +631,7 @@ def _csv_table(data, header, delimiter, types=None, text_columns=()):
             try:
                 converted = column.cast(unit, safe=True)
             except pa.ArrowInvalid:
-                raise ValueError(
-                    f"Column {field.name} has timestamps finer than a microsecond. Set types: text or reduce the precision"
-                ) from None
+                raise finer(field.name) from None
             table = table.set_column(i, field.with_type(unit), converted)
         elif pa.types.is_string(field.type):
             chunks = []
@@ -468,8 +659,8 @@ def _csv_table(data, header, delimiter, types=None, text_columns=()):
     if retry:
         memory.check()
         # Only the CSV tokenizer can distinguish a missing field from "".
-        columns = arrow_csv.read_csv(
-            pa.BufferReader(data),
+        columns = read_csv(
+            data,
             convert_options=arrow_csv.ConvertOptions(
                 include_columns=retry,
                 column_types={k: pa.string() for k in retry},
@@ -485,16 +676,43 @@ def _csv_table(data, header, delimiter, types=None, text_columns=()):
                 table = table.set_column(
                     table.schema.get_field_index(name), name, column
                 )
+    # A time has a colon. Most files and columns have none.
+    timed = b":" in data
+    for i, field in enumerate(table.schema):
+        if (
+            timed
+            and pa.types.is_string(field.type)
+            and field.name not in forced
+            and pc.any(pc.match_substring(table.column(i), ":")).as_py()
+        ):
+            times = fraction_times(table.column(i), field.name)
+            if times is not None:
+                table = table.set_column(i, field.with_type(times.type), times)
+    # Beside a table column which holds no text, NA and its kin mark a missing
+    # value, as they do among the numbers or dates of one file.
+    for i, field in enumerate(table.schema):
+        if (
+            field.name in typed_columns
+            and field.name not in forced
+            and pa.types.is_string(field.type)
+            and only_missing(table.column(i))
+        ):
+            table = table.set_column(
+                i, field.with_type(pa.null()), pa.nulls(len(table))
+            )
+    check_years(table)
     for name, kind in (types or {}).items():
         if kind == "decimal":
-            if identifier(table[name], overflow=False):
+            if identifier(table[name], overflow=False, spelled=False):
                 raise ValueError(
                     f"Column {name} contains identifiers. Set types: {{{name}: text}}"
                 )
             table = table.set_column(
                 table.schema.get_field_index(name),
                 name,
-                exact_numbers(table[name].to_pylist(), name, required=True),
+                exact_numbers(
+                    without_missing(table[name]).to_pylist(), name, required=True
+                ),
             )
     return table
 
@@ -526,7 +744,125 @@ def payload(path, fingerprints=None):
     return raw
 
 
-def read_file(
+def stored_type(dtype):
+    """The type under which a table stores times of this Arrow type."""
+    t = pa.types
+    if t.is_time(dtype):
+        return pa.time64("us")
+    if t.is_timestamp(dtype) and dtype.unit == "ns":
+        return pa.timestamp("us", dtype.tz)
+
+    def child(field):
+        return field.with_type(stored_type(field.type))
+
+    if t.is_struct(dtype):
+        return pa.struct([child(f) for f in dtype])
+    if t.is_list(dtype):
+        return pa.list_(child(dtype.value_field))
+    if t.is_large_list(dtype):
+        return pa.large_list(child(dtype.value_field))
+    if t.is_fixed_size_list(dtype):
+        return pa.list_(child(dtype.value_field), dtype.list_size)
+    if t.is_map(dtype):
+        return pa.map_(child(dtype.key_field), child(dtype.item_field))
+    return dtype
+
+
+def microseconds(data):
+    """Tables hold times in microseconds. Narrow what loses nothing.
+
+    A column which would lose digits stays as it is, for SQL to cut them."""
+    for i, field in enumerate(data.schema):
+        dtype = stored_type(field.type)
+        if dtype == field.type:
+            continue
+        try:
+            column = data.column(i).cast(dtype, safe=True)
+        except pa.ArrowInvalid:
+            continue
+        data = data.set_column(i, field.with_type(dtype), column)
+    return data
+
+
+def parquet_table(file, limit, columns=None):
+    schema = file.schema_arrow
+    if columns is not None:
+        schema = pa.schema([schema.field(name) for name in columns])
+    if limit:
+        batch = next(file.iter_batches(batch_size=limit, columns=columns), None)
+        return (
+            pa.Table.from_batches([batch]) if batch is not None else schema.empty_table()
+        )
+    # Fixed-width columns require at least this many bytes decoded.
+    width = sum(
+        field.type.byte_width
+        for field in schema
+        if pa.types.is_integer(field.type) or pa.types.is_floating(field.type)
+    )
+    fixed = file.metadata.num_rows * width
+    headroom = memory.check(extra_bytes=fixed)
+    # With little room for decoding, collect progressively so a single read
+    # cannot expand every row group before a check.
+    if headroom is not None and headroom < 4 * max(fixed, file.metadata.num_rows * 8):
+        batches = []
+        for batch in file.iter_batches(columns=columns):
+            batches.append(batch)
+            memory.check()
+        return pa.Table.from_batches(batches, schema=schema)
+    return file.read(columns=columns)
+
+
+def read_parquet(source, limit):
+    """Read INT96 times in microseconds. In nanoseconds, which Arrow takes
+    for them, a year outside 1677 to 2262 turns into another time."""
+    file = parquet.ParquetFile(source, coerce_int96_timestamp_unit="us")
+    memory.check()
+    table = parquet_table(file, limit)
+    paths = [
+        file.schema.column(i).path
+        for i in range(len(file.schema))
+        if file.schema.column(i).physical_type == "INT96"
+    ]
+    if not paths:
+        return table
+    names = [
+        name
+        for name in file.schema_arrow.names
+        if any(path == name or path.startswith(name + ".") for path in paths)
+    ]
+    if hasattr(source, "seek"):
+        source.seek(0)
+    nanos = parquet_table(parquet.ParquetFile(source), limit, names)
+    for name in names:
+        i = table.schema.get_field_index(name)
+        exact = nanos.column(name)
+        if table.column(i).cast(exact.type, safe=False).equals(exact):
+            continue
+        try:
+            table.column(i).cast(exact.type, safe=True)
+        except pa.ArrowInvalid:
+            raise ValueError(
+                f"Column {name} has times finer than a microsecond outside 1677 "
+                "to 2262. Write the source with microseconds"
+            ) from None
+        table = table.set_column(i, nanos.schema.field(name), exact)
+    return table
+
+
+def read_file(path, limit=None, **options):
+    from .step_keys import unviewed
+
+    table = microseconds(parse_file(path, limit, **options))
+    # A Parquet file can name view types, which Arrow cannot take rows from.
+    for i, field in enumerate(table.schema):
+        if (plain := unviewed(field.type)) != field.type:
+            table = table.set_column(
+                i, field.with_type(plain), table.column(i).cast(plain)
+            )
+    return table
+
+
+def parse_file(
     path,
     limit=None,
     *,
@@ -535,6 +871,8 @@ def read_file(
     header=True,
     types=None,
     text_columns=(),
+    number_columns=(),
+    typed_columns=(),
     fingerprints=None,
 ):
     kind, compression = extensions(path)
@@ -561,7 +899,15 @@ def read_file(
             raw = text.encode()
         del text
         memory.check()
-        table = csv_table(raw, header, delimiter, types, text_columns)
+        table = csv_table(
+            raw,
+            header,
+            delimiter,
+            types,
+            text_columns,
+            number_columns=number_columns,
+            typed_columns=typed_columns,
+        )
         return table if limit is None else table.slice(0, limit)
     if compression or kind not in (".parquet", ".avro", ".orc"):
         raise ValueError("Expected CSV, JSON, JSONL, Parquet, Avro or ORC")
@@ -580,34 +926,7 @@ def read_file(
             fingerprints[str(path)] = hashlib.sha256(raw).hexdigest()
         source = io.BytesIO(raw)
     if kind == ".parquet":
-        file = parquet.ParquetFile(source)
-        memory.check()
-        if not limit:
-            # Fixed-width columns require at least this many bytes decoded.
-            width = sum(
-                field.type.byte_width
-                for field in file.schema_arrow
-                if pa.types.is_integer(field.type) or pa.types.is_floating(field.type)
-            )
-            fixed = file.metadata.num_rows * width
-            headroom = memory.check(extra_bytes=fixed)
-            # With little room for decoding, collect progressively so a
-            # single read cannot expand every row group before a check.
-            if headroom is not None and headroom < 4 * max(
-                fixed, file.metadata.num_rows * 8
-            ):
-                batches = []
-                for batch in file.iter_batches():
-                    batches.append(batch)
-                    memory.check()
-                return pa.Table.from_batches(batches, schema=file.schema_arrow)
-            return file.read()
-        batch = next(file.iter_batches(batch_size=limit), None)
-        return (
-            pa.Table.from_batches([batch])
-            if batch is not None
-            else file.schema_arrow.empty_table()
-        )
+        return read_parquet(source, limit)
     if kind == ".orc":
         file = orc.ORCFile(source)
         memory.check()
@@ -623,14 +942,6 @@ def read_file(
                 if not limit:
                     break
             table = pa.Table.from_batches(batches, schema=file.schema)
-        # ORC reports ns even for microsecond data. Iceberg v2 uses us.
-        # Arrow's safe cast rejects any nonzero sub-microsecond digits.
-        for i, field in enumerate(table.schema):
-            if pa.types.is_timestamp(field.type) and field.type.unit == "ns":
-                unit = pa.timestamp("us", tz=field.type.tz)
-                table = table.set_column(
-                    i, field.with_type(unit), table.column(i).cast(unit, safe=True)
-                )
         return table
     from .avro import read_avro
 

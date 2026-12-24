@@ -1,4 +1,6 @@
+import _thread
 import argparse
+import codecs
 import errno
 import io
 import json
@@ -7,17 +9,173 @@ import shlex
 import signal
 import sys
 import threading
-from contextlib import nullcontext, redirect_stdout
-from importlib.metadata import version
-from pathlib import Path
+import time
 
-from . import connections, database, jobs, memory, notify, preview, storage
-from .i18n import display, language, strings, translate_error
-from .state import state_path
+# The first process of a container ignores a signal it has no handler for, and
+# the modules below take a while to load. Nothing has started until then.
+# A program which imports this and has set its own handler keeps it.
+if (
+    os.getpid() == 1
+    and threading.current_thread() is threading.main_thread()
+    and signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+):
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(128 + signal.SIGTERM))
+# Ctrl+C while they load ends the command without a traceback, as SIGTERM does.
+if (
+    os.path.basename(sys.argv[0]) == "icebrewer"
+    and threading.current_thread() is threading.main_thread()
+    and signal.getsignal(signal.SIGINT) is signal.default_int_handler
+):
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+from contextlib import contextmanager, nullcontext, redirect_stdout  # noqa: E402
+from importlib.metadata import version  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from .i18n import (  # noqa: E402
+    RESUME_REASONS,
+    display,
+    language,
+    strings,
+    step_names,
+    translate_error,
+)
+from .state import StoreError, state_path  # noqa: E402
+
+
+def unusable_profile_file():
+    """Why PyIceberg cannot read its file, as the key of a sentence and its
+    values. Nothing of the file is in them: a parser quotes the line it stops
+    at, which can hold a password."""
+    import strictyaml
+
+    # The folders PyIceberg looks in, in its order.
+    for folder in (
+        os.environ.get("PYICEBERG_HOME"),
+        os.path.expanduser("~"),
+        os.getcwd(),
+    ):
+        path = os.path.join(folder or "", ".pyiceberg.yaml")
+        if not folder or not os.path.isfile(path):
+            continue
+        try:
+            settings = strictyaml.load(Path(path).read_text(encoding="utf-8")).data
+        except OSError:
+            return "profileUnreadable", {"file": path}
+        except UnicodeError:
+            return "profileNotUtf8", {"file": path}
+        except Exception as exc:
+            mark = getattr(exc, "problem_mark", None)
+            if mark is None:
+                return "profileNoMapping", {"file": path}
+            return "profileBadLine", {"file": path, "line": mark.line + 1}
+        if not isinstance(settings, dict):
+            return "profileNoMapping", {"file": path}
+        if settings:
+            return None
+
+
+# PyIceberg reads its file while these load.
+try:
+    from . import (  # noqa: E402
+        connections,
+        database,
+        jobs,
+        memory,
+        notify,
+        preview,
+        storage,
+    )
+except Exception:
+    problem = unusable_profile_file()
+    if problem is None:
+        raise
+    key, values = problem
+    if "--json" in sys.argv:
+        print(json.dumps({"error": strings("en")[key].format(**values)}))
+    else:
+        early = argparse.ArgumentParser(add_help=False)
+        early.add_argument("--lang", choices=("en", "ko"))
+        lang = language(early.parse_known_args()[0].lang)
+        print(strings(lang)[key].format(**values), file=sys.stderr)
+    raise SystemExit(1) from None
 
 
 def target(value):
-    return Path(value) if value.endswith((".yaml", ".yml")) else value
+    return Path(value) if value.lower().endswith((".yaml", ".yml")) else value
+
+
+def show_every_character():
+    """A character the terminal cannot show is replaced, so that printing a
+    name or a sentence never fails a run which went well."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            reconfigure(errors="replace")
+
+
+class Output:
+    """Standard output or error whose reader may leave, as in "| head -1"."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+    def write(self, text):
+        try:
+            return self.stream.write(text)
+        except BrokenPipeError:
+            self.discard()
+            return len(text)
+
+    def flush(self):
+        try:
+            self.stream.flush()
+        except BrokenPipeError:
+            self.discard()
+
+    def discard(self):
+        """Send the rest nowhere. The command goes on and keeps its status."""
+        nowhere = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(nowhere, self.stream.fileno())
+        os.close(nowhere)
+
+
+@contextmanager
+def readers_may_leave():
+    streams = sys.stdout, sys.stderr
+    # One which was closed before the start, as by ">&-", is None and stays so.
+    sys.stdout, sys.stderr = (s if s is None else Output(s) for s in streams)
+    try:
+        yield
+    finally:
+        try:
+            # Here, not when Python ends, where nothing handles a closed pipe.
+            for stream in (sys.stdout, sys.stderr):
+                if stream is not None:
+                    stream.flush()
+        finally:
+            sys.stdout, sys.stderr = streams
+
+
+def print_json(value):
+    """A report for another program. Where the output is not UTF-8, the
+    characters are escaped, so that none is replaced and the report is exact."""
+    from .server import clean
+
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    ascii_only = codecs.lookup(encoding).name != "utf-8"
+    print(json.dumps(clean(value), default=str, ensure_ascii=ascii_only))
+
+
+def command(args):
+    """The start of a command line for this project, to copy."""
+    cmd = ["icebrewer"]
+    if args.root.resolve() != Path.cwd():
+        cmd.extend(["--root", str(args.root)])
+    return cmd
 
 
 def dispatch(args):
@@ -84,14 +242,35 @@ def dispatch(args):
             )
         return serve(path, args.port, root, args.lang)
     if cmd == "apply":
-        return jobs.apply(root, args.file, args.name, date=args.date)
+        replaced = []
+        result = jobs.apply(
+            root,
+            args.file,
+            args.name,
+            date=args.date,
+            on_replace=lambda job, old: replaced.append((job, old)),
+        )
+        # On stderr, so that the answer on stdout is the same word every day.
+        for job, old in replaced:
+            said = strings(args.lang)
+            words = said["jobReplaced"].format(job=job, path=old)
+            print(f"{said['warning']}: {words}", file=sys.stderr)
+        return result
     if cmd == "delete":
         jobs.delete(root, args.job)
         return args.job
     if cmd == "list":
         return jobs.listing(root)
     if cmd == "logs":
-        return jobs.logs(root, args.job, args.run_id)
+        rows = jobs.logs(root, args.job, args.run_id)
+        if not rows:
+            if args.run_id and jobs.logs(root, args.job, latest=True):
+                raise ValueError(f"Unknown run {args.run_id} for {args.job}")
+            # A job which was applied and never ran has an empty history.
+            jobs.lookup(root, args.job)
+            if args.run_id:
+                raise ValueError(f"Unknown run {args.run_id} for {args.job}")
+        return rows
     if cmd == "export":
         from .export import export_file
 
@@ -110,7 +289,8 @@ def dispatch(args):
                 "snapshot": str(s.snapshot_id),
                 "current": s == table.current_snapshot(),
                 "timestamp_ms": s.timestamp_ms,
-                "rows": s.summary.get("total-records"),
+                # Text as before, or null where delete files hide the count.
+                "rows": None if (n := storage.stored_rows(s)) is None else str(n),
                 "run_id": s.summary.get("run-id"),
             }
             for s in storage.published(table)
@@ -128,6 +308,8 @@ def dispatch(args):
                         target=job, path=candidate
                     )
                 )
+        for warning in jobs.copy_warnings(root, args.lang, job):
+            print(f"{strings(args.lang)['warning']}: {warning}", file=sys.stderr)
         return jobs.run(
             root,
             job,
@@ -138,9 +320,7 @@ def dispatch(args):
             date=args.date,
             parallel=args.parallel,
             on_repeat=lambda table: print(
-                f"경고 · {table}에 같은 파일 내용이 이미 추가됐어요. 다시 추가하면 행이 중복될 수 있어요."
-                if args.lang == "ko"
-                else f"Warning: {table} already received the same file content. Appending again may duplicate rows.",
+                strings(args.lang)["sameContent"].format(tables=table),
                 file=sys.stderr,
                 flush=True,
             ),
@@ -296,30 +476,67 @@ def build_parser(t, machine=False):
 
 
 def main():
+    with readers_may_leave():
+        return _interruptible()
+
+
+def _interruptible():
     if threading.current_thread() is not threading.main_thread():
         return _main()
-    stopped = False
+    stop = None
+    closing = False
+    quiet = threading.Lock()
+    target = threading.get_ident()
+
+    def insist(signum):
+        # Python drops an exception raised inside a weakref callback or a
+        # __del__, so send the signal again until the command starts to end.
+        while True:
+            time.sleep(0.1)
+            with quiet:
+                if closing:
+                    return
+                signal.pthread_kill(target, signum)
 
     def terminate(signum, frame):
-        nonlocal stopped
-        if not stopped:
-            stopped = True
+        nonlocal stop
+        if stop is None:
+            stop = SystemExit(128 + signum)
             jobs.request_stop()
-            raise SystemExit(128 + signum)
+            # Not threading.Thread, whose locks the interrupted code may hold.
+            _thread.start_new_thread(insist, (signum,))
+            raise stop
+        if closing:
+            return
+        error = sys.exception()
+        while error is not None:
+            if error is stop:  # Already unwinding. Leave the cleanup alone.
+                return
+            error = error.__context__
+        raise stop
 
     prior = {
         sig: signal.signal(sig, terminate) for sig in (signal.SIGTERM, signal.SIGINT)
     }
     try:
-        return _main()
+        try:
+            return _main()
+        finally:
+            closing = True
     finally:
-        if stopped:
+        with quiet:
+            closing = True
+        if stop is not None:
             jobs.stop()
         for sig, handler in prior.items():
             signal.signal(sig, handler)
+        if stop is not None:
+            # Also when the command went on and ended some other way.
+            raise stop
 
 
 def _main():
+    show_every_character()
     early = argparse.ArgumentParser(add_help=False)
     early.add_argument("--lang", choices=("en", "ko"))
     lang = language(early.parse_known_args()[0].lang)
@@ -329,7 +546,6 @@ def _main():
     parser = build_parser(t, machine)
     args = parser.parse_args()
     args.lang = lang
-    from .server import clean
 
     try:
         # PyIceberg prints a Rich table to stdout before raising on schema mismatch.
@@ -345,15 +561,43 @@ def _main():
             memory.override(getattr(args, "memory", None)),
         ):
             # A bad limit fails here, before a run that could offer to resume.
-            if args.command in ("ui", "run", "verify", "apply", "export") and (
-                args.memory is not None or "ICEBREWER_MEMORY" in os.environ
+            given = getattr(args, "memory", None) is not None or (
+                "ICEBREWER_MEMORY" in os.environ
+            )
+            # The saved limit too where the command is about to use it. The
+            # editor starts anyway, since that is where it is changed.
+            if args.command in ("run", "verify", "export") or (
+                given and args.command in ("ui", "apply")
             ):
-                memory.settings(args.root)
+                try:
+                    memory.settings(args.root)
+                except StoreError:
+                    raise
+                except ValueError as exc:
+                    if given:
+                        raise
+                    if args.command == "run":
+                        # Nobody may be watching, so the job still says it failed.
+                        jobs.notify_not_started(
+                            args.root.resolve(), target(args.target), args.date
+                        )
+                    raise ValueError(
+                        "The memory limit saved in .icebrewer/memory.txt cannot be "
+                        "used. Delete the file, change the limit in the editor or "
+                        "pass --memory auto"
+                    ) from exc
+            kept = os.getenv("ICEBREWER_KEEP_BYTES")
+            if args.command in ("run", "ui") and kept is not None:
+                try:
+                    int(kept)
+                except ValueError:
+                    # A warning, so that a job which runs today goes on running.
+                    print(f"{t['warning']}: {t['keepBytes']}", file=sys.stderr)
             result = dispatch(args)
         if result is None:
             return
         if args.json:
-            print(json.dumps(clean(result), default=str, ensure_ascii=False))
+            print_json(result)
         elif args.command == "connections":
             for item in result.get("items", []):
                 print(
@@ -381,6 +625,12 @@ def _main():
             )
         if hasattr(exc, "run_date"):
             report["run_date"] = exc.run_date
+        if job := getattr(exc, "downstream", None):
+            # Without the name, what follows reads as about the job asked for.
+            report["downstream_failed"] = job
+            if not args.json:
+                said = t["failedAfter"].format(job=job, target=args.target)
+                print(said, file=sys.stderr)
         if hasattr(exc, "loaded"):
             report.update(
                 status=exc.status,
@@ -411,8 +661,9 @@ def _main():
                     ("failed", "실패" if korean else "Failed"),
                     ("blocked", "시작하지 못한 단계" if korean else "Blocked"),
                 ):
+                    called = step_names(exc.steps)
                     names = [
-                        v.get("table") or exc.locations.get(k, k)
+                        v.get("table") or called.get(k) or exc.locations.get(k, k)
                         for k, v in exc.steps.items()
                         if v.get("status") == status
                     ]
@@ -424,9 +675,7 @@ def _main():
                         file=sys.stderr,
                     )
                 if exc.resume["available"]:
-                    cmd = ["icebrewer"]
-                    if args.root.resolve() != Path.cwd():
-                        cmd.extend(["--root", str(args.root)])
+                    cmd = command(args)
                     cmd.extend(["run", exc.resume_target or args.target, "--resume"])
                     if args.only:
                         cmd.append("--only")
@@ -436,14 +685,35 @@ def _main():
                         file=sys.stderr,
                     )
                 else:
-                    print(
-                        "이어서 실행할 수 없음" if korean else "Resume unavailable",
-                        exc.resume["reason"],
-                        file=sys.stderr,
-                    )
+                    key = RESUME_REASONS[exc.resume["reason"]]
+                    print(t["cannotResume"], t[key], file=sys.stderr)
+        missed = getattr(exc, "not_run", None)
+        if missed and missed["jobs"]:
+            report["not_run"] = missed["jobs"]
+            commands = []
+            for item in missed["by_hand"]:
+                cmd = [*command(args), "run", item["job"]]
+                if item["date"]:
+                    cmd.extend(["--date", item["date"]])
+                if missed["transform_only"]:
+                    cmd.append("--transform-only")
+                commands.append(shlex.join(cmd))
+            report["not_run_commands"] = commands
         if args.json:
-            print(json.dumps(clean(report), default=str, ensure_ascii=False))
+            print_json(report)
             parser.exit(1)
+        if "not_run" in report:
+            failed = missed["failed"]
+            print(t["notRun"].format(jobs=", ".join(report["not_run"])), file=sys.stderr)
+            if commands := report["not_run_commands"]:
+                said = t["notRunByHand"].format(
+                    job=failed, commands=" ; ".join(commands)
+                )
+            else:
+                resume = getattr(exc, "resume", {}).get("available")
+                key = "notRunResume" if resume else "notRunAgain"
+                said = t[key].format(job=failed)
+            print(said, file=sys.stderr)
         if "steps" in report and (report["steps"] or report["memory"]):
             # Keep generated load and check IDs out of human failure reports.
             report["locations"] = getattr(exc, "locations", {})
@@ -454,14 +724,4 @@ def _main():
             and exc.errno == errno.EADDRINUSE
         ):
             parser.exit(1, t["busyPort"].format(port=args.port) + "\n")
-        if str(exc) == "source_changed":
-            parser.exit(
-                1,
-                (
-                    "원래 작업 파일과 입력을 사용하세요. 테이블을 다시 만들었다면 처음부터 실행하세요."
-                    if lang == "ko"
-                    else "The job file or input changed. Resume with the original job file and inputs. If a table was recreated, run from the start."
-                )
-                + "\n",
-            )
         parser.exit(1, translate_error(str(exc), lang) + "\n")

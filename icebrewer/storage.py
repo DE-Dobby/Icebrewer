@@ -2,7 +2,9 @@ import fcntl
 import json
 import os
 import re
+import warnings
 from contextlib import contextmanager
+from copy import copy
 from functools import partial
 from threading import RLock
 from uuid import uuid4
@@ -11,13 +13,17 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as parquet
 from pydantic import Field
+from sqlalchemy import event
 from sqlalchemy.engine import URL
+from sqlalchemy.exc import SQLAlchemyError
 from pyiceberg.catalog.rest import RestCatalog
 from pyiceberg.catalog.sql import SqlCatalog
+from pyiceberg.expressions import visitors
 from pyiceberg.exceptions import (
     AuthorizationExpiredError,
     BadRequestError,
     CommitFailedException,
+    ForbiddenError,
     OAuthError,
     RESTError,
     TableAlreadyExistsError,
@@ -37,11 +43,12 @@ from pyiceberg.table.update import (
     SetSnapshotRefUpdate,
 )
 from pyiceberg.table.update.snapshot import ManageSnapshots
+from pyiceberg.types import IntegerType
 from pyiceberg.utils.config import Config
 
-from . import connections, files, memory, replace_day, table_step, upsert
+from . import connections, files, formats, memory, replace_day, table_step, upsert
 from .i18n import strings
-from .state import state_path
+from .state import state_path, store_trouble
 
 
 def keep_nulls(rebuild):
@@ -63,6 +70,33 @@ ArrowProjectionVisitor.list = keep_nulls(ArrowProjectionVisitor.list)
 ArrowProjectionVisitor.map = keep_nulls(ArrowProjectionVisitor.map)
 
 
+def own_copy(judge):
+    """PyIceberg 0.12.0 asks one manifest filter from several threads while an
+    overwrite looks for the files it removes, and the filter keeps the manifest
+    it is judging on itself. One can be judged by another's partitions and left
+    out, and the load stops with "Missing required files to delete". Give each
+    question a filter of its own."""
+
+    def eval(self, manifest):
+        return judge(copy(self), manifest)
+
+    return eval
+
+
+# A later PyIceberg may be built otherwise. tests/test_upsert.py says so then.
+if judge := getattr(getattr(visitors, "_ManifestEvalVisitor", None), "eval", None):
+    visitors._ManifestEvalVisitor.eval = own_copy(judge)
+
+# PyIceberg overwrites a merge-on-read table by rewriting its files and warns
+# about that with a path of its own. The load is right.
+warnings.filterwarnings(
+    "ignore",
+    "Merge on read is not yet supported",
+    UserWarning,
+    r"pyiceberg\.table",
+)
+
+
 @contextmanager
 def catalog_lock(folder):
     """Serialize short catalog operations across workers, including first use.
@@ -81,6 +115,22 @@ def catalog_lock(folder):
 
 class LocalCatalog(SqlCatalog):
     lock_folder = None
+
+    def __init__(self, name, *, store=None, **properties):
+        """``store`` is the catalog file, named when it cannot be used."""
+        try:
+            super().__init__(name, **properties)
+        except SQLAlchemyError as exc:
+            if store and (failure := store_trouble(store, exc)):
+                raise failure from None
+            raise
+        if store:
+            # Also every later query. SQLAlchemy would add the statement.
+            event.listen(
+                self.engine,
+                "handle_error",
+                lambda context: store_trouble(store, context.original_exception),
+            )
 
     def commit_table(self, table, requirements, updates):
         # Validate the original snapshot requirements inside the lock. Never
@@ -122,6 +172,7 @@ def catalog(root):
     with catalog_lock(root):
         cat = LocalCatalog(
             "local",
+            store=root / "catalog.db",
             uri=URL.create(
                 "sqlite", database=str(root / "catalog.db"), query={"timeout": "30"}
             ),
@@ -140,7 +191,10 @@ def name(value):
     if not isinstance(value, str) or not re.fullmatch(
         r"[a-zA-Z_]\w*\.[a-zA-Z_]\w*", value
     ):
-        raise ValueError("Expected namespace.table")
+        raise ValueError(
+            "Expected namespace.table. Start each part with A-Z, a-z or _, "
+            "then use only letters, digits or _"
+        )
     for part in value.split("."):
         if len(part.encode()) > 255:
             raise ValueError(
@@ -292,6 +346,19 @@ def changes(summary):
     }
 
 
+def stored_rows(snapshot):
+    """The rows of a snapshot by its summary, or None where the summary cannot
+    tell: delete files of another engine remove rows which it still counts."""
+    summary = snapshot.summary
+    if not summary or any(
+        (summary.get(f"total-{kind}-deletes") or "0") != "0"
+        for kind in ("position", "equality")
+    ):
+        return None
+    total = summary.get("total-records")
+    return None if total is None else int(total)
+
+
 def fit_decimals(table):
     # AVG may use Decimal256 for guard digits even when every result fits
     # Iceberg. Do not lower the scale to squeeze in an oversized value.
@@ -312,12 +379,114 @@ def fit_decimals(table):
     return table
 
 
-def concrete_types(data, step):
+def held_as(dtype, column):
+    """``dtype`` with every type a table has no name for exchanged for one which
+    holds the same values. ``column`` is the type the table has there, if any."""
+    t = pa.types
+    if t.is_uint32(dtype) or t.is_uint64(dtype):
+        # A column made from uint32 before 0.1.1 is an int. Keep filling it.
+        return pa.int32() if isinstance(column, IntegerType) else pa.int64()
+
+    def child(field, below):
+        return field.with_type(held_as(field.type, below))
+
+    if t.is_struct(dtype):
+        below = {f.name: f.field_type for f in getattr(column, "fields", ())}
+        return pa.struct([child(f, below.get(f.name)) for f in dtype])
+    if t.is_list(dtype) or t.is_large_list(dtype) or t.is_fixed_size_list(dtype):
+        item = child(dtype.value_field, getattr(column, "element_type", None))
+        if t.is_large_list(dtype):
+            return pa.large_list(item)
+        return pa.list_(item, dtype.list_size if t.is_fixed_size_list(dtype) else -1)
+    if t.is_map(dtype):
+        return pa.map_(
+            child(dtype.key_field, getattr(column, "key_type", None)),
+            child(dtype.item_field, getattr(column, "value_type", None)),
+        )
+    return dtype
+
+
+def signed(data, schema):
+    """Give the columns, also inside lists, structs and maps, types a table has."""
+    for i, field in enumerate(data.schema):
+        column = None
+        if schema and field.name in schema.column_names:
+            column = schema.find_field(field.name).field_type
+        dtype = held_as(field.type, column)
+        if dtype == field.type:
+            continue
+        try:
+            values = data.column(i).cast(dtype, safe=True)
+        except pa.ArrowInvalid:
+            # Too large for an int column of the table: the type check says so.
+            dtype = held_as(field.type, None)
+            try:
+                values = data.column(i).cast(dtype, safe=True)
+            except pa.ArrowInvalid:
+                quoted = field.name.replace('"', '""')
+                raise ValueError(
+                    f"Column {field.name} has whole numbers above 9223372036854775807. "
+                    f"""Use CAST("{quoted}" AS DECIMAL(20,0)) in a SQL step"""
+                ) from None
+        data = data.set_column(i, field.with_type(dtype), values)
+    return data
+
+
+def untypable(dtype, path, new, element=False):
+    """Name the first nested field which a table cannot hold, and why."""
+    t = pa.types
+    if t.is_null(dtype):
+        return "missing", path
+    if t.is_struct(dtype):
+        # An existing table fills the fields of an empty object inside another,
+        # but not of one which is a list item.
+        if not dtype.num_fields and (new or element):
+            return "empty", path
+        for field in dtype:
+            if found := untypable(field.type, f"{path}.{field.name}", new):
+                return found
+    if t.is_list(dtype) or t.is_large_list(dtype) or t.is_fixed_size_list(dtype):
+        return untypable(dtype.value_type, path, new, element=True)
+    if t.is_map(dtype):
+        return untypable(dtype.key_type, path, new) or untypable(
+            dtype.item_type, path, new, element=True
+        )
+    return None
+
+
+def concrete_types(data, step, new):
     keys = upsert.keys(step) if step["mode"] == "upsert" else ()
+    # PyIceberg can be told to cut nanoseconds itself.
+    cuts = Config().get_bool(DOWNCAST_NS_TIMESTAMP_TO_US_ON_WRITE) or False
     for field in data.schema:
+        # microseconds() has left only what would lose digits.
+        if formats.stored_type(field.type) != field.type and not (
+            cuts and pa.types.is_timestamp(field.type)
+        ):
+            quoted = field.name.replace('"', '""')
+            raise ValueError(
+                f"Column {field.name} has times finer than a microsecond. Cut them "
+                f"""with date_trunc('microsecond', "{quoted}") in a SQL step, or """
+                "write the source with microseconds"
+            )
         if pa.types.is_null(field.type) and field.name not in keys:
             raise ValueError(
-                f"No type for column {field.name}. Set CSV types or use CAST in SQL"
+                f"No type for column {field.name}: it has no value in any row, so a "
+                f"new table cannot know its type. Set types: {{{field.name}: text}} for a CSV file or "
+                "a type under columns:, or skip the column"
+            )
+        if not pa.types.is_null(field.type) and (
+            found := untypable(field.type, field.name, new)
+        ):
+            kind, path = found
+            if kind == "missing":
+                raise ValueError(
+                    f"No type for column {path}, which has only missing values. "
+                    "Give it a value in at least one row, or skip the column"
+                )
+            raise ValueError(
+                f"Column {path} has only empty objects, which a table cannot store. "
+                "Add a field to them, or skip the column"
             )
 
 
@@ -335,6 +504,16 @@ def create_commit(table, tx):
         tx.commit_transaction()
     except (CommitFailedException, TableAlreadyExistsError) as exc:
         raise ValueError("Publication conflict: table created during staging") from exc
+
+
+def make_namespace(cat, namespace):
+    try:
+        cat.create_namespace_if_not_exists(namespace)
+    except ForbiddenError:
+        # A REST user may write tables here without the right to make
+        # namespaces, and is refused that before anyone looks whether it exists.
+        if not cat.namespace_exists(namespace):
+            raise
 
 
 def new_table(cat, target, schema, properties, extra):
@@ -369,6 +548,19 @@ def new_table(cat, target, schema, properties, extra):
     return staged, creation
 
 
+def refuse_view(cat, target):
+    """Say that a name is taken by a view. Without this the catalog only refuses
+    to create the table, which reads like another writer having made it."""
+    if isinstance(cat, SqlCatalog):
+        return
+    try:
+        found = cat.view_exists(target)
+    except Exception:  # noqa: BLE001 - a catalog need not know views
+        return
+    if found:
+        raise ValueError(f"{target} is a view, not a table. Choose another table name")
+
+
 def checked_commit(selection, commit):
     if selection:
         for inventory in selection.inventories:
@@ -376,7 +568,55 @@ def checked_commit(selection, commit):
     commit()
 
 
+def missing_data(name, table, exc):
+    """``exc``, or the sentence for it where it is a data file of this table."""
+    folder = table.location().removeprefix("file://") + "/data/"
+    if folder not in str(exc):
+        return exc
+    return FileNotFoundError(
+        f"Data files of table {name} are missing. Mount the original project at "
+        "the same absolute path or restore the missing files"
+    )
+
+
+@contextmanager
+def reading(name, table):
+    """Name the table whose data file is missing while it is read."""
+    try:
+        yield
+    except FileNotFoundError as exc:
+        raise missing_data(name, table, exc)
+
+
+@contextmanager
+def raw_columns(step):
+    """Add what can be done when a raw table refuses the columns of a source."""
+    try:
+        yield
+    except ValueError as exc:
+        if "_owner" not in step or isinstance(exc, memory.LimitExceeded):
+            raise
+        # The repair of an ordinary table casts in SQL, which a raw copy cannot.
+        said = re.sub(
+            r"Type mismatch for (.+?) expected (.+?) incoming ([^;]+)",
+            r"Column \1 is \2 in the raw table and \3 in the source",
+            str(exc),
+        )
+        kept = strings("en")["rawKeepsColumns"]
+        raise ValueError(f"{said}{kept}") from None
+
+
 def load(cat, step, data, run_id, sources, check, defer=None, report=None):
+    try:
+        return _load(cat, step, data, run_id, sources, check, defer, report)
+    except FileNotFoundError as exc:
+        target = step["table"]
+        if not cat.table_exists(target):
+            raise
+        raise missing_data(target, cat.load_table(target), exc)
+
+
+def _load(cat, step, data, run_id, sources, check, defer, report):
     target = name(step["table"])
     if not data.num_columns:
         raise ValueError(
@@ -392,6 +632,8 @@ def load(cat, step, data, run_id, sources, check, defer=None, report=None):
         raise ValueError("Publication conflict: raw table changed")
     if selection and exists != (selection.table is not None):
         raise ValueError("Publication conflict: target changed during file selection")
+    if not exists:
+        refuse_view(cat, target)
     if exists:
         table = (
             selection.table
@@ -399,11 +641,8 @@ def load(cat, step, data, run_id, sources, check, defer=None, report=None):
             else step.get("_base") or cat.load_table(target)
         )
         if run_id is not None and (
-            files.noop_key(run_id) in table.properties
-            or any(
-                s and s.summary and s.summary.get("run-id") == run_id
-                for s in published(table)
-            )
+            files.noop(table, run_id, step.get("_job")) is not None
+            or files.run_snapshot(table, run_id, step.get("_job")) is not None
         ):
             report["status"] = "already_loaded"
             if mode == "upsert":
@@ -418,12 +657,21 @@ def load(cat, step, data, run_id, sources, check, defer=None, report=None):
         check_warehouse(table)
         if mode == "create" and table.current_snapshot():
             raise ValueError("Table already exists")
-    data = table_step.shape(
-        step, memory.without_column_ids(data), table.schema() if exists else None
-    )
-    step["_shaped"] = data
-    data = fit_decimals(data)
-    concrete_types(data, step)
+    with raw_columns(step):
+        data = table_step.shape(
+            step, memory.without_column_ids(data), table.schema() if exists else None
+        )
+    data = fit_decimals(formats.microseconds(data))
+    try:
+        data = signed(data, table.schema() if exists else None)
+        step["_shaped"] = data
+        concrete_types(data, step, not exists)
+    except ValueError as exc:
+        if "_owner" not in step:
+            raise
+        # What these advise for a later step cannot reach the raw copy.
+        kept = strings("en")["rawAsItIs"]
+        raise ValueError(f"{exc}{kept}") from None
     if mode == "replace_date":
         replace_day.check_column(step, data, table if exists else None)
         # Validating a definition has no run and no rows to hold to a day.
@@ -433,19 +681,27 @@ def load(cat, step, data, run_id, sources, check, defer=None, report=None):
     if mode == "upsert":
         plan = upsert.plan(table if exists else None, step, data)
         report.update(plan.counts)
-        if run_id is None:
-            check(plan.full, True)
-            return plan.full
-    if exists and mode != "upsert":
-        upsert.check_types(
-            table.schema(),
-            data.schema,
-            format_version=table.metadata.format_version,
-            downcast_ns_timestamp_to_us=Config().get_bool(
-                DOWNCAST_NS_TIMESTAMP_TO_US_ON_WRITE
-            )
-            or False,
+    # PyIceberg writes no manifest of version 3. Say so in the preview too.
+    version = table.metadata.format_version if exists else 2
+    if version > 2 and (plan is None or plan.remove or len(plan.write)):
+        raise ValueError(
+            f"Table {target} is Iceberg format version {version}, which Icebrewer "
+            "reads but cannot write. Load into a new table"
         )
+    if plan and run_id is None:
+        check(plan.full, True)
+        return plan.full
+    if exists and mode != "upsert":
+        with raw_columns(step):
+            upsert.check_types(
+                table.schema(),
+                data.schema,
+                format_version=table.metadata.format_version,
+                downcast_ns_timestamp_to_us=Config().get_bool(
+                    DOWNCAST_NS_TIMESTAMP_TO_US_ON_WRITE
+                )
+                or False,
+            )
     options = step.get("table_options", {})
     if run_id is None:
         if not exists:
@@ -468,11 +724,18 @@ def load(cat, step, data, run_id, sources, check, defer=None, report=None):
             if folder and cat.table_exists(target):
                 raise ValueError("Publication conflict: table created during staging")
             # Staging needs the namespace. The table appears only at commit.
-            cat.create_namespace_if_not_exists(target.split(".")[0])
+            make_namespace(cat, target.split(".")[0])
             table, creation = new_table(cat, target, schema, properties, extra)
     memory.check()
     memory.track_outputs(table, target)
     base = table.current_snapshot()
+    held = None  # How many rows the table has before this load.
+    if base and mode in ("overwrite", "replace_date"):
+        held = stored_rows(base)
+        # Count beside position deletes. Equality deletes cannot be read.
+        if held is None and base.summary:
+            if (base.summary.get("total-equality-deletes") or "0") == "0":
+                held = table.scan().count()
     replaced = None
     if mode == "replace_date" and base:
         replaced = replace_day.plan(table, step, data)
@@ -498,6 +761,8 @@ def load(cat, step, data, run_id, sources, check, defer=None, report=None):
         "run-id": run_id,
         "source-snapshots": json.dumps(sources),
     }
+    if job := step.get("_job"):
+        props[files.JOB] = job
     if plan:
         counts = dict(
             added=plan.counts["inserted"],
@@ -510,8 +775,8 @@ def load(cat, step, data, run_id, sources, check, defer=None, report=None):
             counts["deleted"] = replaced.counts["deleted"]
         elif mode != "overwrite" or not base:
             counts["deleted"] = 0
-        elif base.summary and "total-records" in base.summary:
-            counts["deleted"] = int(base.summary["total-records"])
+        elif held is not None:
+            counts["deleted"] = held
     props.update({"icebrewer." + k: str(v) for k, v in counts.items()})
     hashes = step.get("_hashes")
     if hashes:
@@ -535,7 +800,7 @@ def load(cat, step, data, run_id, sources, check, defer=None, report=None):
         check(plan.full, False)
         # No new data snapshot. Tie file progress to the exact snapshot so
         # rollback restores the right inventory. Remember the run across retries.
-        updates = {files.noop_key(run_id): json.dumps(props)}
+        updates = {files.noop_key(run_id, job): json.dumps(props)}
         if selection:
             updates[files.manifest_key(table)] = selection.save(table)
         if creation:
@@ -595,15 +860,9 @@ def load(cat, step, data, run_id, sources, check, defer=None, report=None):
         raise ValueError(
             f"Staged upsert has {len(result)} rows, expected {len(plan.full)}"
         )
-    if replaced:
-        expected = (
-            int(base.summary["total-records"])
-            - replaced.counts["deleted"]
-            + len(data)
-            if base.summary and "total-records" in base.summary
-            else None
-        )
-        if expected is not None and len(result) != expected:
+    if replaced and held is not None:
+        expected = held - replaced.counts["deleted"] + len(data)
+        if len(result) != expected:
             raise ValueError(
                 f"Staged replace_date has {len(result)} rows, expected {expected}"
             )

@@ -14,7 +14,7 @@ job locking requires fcntl. From the repository root, run
 ```sh
 python -m venv .venv
 . .venv/bin/activate
-python -m pip install -e '.[avro,s3,postgres,mysql,pdf,vectors]' pytest ruff build
+python -m pip install -e '.[avro,s3,postgres,mysql,pdf,vectors]' pytest ruff build pypdf
 ruff check --select E4,E9,F icebrewer tests
 python -m pytest -q
 python -m build
@@ -36,6 +36,9 @@ python -m pip install pytest-xdist playwright
 python -m playwright install chromium
 python -m pytest -n 2 -q -rs tests/test_editor_menus.py
 ```
+
+`--browser-part 1/1` runs every test which uses a browser, and no other test.
+CI runs them in three parts, `1/3` to `3/3`.
 
 Docker tests for MySQL and Polaris are [opt-in](docs/live-checks.md).
 

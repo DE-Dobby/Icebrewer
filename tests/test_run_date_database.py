@@ -77,6 +77,8 @@ def sqlite(tmp_path, monkeypatch):
                 # As PyMySQL does: "%s" is a value and "%%" is a percent sign.
                 sql = re.sub("%s|%%", lambda m: "?" if m[0] == "%s" else "%", sql)
             sql = re.sub(r"CAST\(\? AS (DATE|DATETIME\(6\))\)", "?", sql)
+            # SQLite takes no query in parentheses.
+            sql = re.sub(r"(?s)^\(\n(.*)\n\) LIMIT 0$", r"SELECT * FROM (\n\1\n) LIMIT 0", sql)
             values = [
                 v.isoformat(" ") if isinstance(v, datetime) else v.isoformat()
                 for v in params or []
@@ -111,7 +113,10 @@ def sqlite(tmp_path, monkeypatch):
             return self.fetchmany(len(self.rows))
 
     fake = SimpleNamespace(
-        cursor=Cursor, rollback=lambda: None, close=lambda: None, open=True
+        cursor=Cursor,
+        rollback=lambda: None,
+        close=lambda: None,
+        open=True,
     )
     monkeypatch.setattr(pymysql, "connect", lambda **options: fake)
     monkeypatch.setenv(KEY, "mysql://user:secret@127.0.0.1/shop")

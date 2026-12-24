@@ -6,6 +6,7 @@ import pytest
 
 from icebrewer import engine, jobs, preview, storage
 from icebrewer.compare import compare
+from icebrewer.comparison_view import display_types
 
 
 def test_nested_composite_and_tolerance():
@@ -242,7 +243,7 @@ serve: {db.daily: {from: totals, mode: overwrite}}
 """)
     jobs.apply(tmp_path, path)
     jobs.run(tmp_path, "daily")
-    path.write_text(path.read_text().replace("sales FROM", "sales * 1.5 AS sales FROM"))
+    path.write_text(path.read_text().replace("sales FROM", "sales * 1.01 AS sales FROM"))
     args = [
         "icebrewer",
         "verify",
@@ -260,7 +261,7 @@ serve: {db.daily: {from: totals, mode: overwrite}}
     with pytest.raises(SystemExit):
         cli.main()
     output = capsys.readouterr().out
-    assert output.startswith("db.daily: Column sales")
+    assert output.startswith("db.daily: Cannot convert value in column sales")
     assert "Changed 1" not in output and "order_date=2026-12-22" not in output
     assert "comparisons agree" not in output and "After load" not in output
 
@@ -272,9 +273,24 @@ serve: {db.daily: {from: totals, mode: overwrite}}
 
     args.pop()
     # A valid comparison still combines matching edit and table changes.
-    path.write_text(path.read_text().replace("sales * 1.5", "sales + 20"))
+    path.write_text(path.read_text().replace("sales * 1.01", "sales + 20"))
     cli.main()
     output = capsys.readouterr().out
     assert output.count("order_date=2026-12-22") == 1
     assert "comparisons agree" in output and "Changed 1" in output
     assert "Table field" not in output and "After load" not in output
+
+
+def test_nested_offset_widths_are_not_a_difference():
+    table = pa.list_(pa.large_string())
+    record = dict(
+        comparison=compare(
+            pa.table({"a": pa.array([["x"]], pa.large_list(pa.large_string()))}),
+            pa.table({"a": pa.array([["x"]], pa.list_(pa.string()))}),
+            "overwrite",
+        ),
+        schema={"a": str(table)},
+    )
+    shown = display_types(record)
+    assert shown["comparison"]["schema"] == {}
+    assert shown["schema"] == {"a": "list<item: string>"}

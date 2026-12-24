@@ -38,6 +38,11 @@ updates:
           - version-update:semver-major
           - version-update:semver-minor
           - version-update:semver-patch
+      # 1.0 removes calls which vectors.py uses: encode, no_truncation and
+      # no_padding on Tokenizer.
+      - dependency-name: tokenizers
+        update-types:
+          - version-update:semver-major
       - dependency-name: datafusion
         update-types:
           - version-update:semver-major

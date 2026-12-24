@@ -184,9 +184,6 @@ window.addEventListener("stepstale",()=>{
   condValues.clear();
   if(N[sel]?.t==="filt"&&tab==="cfg"&&$("conditions"))condRender();
 });
-const condParent=key=>stepParent(key);
-const condSignature=key=>stepSignature(key);
-const condAsk=(key,body)=>stepAsk(key,body);
 const condFocus=id=>stepFocus($("conditions"),id);
 const condInfo=(key,load)=>stepInfo(key,()=>condRefresh(key),0,load);
 function condRefresh(key){
@@ -238,11 +235,11 @@ function condEdit(n,state){
 }
 // What stops this filter from being saved or run, in plain words.
 function conditionProblem(key,n){
-  if(n.t!=="filt"||!condParent(key)||n.sqlMode)return;
+  if(n.t!=="filt"||!stepParent(key)||n.sqlMode)return;
   if(!n.build){
     return n.c[0][1].trim()?undefined:{index:0,message:condMessage(0,"column",blankRow())};
   }
-  const columns=stepInfos.get(condSignature(key))?.columns;
+  const columns=stepInfos.get(stepSignature(key))?.columns;
   let problem=condSQL(n.build).problem;
   if(columns){
     const index=n.build.rows.findIndex(r=>r.col&&!columns.some(c=>c.name===r.col));
@@ -282,7 +279,7 @@ function condRender(){
   if(!box||n?.t!=="filt")return;
   const focused=box.contains(document.activeElement)?document.activeElement.dataset.f:null;
   const label=$("ins").querySelector('[data-c="0"]').closest("label");
-  const parent=condParent(key);
+  const parent=stepParent(key);
   const info=parent?condInfo(key):null;
   const state=n.sqlMode?null:condState(n,info);
   // Text that rows cannot say exactly stays as written.
@@ -427,7 +424,7 @@ function condRows(parts,n,state,columns){
         const day=rdDay(), span=from=>`(${rdShort(from)} ~ ${rdShort(day)})`;
         source.add(new Option(`@@rdName@@ (${rdShort(day)})`,"day"));
         const days=Number(row.days)||7;
-        source.add(new Option(rdText("@@rdLastDays@@",{n:days})+" "+span(rdShift(day,1-days)),"last"));
+        source.add(new Option(fillKnown("@@rdLastDays@@",{n:days})+" "+span(rdShift(day,1-days)),"last"));
         source.add(new Option("@@rdMonth@@ "+span(day.slice(0,8)+"01"),"month"));
         source.add(new Option("@@rdPick@@",""));
         source.value=row.rel||"";
@@ -499,7 +496,7 @@ function condRows(parts,n,state,columns){
     }
     if(values)card.append(values);
     card.onkeydown=e=>{
-      if(e.key!=="Escape"||!condOpen)return;
+      if(e.key!=="Escape"||!condOpen||composing(e))return;
       e.preventDefault();
       e.stopPropagation();
       const focus=`${i}:${condOpen.what==="values"?"values":"col"}`;
@@ -528,7 +525,7 @@ function condValueList({key,column,open,id,row,edit}){
   const input=pop.querySelector("input"), list=pop.querySelector(".sfList");
   input.value=open.search;
   input.dataset.f=`${id}:find`;
-  const signature=condSignature(key);
+  const signature=stepSignature(key);
   function option(label,count,checked,title,toggle,focus){
     const item=document.createElement("label");
     item.className="sfOption";
@@ -574,7 +571,7 @@ function condValueList({key,column,open,id,row,edit}){
     const era=condEra;
     if(!data){
       message("@@condReadingValues@@");
-      data=await condAsk(key,{mode:"values",column,search,load:load||open.load})
+      data=await stepAsk(key,{mode:"values",column,search,load:load||open.load})
         .catch(e=>({error:e.message}));
       if(era!==condEra||!pop.isConnected||search&&search!==input.value)return;
       if(data.deferred)return message("@@condValuesDeferred@@",true);
@@ -606,11 +603,11 @@ function condShowCount(delay=0){
     box.classList.toggle("done",!!done);
     box.innerHTML=text;
   };
-  box.hidden=!condParent(key);
+  box.hidden=!stepParent(key);
   if(box.hidden)return;
   const condition=n.c[0][1].trim();
   if(!condition||conditionProblem(key,n))return say("@@condFinish@@");
-  const signature=JSON.stringify([condSignature(key),condition]);
+  const signature=JSON.stringify([stepSignature(key),condition]);
   const show=data=>{
     if(data.deferred){
       say("");
@@ -629,10 +626,10 @@ function condShowCount(delay=0){
   const ask=async load=>{
     const era=condEra;
     say("@@condCounting@@");
-    const data=await condAsk(key,{mode:"count",condition,load}).catch(e=>({error:e.message}));
+    const data=await stepAsk(key,{mode:"count",condition,load}).catch(e=>({error:e.message}));
     if(load&&data.total!=null)data.at=new Date().toLocaleTimeString("@@lang@@");
     const now=$("condCount");
-    if(era!==condEra||sel!==key||now!==box||N[key]!==n||n.c[0][1].trim()!==condition||JSON.stringify([condSignature(key),condition])!==signature)return;
+    if(era!==condEra||sel!==key||now!==box||N[key]!==n||n.c[0][1].trim()!==condition||JSON.stringify([stepSignature(key),condition])!==signature)return;
     // A failed read is asked again. A wrong condition stays wrong.
     if(!data.error)condCounts.set(signature,data);
     show(data);

@@ -41,6 +41,10 @@ locking reads and SELECT INTO. Use unique column aliases. Each source opens
 its own read-only repeatable-read transaction and rolls it back after reading.
 MySQL requires transactional tables such as InnoDB for consistent reads.
 Use trusted SQL only. Database functions may have external side effects.
+The server has 30 seconds to answer each request. A query which needs longer
+before its first rows, such as a large sort or aggregate, fails as timed out;
+let the database prepare the result, for example in a materialized view or a
+table.
 
 The default limit is 100,000 rows per source. Exceeding the limit or 128 MiB
 of Arrow batches fails the step. Use SQL filters or select fewer columns.
@@ -70,7 +74,8 @@ JSON and UUID use their text representations. One-dimensional PostgreSQL
 arrays use Arrow lists. MySQL unsigned integers retain their range, TIME
 becomes a duration and TINYINT(1) accepts only boolean values or NULL.
 BIT(1) becomes a boolean and wider BIT fields become unsigned 64-bit integers.
-For zero dates use NULLIF or an explicit cast. Unsupported types fail by name.
+For zero dates use NULLIF or an explicit cast. Unsupported types fail, naming
+the column and the type.
 Some Arrow types, including unsigned integers and decimals over 38 digits,
 need an explicit conversion to an Iceberg-compatible type before loading.
 

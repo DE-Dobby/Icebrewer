@@ -5,7 +5,6 @@ Nothing is published, recorded or written.
 """
 
 import re
-from decimal import Decimal
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -31,15 +30,8 @@ SUGGESTIONS = 8
 WANT = ("inputs", "effect", "rules", "suggest")
 
 
-def chosen_steps(submitted, key, needed):
-    """The needed steps, plus the loads that decide which files are new."""
-    keep = set(needed)
-    if any(submitted[k].get("only_new") for k in needed):
-        for k, s in submitted.items():
-            if s["type"] == "load" and s.get("table"):
-                path = files.ancestors(submitted, k)
-                if needed & path:
-                    keep |= path
+def chosen_steps(submitted, needed):
+    keep = step_input.with_loads(submitted, needed)
     result = {}
     for k, s in submitted.items():
         if k not in keep:
@@ -63,28 +55,12 @@ def cleaned(submitted):
     }
 
 
-def text(value):
-    """A cell as the sample shows it. NULL stays null."""
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, bytes):
-        value = value[:32].hex()
-    elif isinstance(value, Decimal):
-        value = format(value, "f")
-    elif hasattr(value, "isoformat"):
-        value = value.isoformat()
-    value = str(value)
-    return value if len(value) <= 80 else value[:79] + "…"
-
-
 def cells(data):
     columns = []
     for column in data.columns:
         if pa.types.is_timestamp(column.type) and column.type.unit == "ns":
             column = column.cast(pa.string())
-        columns.append([text(v) for v in column.to_pylist()])
+        columns.append([catalog_browse.text(v) for v in column.to_pylist()])
     return [list(row) for row in zip(*columns)]
 
 
@@ -192,7 +168,10 @@ def account(step, data, output, stats, seconds):
         for warning in stats.get("warnings", []):
             if warning["kind"] == "multiplied":
                 keys = [
-                    [text(v) for v in (k if isinstance(k, (list, tuple)) else [k])]
+                    [
+                        catalog_browse.text(v)
+                        for v in (k if isinstance(k, (list, tuple)) else [k])
+                    ]
                     for k in warning["keys"]
                 ]
         result = {
@@ -248,9 +227,9 @@ def rule_results(rule, data, refs):
             else columns,
             ok=item["ok"],
             bad=bad,
-            example=text(example)
+            example=catalog_browse.text(example)
             if not isinstance(example, (list, tuple))
-            else [text(v) for v in example],
+            else [catalog_browse.text(v) for v in example],
         )
         if not item["ok"]:
             out["error"] = item["error"]
@@ -296,7 +275,13 @@ def candidates(data):
             low = pc.min(column).as_py()
             if low is not None and low >= 0:
                 ranges.append(
-                    ("range", name, [0, None], "Range", dict(minimum=text(low)))
+                    (
+                        "range",
+                        name,
+                        [0, None],
+                        "Range",
+                        dict(minimum=catalog_browse.text(low)),
+                    )
                 )
     unique = [item for _, item in sorted(unique, key=lambda v: v[0])][:2]
     taken = {item[1] for item in unique}
@@ -394,7 +379,7 @@ def request(root, base, body, observed=None):
         if step["type"] in ("check", "load"):
             raise ValueError("This step has no effect to show")
         needed.add(key)
-    steps = chosen_steps(submitted, key, needed)
+    steps = chosen_steps(submitted, needed)
 
     def work():
         try:

@@ -5,18 +5,18 @@ Only the folder that was asked for is opened. Nothing below it is scanned.
 
 import os
 import re
-import unicodedata
 from pathlib import Path
 
 from .formats import extensions
-from .project_files import literal, readable
+from .project_files import composed, literal, readable
+from .state import nfc
 
 LIMIT = 1000  # Rows returned. A filter searches the whole folder.
 SCAN = 100_000
 
 
 def folded(name):
-    return unicodedata.normalize("NFC", name).casefold()
+    return nfc(name).casefold()
 
 
 def utf8(name):
@@ -33,10 +33,8 @@ def start(project, path):
         return project
     plain = re.sub(r"\[([*?\[])\]", r"\1", path)  # Undo glob.escape.
     target = Path(os.path.normpath(project / plain))
-    for folder in (target, *target.parents):
-        if os.path.isdir(folder):
-            return folder
-    return project
+    # The last parent is "/", so one of them is a folder.
+    return next(f for f in (target, *target.parents) if os.path.isdir(f))
 
 
 def prefix(project, folder):
@@ -109,12 +107,15 @@ def listing(root, folder="", path="", query=""):
         )
         if utf8(name):
             item["value"] = (
-                literal(before + name) if is_file else str(target / name)
+                literal(composed(project, before + name))
+                if is_file
+                else str(target / name)
             )
         result["entries"].append(item)
     if utf8(before):
+        folder = literal(composed(project, before))
         result["patterns"] = [
-            dict(type=suffix, count=count, value=literal(before) + "*" + suffix)
+            dict(type=suffix, count=count, value=folder + "*" + suffix)
             for suffix, count in sorted(suffixes.items())
             if suffix not in unusable
         ]

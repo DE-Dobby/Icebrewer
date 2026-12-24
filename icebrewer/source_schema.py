@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pyarrow as pa
 
-from . import connections, database, files, run_date
-from .state import state_path
+from . import connections, database, files, memory, run_date, snapshots
+from .state import nfc, sqlite_store, state_path
 
 
 def identity(step, base):
@@ -71,7 +71,8 @@ def latest(db):
 def local_schema(root, step):
     """Resolve only project-local files, without following directory links."""
     import fnmatch
-    from . import formats, lineage, project_files
+    import glob
+    from . import formats, lineage, parts, project_files
 
     pattern = Path(run_date.fill_path(step["path"]))
     if (
@@ -85,11 +86,19 @@ def local_schema(root, step):
         first, *rest = parts
         if first == "**" and rest:
             yield from visit(folder, rest)
-        for path in folder.iterdir():
+        # A written name is spelled as a run would spell it.
+        listed = (
+            folder.iterdir()
+            if glob.has_magic(first)
+            else map(Path, files.named(str(folder), first))
+        )
+        for path in listed:
             if (
                 path.name.startswith(".")
                 or path.is_symlink()
-                or not fnmatch.fnmatchcase(path.name, first)
+                or not fnmatch.fnmatchcase(
+                    nfc(path.name), nfc(first)
+                )
             ):
                 continue
             if rest and path.is_dir():
@@ -103,22 +112,25 @@ def local_schema(root, step):
     try:
         if all(
             formats.extensions(path)[0]
-            in (".parquet", ".orc", ".avro", ".txt", ".md", ".markdown", ".pdf")
+            in (".parquet", ".orc", ".avro", *formats.DOCUMENTS)
             for path in paths
         ):
-            return pa.unify_schemas(
+            return parts.schema(
                 [
                     lineage.file_schema(
                         root, dict(step, path=str(p.relative_to(root))), paths=[p]
                     )
                     for p in paths
-                ]
+                ],
+                paths,
             )
         # Delimited and JSON files do not have typed headers. Infer with the
         # execution reader, then discard every value before returning.
         return files.read(
             dict(step, _paths=paths), root, formats.read_file, schema_only=True
         ).schema
+    except memory.LimitExceeded:
+        raise
     except Exception:
         # Arrow errors may contain cell contents or absolute paths.
         raise ValueError(
@@ -171,6 +183,7 @@ def describe(root, submitted, key, observed=None):
         step = steps[k]
         kind = step["type"]
         if kind == "file" and not step["path"].startswith("s3://"):
+            memory.step(k)
             return local_schema(root, step)
         if kind in ("database", "file"):
             settings = identity(step, root)
@@ -179,9 +192,12 @@ def describe(root, submitted, key, observed=None):
                     return restore(item)
             dbpath = state_path(root.resolve(), "jobs.db")
             if dbpath.exists():
-                with closing(
-                    sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)
-                ) as db:
+                with (
+                    sqlite_store(dbpath),
+                    closing(
+                        sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)
+                    ) as db,
+                ):
                     db.row_factory = sqlite3.Row
                     saved = latest(db).get(settings)
                     if saved:
@@ -203,7 +219,7 @@ def describe(root, submitted, key, observed=None):
                 snap = table.snapshot_by_id(int(step["snapshot"]))
                 if snap is None:
                     raise ValueError("Unknown snapshot")
-                return table.schemas()[snap.schema_id].as_arrow()
+                return snapshots.schema(table, snap.snapshot_id).as_arrow()
             return table.schema().as_arrow()
         schemas = {}
         for dep in step.get("inputs", []):
@@ -241,7 +257,9 @@ def describe(root, submitted, key, observed=None):
                 steps = files.text_hints(relevant, cat, tolerant=True)
             except (ValueError, KeyError, TypeError):
                 pass
-        schema = resolve(key)
+        # A file without typed headers is read whole, as Preview reads it.
+        with memory.monitor(root):
+            schema = resolve(key)
         if schema is not None:
             info["columns"] = columns(schema)
     except ValueError as exc:

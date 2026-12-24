@@ -48,13 +48,30 @@ def extrema(table, name):
     return result
 
 
-def overflow(column):
+def overflow(column, kind=None):
+    """``kind`` is the decimal type the advice has to keep the decimals of."""
+    if kind is None or not pa.types.is_decimal(kind):
+        return SettingsError(
+            f"Numeric overflow risk in column {column}. Use CAST({column} AS DECIMAL(38,0)) before integer arithmetic or reduce the range"
+        )
+    if kind.precision < 38:
+        return SettingsError(
+            f"Numeric overflow risk in column {column}. Use CAST({column} AS DECIMAL(38,{kind.scale})) before the calculation or reduce the range"
+        )
     return SettingsError(
-        f"Numeric overflow risk in column {column}. Use CAST({column} AS DECIMAL(38,0)) before integer arithmetic or reduce the range"
+        f"Numeric overflow risk in column {column}. Reduce the range, or CAST({column} AS DOUBLE) for an approximate result"
     )
 
 
-def check_range(bounds, t):
+def decimal_column(inputs, name):
+    for table in inputs.values():
+        if name in table.column_names:
+            t = table.schema.field(name).type
+            if pa.types.is_decimal(t):
+                return t
+
+
+def check_range(bounds, t, inputs):
     lo, hi, name = bounds
     if pa.types.is_integer(t):
         signed = pa.types.is_signed_integer(t)
@@ -63,7 +80,7 @@ def check_range(bounds, t):
             raise overflow(name)
     elif pa.types.is_decimal(t):
         if max(abs(lo), abs(hi)) >= 10 ** (t.precision - t.scale):
-            raise overflow(name)
+            raise overflow(name, decimal_column(inputs, name) or t)
     else:
         return None
     return bounds
@@ -176,7 +193,9 @@ def verify_operation(children, guards, op, args, t, column, source):
 
 def verify_sum(children, groups, arg, exact, t, column, source):
     """Whole totals. A filtered, distinct or running sum is bounded instead."""
-    wide = pa.decimal128(38, 0)
+    decimals = pa.types.is_decimal(t)
+    wide = pa.decimal256(76, t.scale) if decimals else pa.decimal128(38, 0)
+    risk = overflow(source, t)
 
     def build(frame):
         value = Expr(arg).cast(wide)
@@ -194,14 +213,25 @@ def verify_sum(children, groups, arg, exact, t, column, source):
 
     table = evaluate(children, [], build)
     if table is None:
-        raise overflow(source)
-    low, high = bounds_of(t)
+        raise risk
+    if decimals:
+        high = Decimal(10) ** (t.precision - t.scale) - Decimal(1).scaleb(-t.scale)
+        low = -high
+    else:
+        low, high = bounds_of(t)
     largest = pc.max(table["__high"]).as_py()
     smallest = pc.min(table["__low"]).as_py()
     for value in (largest, smallest):
         if value is not None and not low <= value <= high:
             if not exact:
-                raise overflow(source)
+                raise risk
+            if decimals:
+                summed = target = source
+                raise SettingsError(
+                    f"Decimal overflow in column {column}: sum({summed}) = {value:f} "
+                    f"does not fit decimal({t.precision},{t.scale}). Reduce the range, "
+                    f"or CAST({target} AS DOUBLE) for an approximate total"
+                )
             raise too_big(column, source, f"sum({source}) = {int(value)}", t)
 
 
@@ -496,6 +526,9 @@ def inspect_plan(plan, inputs, labels):
                 op, args = fn.aggregate_type(), fn.args()
             elif kind == "WindowFunction":
                 op, args = node.window_func_name(x), node.get_args(x)
+            elif kind == "TryCast":
+                # DataFusion's Python binding cannot name this operator.
+                op, args = "try_cast", x.rex_call_operands()
             else:
                 args = x.rex_call_operands()
                 op = x.rex_call_operator()
@@ -552,6 +585,8 @@ def inspect_plan(plan, inputs, labels):
                 for y, g in zip(args, reached)
             ]
             t = dtype(x) if arithmetic or needed else None
+            if op == "sum" and t is not None and pa.types.is_decimal(t):
+                return total(x, args[0], bounds[0], t, label)
             if t is None and join and op in ("+", "-", "*", "negative"):
                 raise in_join_condition(label or "expression")
             if op in ("arrow_cast", "cast", "try_cast") and needed and integer(t):
@@ -600,7 +635,50 @@ def inspect_plan(plan, inputs, labels):
                 return min(v[0] for v in bounds), max(v[1] for v in bounds), name
             else:
                 return
-            return check_range((lo, hi, name or "expression"), dtype(x))
+            return check_range((lo, hi, name or "expression"), dtype(x), inputs)
+
+        def decimal_name(x):
+            """The first decimal column an expression reads, to name in a message."""
+            if x.variant_name() == "Column":
+                t = dtype(x)
+                if t is not None and pa.types.is_decimal(t):
+                    return x.to_variant().name()
+                return
+            # A literal is its own operand.
+            if x.variant_name() == "Literal":
+                return
+            try:
+                operands = x.rex_call_operands()
+            except Exception:
+                return
+            return next(filter(None, map(decimal_name, operands)), None)
+
+        def total(x, arg, found, t, label):
+            """A decimal sum wraps past its widest type without an error, unlike
+            ``+``, ``-`` and ``*``. Bound it, or else add up the rows."""
+            name = (found[2] if found else None) or decimal_name(arg)
+            if found:
+                lo, hi = found[:2]
+            else:
+                # Any value of the type, whichever form passed it on.
+                operand = dtype(arg)
+                if operand is None or not pa.types.is_decimal(operand):
+                    raise overflow(name or "expression", t)
+                hi = Decimal(10) ** (operand.precision - operand.scale)
+                hi -= Decimal(1).scaleb(-operand.scale)
+                lo = -hi
+            lo, hi = min(0, lo) * rows, max(0, hi) * rows
+            limit = Decimal(10) ** (t.precision - t.scale)
+            if not -limit < lo <= hi < limit:
+                column = label or name or "expression"
+                source = name or column
+                try:
+                    look(x, "sum", [arg], t, column, source, ())
+                except (SettingsError, memory.LimitExceeded):
+                    raise
+                except Exception:
+                    raise overflow(source, t) from None
+            return max(lo, -limit), min(hi, limit), name
 
         def integers(x, op, args, found, t, label, guards):
             """Prove from the ranges that it fits, or else look at the rows."""

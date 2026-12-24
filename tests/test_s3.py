@@ -3,6 +3,7 @@
 import gzip
 import io
 import threading
+import unicodedata
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -65,9 +66,16 @@ def bucket(tmp_path, monkeypatch):
                     b"<Error><Code>AccessDenied</Code><Message>private-test-value</Message></Error>",
                     403,
                 )
+            if name in ("wrong-secret", "wrong-key"):
+                code = (
+                    "SignatureDoesNotMatch"
+                    if name == "wrong-secret"
+                    else "InvalidAccessKeyId"
+                )
+                return self.reply(f"<Error><Code>{code}</Code></Error>".encode(), 403)
             if "list-type" in params:
                 start = int(params.get("continuation-token", [0])[0])
-                keys = sorted(k for k in objects if k.startswith(params["prefix"][0]))
+                keys = sorted(k for k in objects if k.startswith(params.get("prefix", [""])[0]))
                 root = ET.Element("ListBucketResult")
                 for k in keys[start : start + 1000]:
                     row = ET.SubElement(root, "Contents")
@@ -300,3 +308,50 @@ serve:
         .to_arrow()["qty"]
         .to_pylist()
     ) == [3, 9]
+
+
+@pytest.mark.parametrize("name", ["ReadTimeoutError", "ConnectionClosedError"])
+def test_a_dropped_connection_is_a_failed_request(name):
+    errors = pytest.importorskip("botocore.exceptions")
+
+    def call():
+        raise getattr(errors, name)(endpoint_url="http://127.0.0.1")
+
+    with pytest.raises(ValueError, match="S3 request failed"):
+        s3.request(call)
+
+
+def test_names_uploaded_from_a_mac(bucket):
+    objects, _ = bucket
+    plain, decomposed = "매출/매출_1.csv", unicodedata.normalize("NFD", "매출/매출_2.csv")
+    for key in (plain, decomposed):
+        objects[key] = (b"id\n1\n", '"a"')
+    both = [decomposed, plain]
+    for pattern in ("매출/매출_*.csv", "매출/매?_*.csv", "매출/[매]출_?.csv", "**/*.csv"):
+        assert [o.key for o in s3.objects(f"s3://orders/{pattern}")] == both
+    (only,) = s3.objects("s3://orders/매출/매출_2.csv")
+    assert only.key == decomposed and only.read_bytes() == b"id\n1\n"
+
+
+def test_a_key_composed_in_one_part_and_decomposed_in_another(bucket):
+    objects, calls = bucket
+    # aws s3 cp takes the folder as typed and the file name from the Mac.
+    key = "매출/" + unicodedata.normalize("NFD", "판매_1.csv")
+    objects[key] = (b"id\n1\n", '"a"')
+    for pattern in ("매출/판매_1.csv", "매출/판매_*.csv", "매출/판*"):
+        assert [o.key for o in s3.objects(f"s3://orders/{pattern}")] == [key]
+    del calls[:]
+    assert s3.objects("s3://orders/" + key)[0].key == key and len(calls) == 1
+    deep = "in/가/나/다/라/마/" + unicodedata.normalize("NFD", "바.csv")
+    objects[deep] = (b"id\n1\n", '"a"')
+    for pattern in ("in/가/나/다/라/마/바.csv", "in/가/나/다/라/마/*"):
+        del calls[:]
+        assert [o.key for o in s3.objects(f"s3://orders/{pattern}")] == [deep]
+        assert len(calls) <= 6
+
+
+@pytest.mark.parametrize("name", ["wrong-secret", "wrong-key"])
+def test_wrong_credentials_are_refused_alike(bucket, name):
+    for key in ("one.csv", "*.csv"):
+        with pytest.raises(ValueError, match="S3 access denied"):
+            s3.objects(f"s3://{name}/{key}")

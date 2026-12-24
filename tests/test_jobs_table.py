@@ -499,7 +499,8 @@ def test_history_shapes_labels_keys_and_link(tmp_path, browser):  # noqa: F811
         assert page.locator("#tip").is_hidden()
         time = row(page, "job").locator("time")
         time.focus()
-        assert str(datetime.now().year) in page.inner_text("#tip")
+        year = time.evaluate("e => String(new Date(e.dateTime).getFullYear())")
+        assert year in page.inner_text("#tip")
         time.blur()
         time.hover()
         assert page.locator("#tip").is_visible()
@@ -659,3 +660,27 @@ def test_guides_describe_the_table():
         t = i18n.strings(lang)
         for key in ("filterAttention", "registerOnly", "lastSeven", "notSaved"):
             assert t[key] in text, (lang, key)
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+@pytest.mark.parametrize("width", [860, 900])
+def test_narrow_job_column_keeps_words_whole(tmp_path, browser, lang, width):  # noqa: F811
+    define(tmp_path, "unreg", ("s.unreg",), title="Never registered")
+    record(tmp_path, "unreg", tables=("s.unreg",), rows=2)
+    with editor(tmp_path, browser, lang) as page:
+        open_jobs(page, width)
+        # A scrollbar which takes room, as on Linux, may put the words of the
+        # title on two lines. Each word, and the ID, stays on one.
+        for part in (".title", ".ident"):
+            cut = row(page, "unreg").locator(part).first.evaluate(
+                """e => {
+                  const text = e.firstChild, range = document.createRange();
+                  return [...text.data.matchAll(/\\S+/g)].filter(word => {
+                    range.setStart(text, word.index);
+                    range.setEnd(text, word.index + word[0].length);
+                    return range.getClientRects().length !== 1;
+                  }).map(word => word[0]);
+                }"""
+            )
+            assert cut == [], part
+        assert no_sideways_scroll(page)

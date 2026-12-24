@@ -60,4 +60,10 @@ atomically. An external commit and rollback between the final metadata
 read and publication can escape detection. External writes may leave the
 tags retaining an older snapshot until Icebrewer next publishes.
 
+## Tables written by other engines
+
+Icebrewer reads tables of format versions 1, 2 and 3 and writes versions 1 and 2.
+The preview and the run refuse a load into a version 3 table. Load into a new table instead.
+The table finder shows no row count for a table with delete files.
+
 [Local Polaris and MySQL tests](live-checks.md)

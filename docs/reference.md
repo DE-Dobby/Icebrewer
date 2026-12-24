@@ -7,10 +7,11 @@
 Each table publishes as soon as its checks pass. A failure blocks only dependent steps.
 If another table loaded, the run ends as `partial` with a nonzero exit code and downstream jobs stay idle.
 Fix the failed step and run `icebrewer run daily --resume` to finish the remaining tables under the same run ID.
+A `--run-id` given with it must be the last failed run's.
 
 Resume keeps the failed run's [run date](#run-date) and refuses a different `--date`.
 
-Starting a new run or editing an input to an already loaded table prevents resume.
+Starting a new run or changing the definition of an input to an already loaded table prevents resume.
 Resume requires the same job file and source directory. For files inside the project, the path relative to the project must match. Local input fingerprints use the relative path and file contents. Mounting the same project elsewhere preserves these checks, but registrations and Iceberg metadata may still refer to absolute paths. Repeating the same Iceberg read or raw collection on Resume uses its pinned snapshot. An Iceberg table read before its first snapshot stays empty on resume. Dropping and recreating an input table changes its UUID. Even if you change the snapshot, check which targets loaded and run from the start.
 
 Each step reads independently on the first attempt. For unfinished tables, you can correct a file path, delimiter or column type, rename a step or add a step such as SQL. If a file selection overlaps an earlier read, Icebrewer rechecks the entire original list in order, including names, resolved paths and contents. This applies even when narrowing a glob to one file. A new request can read new data.
@@ -93,6 +94,9 @@ on subsequent visits for one year.
   existing registration only after the entire job chain succeeds.
   `run --only` skips downstream jobs. Reuse a run ID only for a retry of
   the same input. For rollback, copy a snapshot ID from `history`.
+  A job is known by its path in the project, so two projects which share a catalog
+  and have a job file of the same name need different run IDs, for example with
+  the project's name in front.
 - `--date YYYY-MM-DD` replaces the job's own [run date](#run-date) for that command.
   A job without `run_date` refuses it.
 - `verify` exits with status 1 on a failed check. `--sample` limits rows
@@ -234,7 +238,10 @@ create requires a new table, and overwrite replaces the contents.
 For duplicate keys across pending files, [choose the latest revision with SQL](upsert.md#keep-the-latest-correction-in-a-batch).
 [Upsert](upsert.md) uses `key` (one column or a list) and optionally
 `replace_by` for replacement groups. Nest [quality rules](guide.md#row-counts-and-checks)
-under `check`. The staged result must pass before publication.
+under `check`. The staged result must pass before publication. A column without a value in any row
+takes the type of the table column, whatever type it arrives with; `required`
+and keys are still checked. A new table cannot know that type, so set `types` or
+`columns`, or skip the column.
 
 ### Columns and table options
 
@@ -268,7 +275,7 @@ is an error. `key`, `replace_by`,
 names. A check on a skipped column sees only the incoming rows.
 
 Types are `boolean`, `int`, `long`, `float`, `double`, `decimal(p,s)`, `date`,
-`timestamp`, `timestamptz`, `string` and `binary`. Conversion never turns a
+`timestamp`, `timestamptz`, `time`, `string` and `binary`. Conversion never turns a
 value into NULL, rounds, truncates or wraps it. Text must be a plain number,
 `true` or `false`, or an ISO date or time. Text for `timestamptz` needs `Z` or
 an offset, and text for `timestamp` must not have one. A float becomes a
@@ -280,7 +287,11 @@ required field, and a NULL stops the load before publication.
 An existing table keeps its columns, types and required flags. A different
 `type` is an error, and no schema change is made. In a target with `columns`,
 `skip` or `table`, values convert to the table's types by the same strict rules,
-also where `type` is omitted.
+also where `type` is omitted. In every target, `int`, `long`, `float`, `double`
+and `decimal` columns take a number of any of these kinds, and a `timestamp`
+column takes a date, when no value changes. So a day with only whole numbers
+loads into a `double` column. A value which does not fit exactly stops the load
+before publication.
 
 `table` applies only when the table is created. An existing table with other
 settings stays as it is, and preview and run say so.
@@ -325,9 +336,9 @@ name and defaults to UTC. A run fixes its date when it starts: `--date`, or toda
 in that time zone minus `days_ago`.
 
 `{run_date}` and `{run_date:%Y%m%d}` work in file paths. `$run_date` is a bound
-date value in the SQL of `filter`, `sql`, `group_by`, `metrics`, column `sql`
+date value in the SQL of `filter`, `sql`, `group_by`, `metrics`, column `sql`,
 `values` and `range` checks of a date column and a database `query`. Text inside quotes and comments is not replaced. A
-database source with `table` accepts `date_column`. database source with `table` accepts `date_column`. See [database sources](database.md#run-date).
+database source with `table` accepts `date_column`. See [database sources](database.md#run-date).
 
 `replace_date` replaces the rows of that day in one commit. It refuses an empty
 batch, a row from another day or without a date, a missing column and a column
@@ -337,8 +348,10 @@ that is not a date or timestamp. See the [guide](guide.md#run-date).
 
 Compare a text key with `id = '1'`. Use `CAST(id AS BIGINT)` only when different spellings should match. Icebrewer sends your SQL unchanged to DataFusion. It compares native plans before and after type coercion to detect implicit text/number conversions in comparisons, joins, `IN`, `BETWEEN`, `CASE`, `NULLIF` and set operations. A cast you write follows DataFusion rules, including rounding and errors. Use `TRY_CAST` when a failed conversion should return NULL.
 
-For supported integer and decimal expressions, Icebrewer uses column minima, maxima and input row counts to bound `SUM`, addition, subtraction and multiplication. It can stop a safe query when filters, groups or cancellations would have narrowed the range. For a large integer total try `SUM(CAST(amount AS DECIMAL(38,0)))`. For fractional amounts choose a scale that preserves the fractions.
+Icebrewer uses column minima, maxima and input row counts to bound `SUM` of integers and decimals, also grouped, windowed or with `DISTINCT`, and addition, subtraction, multiplication and negation of integers. The bound follows a value through `CASE`, `COALESCE`, `NULLIF`, `GREATEST`, `LEAST`, `ABS` and `TRY_CAST`. DataFusion itself refuses decimal addition, subtraction and multiplication which do not fit. Where the bound is too wide, the rows are added up exactly; where that is not possible, a safe query can be stopped. For a large integer total try `SUM(CAST(amount AS DECIMAL(38,0)))`. A large decimal total needs `DECIMAL(38,s)` with the column's own `s` decimals, and beyond that `SUM(CAST(amount AS DOUBLE))` gives an approximate total.
 
-An unrecognized expression runs under native rules and can overflow. The checks do not cover all scalar subqueries (for example `(SELECT MAX(v) FROM a) + 1`), deeply nested aliases, functions, array or struct accesses, casts that change type, complex windows, row expansion, division, powers or bit operations. DataFusion 56 exposes only part of some subquery and aggregate plans, so casts inside them can escape detection. Floating-point arithmetic and averages can be approximate. External database SQL is outside these checks.
+A division of a decimal by a whole number or by another decimal keeps as many decimals as the number divided has, plus four (at most 38), and cuts off the rest without rounding: 12.34 in a `decimal(10,2)` column divided by 100000 gives `0.000123`. A whole number has no decimals, so 100 divided by a decimal 1.001 gives `99.9000`. A number written with a point in SQL, such as `1.001`, is a float, and the result is then a float.
 
-Glob patterns apply inside a literal project directory. Namespace and table names may each use up to 255 UTF-8 bytes.
+An expression the checks cannot read runs under native rules and can overflow. A bit shift (`<<`) drops the bits which do not fit, and a subquery written inside `SUM()`, for example `SUM((SELECT MAX(v) FROM a))`, is not checked. Deeply nested aliases, array or struct accesses, complex windows and row expansion can escape too. DataFusion 56 exposes only part of some subquery and aggregate plans, so casts inside them can escape detection. Floating-point arithmetic and averages can be approximate, and DataFusion calculates some mixes of signed and unsigned integers in floating point. External database SQL is outside these checks.
+
+Glob patterns apply inside a literal project directory. Namespace and table names start with A-Z, a-z or `_`, continue with letters, digits or `_`, and may each use up to 255 UTF-8 bytes.

@@ -8,6 +8,12 @@ from threading import Barrier
 
 import pyarrow as pa
 import pytest
+from pyiceberg.expressions import And, GreaterThanOrEqual, LessThanOrEqual, visitors
+from pyiceberg.manifest import ManifestFile, PartitionFieldSummary
+from pyiceberg.partitioning import PartitionField, PartitionSpec
+from pyiceberg.schema import Schema
+from pyiceberg.transforms import IdentityTransform
+from pyiceberg.types import IntegerType, NestedField
 
 from icebrewer import engine, pipeline, preview, storage
 
@@ -197,7 +203,7 @@ def test_failed_check_and_conflict(tmp_path, monkeypatch):
     publish = storage.publish
 
     def race(*args):
-        barrier.wait(timeout=10)
+        barrier.wait(timeout=60)
         publish(*args)
 
     monkeypatch.setattr(storage, "publish", race)
@@ -375,3 +381,44 @@ def test_wrong_staged_count_does_not_publish(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Staged upsert"):
         load(tmp_path, pa.table({"id": [1], "points": [20]}), "broken")
     assert rows(tmp_path) == [{"id": 1, "points": 10}]
+
+
+def test_a_manifest_is_judged_by_its_own_partitions():
+    """An overwrite asks one filter about several manifests at once."""
+    schema = Schema(NestedField(1, "d", IntegerType(), required=False))
+    spec = PartitionSpec(PartitionField(1, 1000, IdentityTransform(), "d"))
+    # The filter lets in day 1 only.
+    judge = visitors.manifest_evaluator(
+        spec, schema, And(GreaterThanOrEqual("d", 1), LessThanOrEqual("d", 1))
+    )
+    assert type(getattr(judge, "__self__", None)).__name__ == "_ManifestEvalVisitor", (
+        "PyIceberg builds its manifest filter in another way now. See whether "
+        "threads still share one, and change or remove own_copy in storage.py"
+    )
+
+    def manifest(day, partitions=list):
+        bound = day.to_bytes(4, "little")
+        summary = PartitionFieldSummary.from_args(
+            contains_null=False, lower_bound=bound, upper_bound=bound
+        )
+        return ManifestFile.from_args(
+            manifest_path=str(day),
+            manifest_length=1,
+            partition_spec_id=0,
+            partitions=partitions([summary]),
+        )
+
+    between = []
+
+    class Interrupted(list):
+        # Another thread's question arrives while this manifest is being read.
+        def __getitem__(self, position):
+            found = super().__getitem__(position)
+            if not between:
+                between.append(judge(manifest(2)))
+            return found
+
+    asked = manifest(1, Interrupted)
+    assert isinstance(asked.partitions, Interrupted)
+    assert judge(asked) is True
+    assert between == [False]

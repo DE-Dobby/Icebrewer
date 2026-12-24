@@ -6,17 +6,14 @@
   header .home:focus-visible { outline:2px solid #bf4106; outline-offset:3px; }
   header nav { gap:22px; margin-left:auto }
   #settingsLink {font-size:22px;min-width:36px;text-align:center}
-  header #lang {display:none}
   header nav a { font:600 14px/1.5 var(--sans); text-decoration:none; color:inherit; border-bottom:2px solid transparent; }
   header nav [aria-current] { color:#bf4106; border-color:currentColor; }
-  header button { margin-left:auto; font:600 14px/1.5 var(--sans); padding:7px 10px; border:1px solid #ded6d1; border-radius:7px; color:inherit; }
-  header button:hover, header a:hover { color:#ab3600; text-decoration:underline; }
+  header a:hover { color:#ab3600; text-decoration:underline; }
   @media(max-width:650px) {
     header { padding:12px; }
     header, header nav { gap:10px; }
     header b { font-size:15px; }
     header img { display:none; }
-    header button { min-height:40px; }
   }
 </style>
 <header>
@@ -25,5 +22,4 @@
     <a href="/jobs">@@jobs@@</a>
     <a href="/connections" id="settingsLink" aria-label="@@jobSettings@@">⚙</a>
   </nav>
-  <button id="lang">@@otherLang@@</button>
 </header>

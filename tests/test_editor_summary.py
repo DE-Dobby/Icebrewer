@@ -409,3 +409,27 @@ def test_ties_are_said(tmp_path, browser, lang):  # noqa: F811
         assert t["summaryTiesOne"].format(keys=1) in said
         assert t["summaryExampleTie"] in said
         shot(page, f"dedupe-tie-{lang}")
+
+
+@pytest.mark.parametrize("name", ["current_date", "current_timestamp", "top", "trim"])
+def test_chosen_column_named_like_sql_is_the_column(tmp_path, browser, name):  # noqa: F811
+    project(tmp_path, AGG, [f"region,amount,{name}", "a,10,x", "a,20,y", "b,30,y"])
+    with editor(tmp_path, browser, "en") as page:
+        settings(page)
+        field(page, "g0:remove").press("Enter")
+        pick(page, "addGroup", name)
+        effect(page, i18n.strings("en")["summaryGives"].format(rows=2))
+        assert step(page)["group_by"] == f'"{name}"'
+
+
+def test_second_group_column_named_like_sql_runs(tmp_path, browser):  # noqa: F811
+    project(tmp_path, AGG, ["region,amount,view", "a,10,x", "a,20,y", "b,30,y"])
+    with editor(tmp_path, browser, "en") as page:
+        settings(page)
+        pick(page, "addGroup", "view")
+        effect(page, i18n.strings("en")["summaryGives"].format(rows=3))
+        assert step(page)["group_by"] == 'region, "view"'
+        assert page.evaluate('sqlStepIdent("sort")') == '"sort"'
+        saved(page, tmp_path)
+        page.click("#go")
+        page.locator(".n.ok[data-k=publish]").wait_for()

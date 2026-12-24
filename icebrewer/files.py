@@ -3,6 +3,7 @@
 import base64
 import errno
 import fcntl
+import fnmatch
 import glob
 import hashlib
 import json
@@ -18,8 +19,8 @@ from uuid import uuid4
 
 import pyarrow as pa
 
-from . import combine, formats, memory, run_date, s3, table_step
-from .state import RestoreError, failure_code
+from . import combine, connections, formats, memory, parts, run_date, s3, table_step
+from .state import RestoreError, failure_code, nfc
 
 PROPERTY = "icebrewer.files.v1"
 
@@ -46,8 +47,23 @@ def unreadable(folder, exc):
         except OSError:
             folder = parent
     raise RestoreError(
-        f"Cannot read the folder {folder or '.'}. Check its permissions"
+        f"Cannot read the folder {in_project(folder)}. Check its permissions"
     ) from exc
+
+
+def in_project(folder):
+    """A folder of the project by its name there, not from the top of the disk.
+
+    The sentence is kept in the history and sent with notifications, where a
+    home folder has no place.
+    """
+    if root := connections.bound_project():
+        # A link which refuses is named where it leads, links resolved.
+        for top in (Path(root), Path(os.path.realpath(root))):
+            if Path(folder).is_relative_to(top):
+                inside = Path(folder).relative_to(top)
+                return str(inside) if inside.parts else top.name
+    return folder or "."
 
 
 def present(path):
@@ -77,29 +93,15 @@ def entries(folder):
         unreadable(folder, exc)
 
 
-def check_listable(search):
-    """glob skips what it cannot read. Fail on the folders this pattern visits."""
-    if not glob.has_magic(search):
-        present(search)
-        return
-    head, tail = os.path.split(search)
-    folders = [head]
-    if glob.has_magic(head):
-        check_listable(head)
-        # The trailing separator keeps folders only.
-        folders = glob.iglob(os.path.join(head, ""), recursive=True)
-    for folder in folders:
-        if tail == "**":
-            check_tree(folder)
-        elif glob.has_magic(tail):
-            entries(folder)
-        else:
-            present(os.path.join(folder, tail))
+def hidden(name):
+    return name.startswith(".")
 
 
-def check_tree(folder):
+def below(folder):
+    """What ``**`` means: the folder and everything under it, hidden names apart."""
+    yield folder
     for entry in entries(folder):
-        if entry.name.startswith("."):
+        if hidden(entry.name):
             continue
         try:
             nested = entry.is_dir()
@@ -107,29 +109,95 @@ def check_tree(folder):
             if exc.errno in ABSENT:
                 continue
             unreadable(folder, exc)
+        path = os.path.join(folder, entry.name)
         if nested:
-            check_tree(entry.path)
+            yield from below(path)
+        else:
+            yield path
+
+
+def named(folder, part):
+    """The paths which a part of a pattern without wildcards means."""
+    path = os.path.join(folder, part)
+    name = nfc(part)
+    # The Mac opens a name in either form, and it is kept as written there.
+    if name == unicodedata.normalize("NFD", part) or os.path.lexists(path):
+        return [path]
+    try:
+        with os.scandir(folder or ".") as listed:
+            found = [
+                os.path.join(folder, e.name)
+                for e in listed
+                if nfc(e.name) == name
+            ]
+    except OSError:
+        found = []
+    return found or [path]
+
+
+def walk(start, parts):
+    """What the pattern ``parts`` under ``start`` may mean.
+
+    Not ``glob``, which compares spellings. A folder which a wildcard has to
+    search and cannot fails here, so that no file is passed over.
+    """
+    found = [start]
+    for i, part in enumerate(parts):
+        last = i == len(parts) - 1
+        if part == "**":
+            found = [p for folder in found for p in below(folder)]
+        elif glob.has_magic(part):
+            wanted = nfc(part)
+            found = [
+                os.path.join(folder, e.name)
+                for folder in found
+                for e in entries(folder)
+                if (hidden(part) or not hidden(e.name))
+                and fnmatch.fnmatchcase(nfc(e.name), wanted)
+            ]
+        else:
+            found = [p for folder in found for p in named(folder, part)]
+            if not last:
+                # This names a folder which cannot be searched.
+                found = [p for p in found if present(p)]
+        if not last:
+            found = [p for p in found if os.path.isdir(p or ".")]
+    return found
+
+
+def of_project(root):
+    """Name folders from the project of the caller, or else from ``root``."""
+    return connections.project(connections.bound_project() or root)
 
 
 def matches(pattern, root=None):
     if isinstance(pattern, str):
         return s3.objects(pattern)
-    # Escape only the project directory. Receipts and schema identities keep
-    # the original literal path, including brackets and wildcard characters.
-    search = str(pattern)
+    with of_project(root):
+        return local_matches(pattern, root)
+
+
+def local_matches(pattern, root):
+    # The project directory is taken as it is, brackets and wildcards included.
     if root is not None and pattern.is_relative_to(root):
-        search = str(Path(glob.escape(str(root))) / pattern.relative_to(root))
-    if not glob.has_magic(search):
-        return [pattern] if present(pattern) else []
-    found = sorted(
-        {
-            Path(p)
-            for p in glob.iglob(search, recursive=True)
-            if (status := present(p)) and stat.S_ISREG(status.st_mode)
-        }
-    )
-    # Afterwards, so that a folder closed while glob was in it is seen too.
-    check_listable(search)
+        start, parts = str(root), pattern.relative_to(root).parts
+    else:
+        start = pattern.anchor
+        parts = pattern.parts[1 if start else 0 :]
+    literal = not any(glob.has_magic(part) for part in parts)
+    found = []
+    for path in sorted({Path(p) for p in walk(start, parts)}):
+        if not (status := present(path)):
+            continue
+        if stat.S_ISREG(status.st_mode):
+            found.append(path)
+        elif literal:
+            # A pipe is read once and a read of it can wait for ever.
+            if not stat.S_ISDIR(status.st_mode):
+                raise ValueError(
+                    f"{path} is not a regular file. Write its contents to a file and use that"
+                )
+            found.append(path)
     return found
 
 
@@ -148,6 +216,11 @@ def canonical(path):
 def anchored(root, path):
     """Retain parents after symlinks, even when recording an absolute match."""
     return str(path.relative_to(root) if path.is_relative_to(root) else path)
+
+
+def shown(root, path):
+    """A file as a message names it: from the project where it lies inside."""
+    return path if isinstance(path, str) else anchored(root, path)
 
 
 def request_path(root, path):
@@ -185,6 +258,11 @@ def representatives(paths):
 
 
 def read(step, root, reader, limit=None, record=None, *, schema_only=False):
+    with of_project(root):
+        return watched_read(step, root, reader, limit, record, schema_only)
+
+
+def watched_read(step, root, reader, limit, record, schema_only):
     pattern = pattern_for(root, step["path"])
     paths = step.get("_paths")
     if paths is None:
@@ -280,19 +358,14 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
         # A late part may change how the first part must be read.
         if len(paths) > 1:
             limit = None
-        if step.get("_text_columns"):
-            settings["text_columns"] = step["_text_columns"]
+        for kind in HINTS:
+            if step.get(kind):
+                settings[kind[1:]] = step[kind]
     batches = []
-    schema = None
     for path in paths:
         memory.check()
         try:
-            if isinstance(path, Path) and path.suffix.lower() in {
-                ".md",
-                ".markdown",
-                ".txt",
-                ".pdf",
-            }:
+            if isinstance(path, Path) and path.suffix.lower() in formats.DOCUMENTS:
                 from .documents import read as document
 
                 batch = document(path, root, formats.payload(path))
@@ -306,19 +379,27 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
                 raise ValueError(
                     "Input has no columns. Include at least one named field"
                 )
+            names = (
+                previous[0].names
+                if previous
+                else batches[0].column_names
+                if batches
+                else batch.column_names
+            )
+            # The order of keys in JSON says nothing.
+            if (
+                formats.extensions(path)[0] in (".json", ".jsonl")
+                and batch.column_names != names
+                and sorted(batch.column_names) == sorted(names)
+            ):
+                batch = batch.select(names)
             if any(prev.names != batch.column_names for prev in previous):
                 raise ValueError(
                     f"Columns differ from previously loaded files: {batch.column_names}"
                 )
             if batches and batches[0].column_names != batch.column_names:
                 raise ValueError(
-                    f"Columns differ from {paths[0]}: expected {batches[0].column_names}, found {batch.column_names}"
-                )
-            if not delimited:
-                schema = (
-                    pa.unify_schemas([schema, batch.schema])
-                    if schema is not None
-                    else batch.schema
+                    f"Columns differ from {shown(root, paths[0])}: expected {batches[0].column_names}, found {batch.column_names}"
                 )
             memory.check()
             batches.append(batch)
@@ -329,9 +410,14 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
         except memory.LimitExceeded:
             raise
         except Exception as e:
-            raise ValueError(f"{path}: {e}") from e
+            # The message names the file as the job would, not the folders above.
+            raise ValueError(f"{shown(root, path)}: {e}") from e
     if delimited:
         if len(batches) > 1:
+            parts.missing_words(batches)
+            numbers = exponents(batches, paths, reader, settings)
+            if numbers:
+                settings["number_columns"] = numbers
             # Decide all token overrides together. A whole-file reread after
             # scale alignment would undo the casts on unrelated fields.
             text = set(settings.get("text_columns", ()))
@@ -342,7 +428,12 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
                     for t in batches
                 ):
                     text.add(name)
-                elif any(pa.types.is_decimal(t[name].type) for t in batches):
+                elif any(pa.types.is_decimal(t[name].type) for t in batches) and all(
+                    # Text which is no code must not be read as a number.
+                    not pa.types.is_string(t[name].type)
+                    or t[name].null_count == len(t)
+                    for t in batches
+                ):
                     decimals.append(name)
             for i, batch in enumerate(batches):
                 if any(
@@ -364,7 +455,7 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
                 scale = max(t[name].type.scale for t in batches)
                 for i, batch in enumerate(batches):
                     try:
-                        column = batch[name].cast(pa.decimal128(38, scale))
+                        column = combine.cast(batch[name], pa.decimal128(38, scale))
                     except pa.ArrowInvalid:
                         raise ValueError(
                             f"Column {name} exceeds decimal range. Use types: text or reduce the precision to 38 digits"
@@ -372,17 +463,17 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
                     batches[i] = batch.set_column(
                         batch.schema.get_field_index(name), name, column
                     )
-        try:
-            schema = (
-                pa.unify_schemas([batch.schema for batch in batches])
-                if len(batches) > 1
-                else batches[0].schema
-            )
-        except pa.ArrowTypeError as exc:
-            raise ValueError(f"{pattern}: {exc}") from exc
+            # A part which was read again has its words as text once more.
+            parts.missing_words(batches)
+    batches = parts.combine(batches, paths)
+    schema = batches[0].schema
+    if delimited:
         if not schema_only and not any(len(batch) for batch in batches):
             unknown = [f.name for f in schema if pa.types.is_null(f.type)]
-            if unknown:
+            # Nothing new to add to what earlier files have typed.
+            if unknown and previous:
+                batches, schema = [previous[0].empty_table()], previous[0]
+            elif unknown:
                 raise ValueError(
                     f"{pattern}: CSV header only. Add rows or set types: for {', '.join(unknown)}"
                 )
@@ -392,11 +483,7 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
             schemas[key] = base64.b64encode(
                 schema.remove_metadata().serialize()
             ).decode()
-    result = (
-        pa.concat_tables(batches, promote_options="default")
-        if len(batches) > 1
-        else batches[0]
-    )
+    result = pa.concat_tables(batches) if len(batches) > 1 else batches[0]
     return result.slice(0, sample) if sample is not None else result
 
 
@@ -404,8 +491,46 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def noop_key(run_id):
-    return "icebrewer.noop." + digest(run_id.encode())
+# A load belongs to a job and a run ID together. Jobs of one chain share the ID,
+# and a user may give two jobs the same one.
+JOB = "icebrewer.job"
+
+
+def noop_key(run_id, job=None):
+    """The table property which records a run that changed no data."""
+    key = "icebrewer.noop." + digest(run_id.encode())
+    return f"{key}.{job}" if job else key
+
+
+def same_run(properties, run_id, job):
+    """Whether these snapshot properties record this run of this job.
+
+    A record of 0.1.0 names no job, so there the run ID counts alone.
+    """
+    return properties.get("run-id") == run_id and (
+        job is None or properties.get(JOB) in (None, job)
+    )
+
+
+def noop(table, run_id, job):
+    """The record of a run of this job which changed no data, or None."""
+    value = table.properties.get(noop_key(run_id, job))
+    if value is not None:
+        return json.loads(value)
+    value = table.properties.get(noop_key(run_id))
+    if value is None:
+        return None
+    record = json.loads(value)
+    return record if job is None or record.get(JOB) in (None, job) else None
+
+
+def run_snapshot(table, run_id, job):
+    """The newest published snapshot of this run of this job, or None."""
+    for entry in reversed(table.history()):
+        snap = table.snapshot_by_id(entry.snapshot_id)
+        if snap and snap.summary and same_run(snap.summary, run_id, job):
+            return snap
+    return None
 
 
 def manifest_key(table):
@@ -543,19 +668,21 @@ def validate(steps):
                 raise ValueError(f"{key}: only_new cannot feed an overwrite target")
 
 
-def select(cat, name, run_id, steps, root, tracked, inventories):
+def select(cat, name, run_id, steps, root, tracked, inventories, job=None):
     # Pin the exact metadata used for selection. The later write must use
     # this same table object so a racing append fails the main assertion.
     table = cat.load_table(name) if cat and cat.table_exists(name) else None
     state = manifest(table)
     loaded = state["hashes"]
-    # Older macOS manifests used resolve(), which can retain the spelling
-    # supplied by the user. Only the filesystem may establish equivalence.
-    legacy = {}
+    # A manifest keeps the spelling a file had when it was loaded. macOS takes
+    # Data and data for one name unless the volume tells them apart, so a
+    # change of case alone must not read as a new file and load its rows again.
+    # Only the filesystem may say that two spellings are the same file.
+    by_folded = {}
     if sys.platform == "darwin":
         for name in loaded:
             if name.startswith("/"):
-                legacy.setdefault(
+                by_folded.setdefault(
                     unicodedata.normalize("NFD", name).casefold(), []
                 ).append(name)
     pending = {}
@@ -563,12 +690,8 @@ def select(cat, name, run_id, steps, root, tracked, inventories):
         table
         and run_id
         and (
-            noop_key(run_id) in table.properties
-            or any(
-                snap and snap.summary and snap.summary.get("run-id") == run_id
-                for h in table.history()
-                if (snap := table.snapshot_by_id(h.snapshot_id))
-            )
+            noop(table, run_id, job) is not None
+            or run_snapshot(table, run_id, job) is not None
         )
     )
     for source in sorted(tracked):
@@ -578,8 +701,8 @@ def select(cat, name, run_id, steps, root, tracked, inventories):
         paths = []
         for p, sha in inventories[source].hashes.items():
             identity = str(inventories[source].identities[p])
-            if legacy and identity not in loaded and isinstance(p, Path):
-                for alias in legacy.get(
+            if by_folded and identity not in loaded and isinstance(p, Path):
+                for alias in by_folded.get(
                     unicodedata.normalize("NFD", identity).casefold(), ()
                 ):
                     try:
@@ -636,7 +759,7 @@ def only_carried(steps, key, name, child):
     elif kind == "union":
         # A typed input beside a text one would no longer union.
         if not all(
-            str(steps[d].get("path", "")).lower().endswith((".csv", ".tsv"))
+            formats.extensions(steps[d].get("path", ""))[0] in (".csv", ".tsv")
             for d in inputs
         ):
             return None
@@ -685,10 +808,41 @@ def only_carried(steps, key, name, child):
     return found
 
 
+# What a table column says about reading a file: it is text, it holds fractions
+# or it is anything but text.
+HINTS = ("_text_columns", "_number_columns", "_typed_columns")
+FRACTIONS = ("float", "double", "decimal")
+TYPED = (*FRACTIONS, "int", "long", "date", "timestamp", "time", "boolean")
+
+
+def exponents(batches, paths, reader, settings):
+    """The fractions of one part say that the exponents of another are numbers.
+
+    Parts which were read as codes for that reason are read again, and the
+    columns which hold numbers are returned."""
+    numbers = set(settings.get("number_columns", ()))
+    for name in batches[0].column_names:
+        types = [batch[name].type for batch in batches]
+        if any(pa.types.is_floating(t) or pa.types.is_decimal(t) for t in types):
+            numbers.add(name)
+    for i, batch in enumerate(batches):
+        if any(
+            name in batch.column_names
+            and pa.types.is_string(batch[name].type)
+            and formats.identifier(batch[name])
+            and not formats.identifier(batch[name], fractions=True)
+            for name in numbers
+        ):
+            memory.check()
+            batches[i] = reader(paths[i], **dict(settings, number_columns=numbers))
+    return numbers
+
+
 def reading_hints(steps, cat, *, tolerant=False):
     """The columns each file reads as text, decided from the whole job."""
     return {
         k: frozenset(s.get("_text_columns", ()))
+        | {(kind, name) for kind in HINTS[1:] for name in s.get(kind, ())}
         for k, s in text_hints(steps, cat, tolerant=tolerant).items()
         if s["type"] == "file"
     }
@@ -696,10 +850,15 @@ def reading_hints(steps, cat, *, tolerant=False):
 
 def with_hints(steps, hints):
     """Read a part of a job as ``reading_hints`` says the whole job does."""
-    return {
-        k: dict(s, _text_columns=set(hints[k])) if hints.get(k) else s
-        for k, s in steps.items()
-    }
+    result = dict(steps)
+    for k, names in hints.items():
+        if k not in result or not names:
+            continue
+        step = result[k] = dict(result[k])
+        for name in names:
+            kind, name = name if isinstance(name, tuple) else (HINTS[0], name)
+            step.setdefault(kind, set()).add(name)
+    return result
 
 
 def text_hints(steps, cat, *, tolerant=False):
@@ -743,18 +902,24 @@ def text_hints(steps, cat, *, tolerant=False):
         text = {name for name, c in spec.items() if c.get("type") == "string"}
         back = {name: c.get("from", name) for name, c in spec.items()}
         declared.extend((d, back[n], key) for n in text for d in step.get("inputs", ()))
-        names = set()
+        held = {}
         try:
             if cat and cat.table_exists(target):
-                names.update(
-                    f.name
+                held = {
+                    f.name: str(f.field_type)
                     for f in cat.load_table(target).schema().fields
-                    if str(f.field_type) == "string"
-                )
+                }
         except unfinished:
             pass
-        names = {back.get(n, n) for n in names - text}
-        wanted.append((key, names))
+        for kind, found in (
+            ("_text_columns", {n for n, t in held.items() if t == "string"}),
+            (
+                "_number_columns",
+                {n for n, t in held.items() if t.startswith(FRACTIONS)},
+            ),
+            ("_typed_columns", {n for n, t in held.items() if t.startswith(TYPED)}),
+        ):
+            wanted.append((key, {back.get(n, n) for n in found - text}, kind))
     for key, name, child in declared:
         try:
             found = only_carried(steps, key, name, child)
@@ -766,19 +931,19 @@ def text_hints(steps, cat, *, tolerant=False):
     for root_step in wanted:
         todo = [root_step]
         while todo:
-            k, names = todo.pop()
-            token = (k, frozenset(names))
+            k, names, kind = todo.pop()
+            token = (k, frozenset(names), kind)
             if not names or token in seen:
                 continue
             seen.add(token)
             try:
                 current = steps[k]
                 if current["type"] == "file":
-                    current.setdefault("_text_columns", set()).update(names)
+                    current.setdefault(kind, set()).update(names)
                 elif current["type"] == "sql" and len(current["inputs"]) == 1:
                     # Fast path for a direct projection.
                     if re.match(r"(?is)^\s*select\s+\*\s+from\s+", current["query"]):
-                        todo.append((current["inputs"][0], names))
+                        todo.append((current["inputs"][0], names, kind))
                         continue
                     from sqlglot import exp, parse_one
                     from sqlglot.errors import SqlglotError
@@ -798,7 +963,7 @@ def text_hints(steps, cat, *, tolerant=False):
                                 and item.alias_or_name in names
                             ):
                                 projected.add(col.name)
-                        todo.append((current["inputs"][0], projected))
+                        todo.append((current["inputs"][0], projected, kind))
                 elif current["type"] == "tidy":
                     spec = current["columns"]
                     back = {
@@ -813,15 +978,14 @@ def text_hints(steps, cat, *, tolerant=False):
                         if "sql" in c or c.get("type") == "string"
                     }
                     todo.extend(
-                        (d, {back.get(n, n) for n in names - new})
+                        (d, {back.get(n, n) for n in names - new}, kind)
                         for d in current["inputs"]
                     )
                 elif current["type"] == "join":
                     left, right = current["inputs"]
                     mapping = combine.pairs(current["key"])
-                    todo.extend(
-                        [(left, names), (right, {mapping.get(n, n) for n in names})]
-                    )
+                    other = {mapping.get(n, n) for n in names}
+                    todo.extend([(left, names, kind), (right, other, kind)])
                 elif current["type"] in (
                     "load",
                     "check",
@@ -829,7 +993,7 @@ def text_hints(steps, cat, *, tolerant=False):
                     "dedupe",
                     "union",
                 ):
-                    todo.extend((d, names) for d in current["inputs"])
+                    todo.extend((d, names, kind) for d in current["inputs"])
             except unfinished:
                 continue
     return steps
@@ -846,6 +1010,7 @@ def prepare(
     *,
     skipped=None,
     hints=None,
+    job=None,
 ):
     """Specialize only paths whose pending file sets differ between targets.
 
@@ -875,7 +1040,7 @@ def prepare(
         name = load["table"]
         try:
             selection, pending, repeated = select(
-                cat, name, run_id, steps, root, tracked, inventories
+                cat, name, run_id, steps, root, tracked, inventories, job
             )
             table = selection.table
             labels = {k: [str(p) for p in paths] for k, paths in pending.items()}

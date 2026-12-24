@@ -11,11 +11,37 @@ dialog>[data-bar][data-scrolled], .ins>[data-bar][data-scrolled] {border-bottom-
 @media(max-width:1079px) {.ins>[data-bar] {position:static}}
 </style>
 <script>
+// A key which the input method is still using. Chrome says isComposing; Safari
+// ends the composition first and then sends that keydown with keyCode 229.
+const composing=e=>e.isComposing||e.keyCode===229;
 // JSON dictionaries and locally built maps can contain any user name.
 function nameMap(entries) {
   const map=Object.create(null);
   for(const [name,value] of entries)map[name]=value;
   return map;
+}
+// The browser's own "Failed to fetch" says neither what happened nor what
+// helps. A page shows the sentence where it shows any error; show and clear are
+// for a page with one place for it. The next request which gets through takes
+// it away, but not when the lost one was what the reader asked for: a check
+// which runs by itself right after must not hide that nothing was done.
+function nameSilentServer({show=()=>{},clear=()=>{},unsaved=()=>false,
+    asked=()=>false,leaving=()=>false}={}) {
+  const send=window.fetch.bind(window);
+  let said="";
+  window.fetch=async(input,options)=>{
+    let response;
+    try{response=await send(input,options)}
+    catch(e){
+      if(e.name!=="TypeError"||leaving())throw e;
+      const sentence="@@serverDown@@"+(unsaved()?" @@serverDownEdits@@":"");
+      said=asked(options)?"":sentence;
+      show(sentence);
+      throw new TypeError(sentence);
+    }
+    if(said){clear(said);said=""}
+    return response;
+  };
 }
 function parseData(text) {
   return JSON.parse(text,(_,value)=>
@@ -62,6 +88,13 @@ function num(n, options) {
   }
   return n?.toLocaleString("@@lang@@",options) ?? "—";
 }
+function memorySize(bytes) {
+  const gb = bytes / 1e9;
+  const digits = gb > 0 && gb < .01 ? Math.ceil(-Math.log10(gb)) + 1 : 2;
+  return num(gb, {minimumFractionDigits: digits, maximumFractionDigits: digits}) + " GB";
+}
+// Fills the {names} of a sentence which have a value. Others stay.
+const fillKnown=(text,values={})=>text.replace(/\{(\w+)\}/g,(all,key)=>Object.hasOwn(values,key)?values[key]:all);
 
 (() => {
   // A fast load may finish, move a control or open a dialog between taps.
@@ -108,6 +141,8 @@ const watchBar=(()=>{
   addEventListener("DOMContentLoaded",()=>document.querySelectorAll("[data-bar]").forEach(watch));
   document.addEventListener("scroll",all,true);
   addEventListener("resize",all);
+  // A dialog just opened is not measured before the next frame. Tab can come first.
+  document.addEventListener("keydown",e=>{if(e.key==="Tab")all()},true);
   return watch;
 })();
 </script>

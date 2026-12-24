@@ -108,17 +108,6 @@ def day_files(table, column):
         yield task.file, reader.to_table([task])
 
 
-def day_rows(table, column):
-    """The rows the table holds for the day now."""
-    schema = schema_to_pyarrow(table.schema(), include_field_ids=False)
-    found = [schema.empty_table()]
-    if table.current_snapshot():
-        for _, part in day_files(table, column):
-            part = part.cast(schema)
-            found.append(part.filter(mask(part[column])))
-    return pa.concat_tables(found)
-
-
 def conform(data, schema):
     """Incoming rows as the table types them, so they can join surviving rows."""
     columns = [

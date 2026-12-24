@@ -197,12 +197,7 @@ def test_kill(tmp_path, monkeypatch, mode, point):
         assert interrupted["tables_loaded"] >= 1
         assert interrupted["resume"]["available"]
     monkeypatch.setattr(database, "read", lambda s, *args: pa.table({"id": [1, 2]}))
-    if point in ("keep", "record"):
-        with pytest.raises(ValueError, match="source_changed"):
-            jobs.run(tmp_path, path, resume=True)
-        jobs.run(tmp_path, path, "again")
-    else:
-        assert jobs.run(tmp_path, path, resume=True)["run_id"] == "first"
+    assert jobs.run(tmp_path, path, resume=True)["run_id"] == "first"
     for table in ("db.one", "db.two"):
         assert sorted(
             storage.catalog(tmp_path)
@@ -267,6 +262,25 @@ def test_editor_resume(tmp_path):
     assert resumed["status"] == "success", resumed.get("error")
     assert resumed["tables_loaded"] == 2
     assert resumed["results"]["publish"]["status"] == "skipped"
+
+
+@pytest.mark.parametrize("run_id", ["bad1", "a b", "../x", "매일", "r" * 300])
+def test_editor_resumes_an_id_of_the_command_line(tmp_path, run_id):
+    from icebrewer import server
+
+    path = tmp_path / "daily.yaml"
+    path.write_text(DOC.replace("{connection: local, table: a}", "a.csv"))
+    (tmp_path / "a.csv").write_text("id\n1\n2\n")
+    with pytest.raises(ValueError):
+        jobs.run(tmp_path, path, run_id)
+    opened = server.request(path, "open", {})
+    opened["steps"]["verify"]["min_rows"] = 2
+    with pytest.raises(ValueError, match="Invalid run ID"):
+        server.request(path, "run", dict(opened, unchanged=False, run_id=run_id))
+    resumed = server.request(path, "run", dict(opened, resume=True, run_id=run_id))
+    assert resumed["status"] == "success", resumed.get("error")
+    assert jobs.logs(tmp_path, "daily", run_id)["status"] == "success"
+    assert resumed["tables_loaded"] == 2
 
 
 def test_validation_without_state(tmp_path):
@@ -378,12 +392,8 @@ def test_crash_cleanup(tmp_path, monkeypatch, point):
         assert tmp.is_file()
         kept.write_bytes(b"mine")
     monkeypatch.setattr(database, "read", lambda s: pa.table({"id": [1, 2]}))
-    if point == "cleanup-after":
-        jobs.run(tmp_path, path, resume=True)
-    else:
-        with pytest.raises(ValueError, match="source_changed"):
-            jobs.run(tmp_path, path, resume=True)
-        jobs.run(tmp_path, path)
+    # Nothing received the read whose copy was interrupted, so it is made again.
+    jobs.run(tmp_path, path, resume=True)
     remaining = list(kept.parent.iterdir())
     if point == "link-after":
         assert remaining == []
@@ -392,9 +402,7 @@ def test_crash_cleanup(tmp_path, monkeypatch, point):
         assert remaining[0].read_bytes() == b"mine"
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_reorder_targets_and_checks(tmp_path, monkeypatch, legacy):
-
+def test_reorder_targets_and_checks(tmp_path):
     (tmp_path / "a.csv").write_text("id\n1\n2\n")
     path = tmp_path / "daily.yaml"
     doc = "collect: {src: a.csv}\nserve:\n"
@@ -402,17 +410,8 @@ def test_reorder_targets_and_checks(tmp_path, monkeypatch, legacy):
     second = "  db.two: {from: src, mode: append, check: {min_rows: 9}}\n"
     third = "  db.three: {from: src, mode: append, check: {min_rows: 1}}\n"
     path.write_text(doc + first + second + third)
-    with monkeypatch.context() as patch:
-        if legacy:
-
-            def old_signature(steps, key):
-                return resume.digest(
-                    {k: steps[k] for k in resume.files.ancestors(steps, key)}
-                )
-
-            patch.setattr(resume, "signature", old_signature)
-        with pytest.raises(ValueError, match="Expected at least 9 rows, found 2"):
-            jobs.run(tmp_path, path, "once")
+    with pytest.raises(ValueError, match="Expected at least 9 rows, found 2"):
+        jobs.run(tmp_path, path, "once")
     path.write_text(doc + third + first + second.replace("9", "1"))
     history = jobs.logs(tmp_path, "daily", "once")
     assert history["resume"]["available"]

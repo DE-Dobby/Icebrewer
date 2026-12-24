@@ -1,10 +1,12 @@
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from icebrewer import cli, engine, jobs, lineage, pipeline
+from icebrewer.i18n import strings
 
 EXAMPLES = Path("examples")
 
@@ -306,3 +308,41 @@ def test_lineage_suggestions(tmp_path, monkeypatch, capsys):
     assert result.value.code == 1
     error = capsys.readouterr().err
     assert "sales.orders.amount" in error and "paid.amount" in error
+
+
+def test_run_date_is_bound(tmp_path, one_day):
+    today = datetime.now(timezone.utc).date().isoformat()
+    (tmp_path / f"{today}.csv").write_text("id,n\n1,2\n", encoding="utf-8")
+    path = tmp_path / "dated.yaml"
+    path.write_text(
+        """
+run_date: {days_ago: 0}
+collect:
+  o: "{run_date}.csv"
+transform:
+  t: {from: o, sql: "select id, n + 1 as m from o where $run_date is not null"}
+serve:
+  s.t: {from: t, mode: overwrite}
+""",
+        encoding="utf-8",
+    )
+    cat = lineage.run(tmp_path, path)
+    register(tmp_path, path)
+    for report in (cat, lineage.run(tmp_path, "dated")):
+        assert report["tables"]["s.t"]["m"]["value"] == ["o.n"]
+        assert not report["tables"]["s.t"]["m"]["unknown"]
+
+
+def test_text_shows_a_load_as_its_table_only(tmp_path, capsys):
+    (tmp_path / "a.csv").write_text("id,n\n1,2\n", encoding="utf-8")
+    path = tmp_path / "j.yaml"
+    path.write_text(
+        "collect: {o: a.csv}\nserve:\n  s.t: {from: o, mode: overwrite}\n",
+        encoding="utf-8",
+    )
+    lineage.display(lineage.run(tmp_path, path, present=True), strings("en"))
+    shown = capsys.readouterr().out
+    assert "s.t.n" in shown and "publish" not in shown
+    with pytest.raises(ValueError) as error:
+        lineage.run(tmp_path, path, "n")
+    assert str(error.value) == "Use a full column name for n: o.n, s.t.n"

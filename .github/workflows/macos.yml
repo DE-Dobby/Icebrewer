@@ -1,0 +1,49 @@
+# The tests of ci.yml on macOS, in a workflow of its own: GitHub has few Mac runners,
+# and a job which never got one must not turn the CI badge of main red.
+name: macOS
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  # A newer push to a pull request replaces its run. Every commit of main is checked.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+        python: ["3.11", "3.12", "3.13", "3.14"]
+        # GitHub has few Mac runners. Only a run started by hand tests 3.12 and 3.13 on macOS.
+        exclude: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[]' || '[{"os":"macos-latest","python":"3.12"},{"os":"macos-latest","python":"3.13"}]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install build pytest pytest-xdist ruff 'pypdf>=5'
+      - run: ruff check --select E4,E9,F icebrewer tests
+      - run: python -m build
+      - run: python -m pip install '.[avro,s3,mysql,postgres,pdf,vectors]'
+      - run: python -m pytest -q -n auto --dist worksteal
+      - name: Smoke test the base wheel
+        run: |
+          python -m venv "$RUNNER_TEMP/base"
+          source "$RUNNER_TEMP/base/bin/activate"
+          python -m pip install dist/*.whl
+          cd "$(mktemp -d)"
+          icebrewer --version
+          icebrewer init
+          icebrewer verify orders.yaml
+          icebrewer run orders.yaml --run-id first
+          icebrewer history sales.orders

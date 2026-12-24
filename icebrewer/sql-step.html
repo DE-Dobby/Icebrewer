@@ -58,7 +58,7 @@
 // The SQL step keeps its one text area, so typing, IME and undo stay native.
 const sqlStepWords=new Set(("all and any array as asc between both by case cast check column constraint create cross current current_date current_time current_timestamp default desc distinct do else end except exists false fetch filter first following for foreign from full group grouping having in inner intersect interval into is join last lateral leading left like limit natural no not null nulls offset on only or order outer over partition position primary qualify range references right row rows select session_user set some symmetric table tablesample then to trailing true union unique user using values when where window with").split(" "));
 const sqlStepFunctions=[["count","count(*)"],["sum"],["avg"],["min"],["max"],["round"],["coalesce"],["nullif"],["abs"],["floor"],["ceil"],["lower"],["upper"],["trim"],["length"],["substr"],["replace"],["concat"],["starts_with"],["ends_with"],["contains"],["strpos"],["split_part"],["regexp_replace"],["date_trunc"],["date_part"],["to_date"],["to_timestamp"],["row_number","row_number() OVER ()"],["median"],["approx_distinct"],["string_agg"],["array_agg"]];
-const sqlStepIdent=name=>/^[a-z_][a-z0-9_]*$/.test(name)&&!sqlStepWords.has(name)?name:sqlName(name);
+const sqlStepIdent=name=>sqlBare(name)&&!sqlStepWords.has(name)?name:sqlName(name);
 const sqlStepResults=new Map(), sqlStepAnswers=new Map();
 const sqlStepView={key:null,big:false,search:{},expanded:{}};
 let sqlStepPanel=null;
@@ -536,7 +536,7 @@ stepEditors.sql=(form,n)=>{
       return;
     }
     // Keys that belong to an input method are never taken.
-    if(e.isComposing||e.keyCode===229)return;
+    if(composing(e))return;
     if(e.key===" "&&e.ctrlKey){e.preventDefault();sqlStepSuggest(true);return}
     if(!sqlStepPanel.items||e.metaKey||e.ctrlKey||e.altKey)return;
     if(e.key==="ArrowDown"||e.key==="ArrowUp")sqlStepActive(sqlStepPanel.active+(e.key==="ArrowDown"?1:-1));
@@ -550,7 +550,7 @@ stepEditors.sql=(form,n)=>{
     e.stopPropagation();
   });
   box.addEventListener("keydown",e=>{
-    if(!sqlStepView.big||e.isComposing)return;
+    if(!sqlStepView.big||composing(e))return;
     if(e.key==="Escape"){
       e.preventDefault();
       e.stopPropagation();
@@ -575,7 +575,6 @@ window.addEventListener("stepstale",()=>{
 });
 // The shared step frame may load after this file.
 document.addEventListener("DOMContentLoaded",()=>{
-  if(typeof stepFields==="undefined")return;
   stepFields.sql=(key,n)=>[{at:'[data-c="0"]',label:n.c[0][0],empty:!n.c[0][1].trim()}];
 });
 </script>

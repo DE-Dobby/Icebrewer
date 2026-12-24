@@ -12,12 +12,34 @@ from pathlib import Path
 
 @lru_cache
 def strings(lang):
-    return json.loads(Path(__file__).with_name(lang + ".json").read_text())
+    """Every text by its key, the labels and the raised sentences together."""
+    texts = json.loads(
+        Path(__file__).with_name(lang + ".json").read_text(encoding="utf-8")
+    )
+    texts.update(texts.pop("raised"))
+    return texts
+
+
+def raised(lang):
+    """The sentences which the product raises, the only texts a message is
+    compared with. A label must not go here: "{n} changed" would be taken for
+    "main history changed"."""
+    path = Path(__file__).with_name(lang + ".json")
+    return json.loads(path.read_text(encoding="utf-8"))["raised"]
 
 
 def language(explicit=None):
     value = explicit or os.getenv("ICEBREWER_LANG") or "en"
     return "ko" if value.lower().split("_")[0].split("-")[0] == "ko" else "en"
+
+
+# Arrow puts its own words around an OS error and repeats it after "Detail:".
+# Neither part may reach into the next of several errors.
+_ARROW = r"\[Errno \d+\] (?:(?!\. Detail: |\[Errno )[^'\n])*"
+_ARROW_PATH = _ARROW + r"'(?P<path>(?:(?!\. Detail: ).)+)'\. Detail: \[errno \d+\] "
+_ARROW_ANY = r"\[Errno \d+\] (?:(?!\. Detail: |\[Errno ).)*\. Detail: \[errno \d+\] "
+_FULL = r"(?:No space left on device|Disk quota exceeded|Disc quota exceeded)"
+_DENIED = r"(?:Permission denied|Read-only file system)"
 
 
 # Match known diagnostics at the presentation boundary. Keep original details
@@ -45,6 +67,15 @@ _DIAGNOSTICS = (
         r"Unknown column (?P<column>.+?) in take, available (?P<columns>[\s\S]+)",
         "stepTake",
     ),
+    (
+        r"Unknown column (?P<column>.+?) in the table columns, available (?P<columns>.+)",
+        "unknownTableColumn",
+    ),
+    (
+        r"Unknown column (?P<column>.+?) in keep, available (?P<columns>[\s\S]+)",
+        "keepUnknown",
+    ),
+    (r"CSV line (?P<line>[\d,]+)", "csvLineOnly"),
     (
         r"Unknown (?:column|key) (?P<column>.+?), available (?P<columns>[\s\S]+)",
         "stepColumn",
@@ -79,10 +110,6 @@ _DIAGNOSTICS = (
         "stepKeep",
     ),
     (
-        r"Unknown column (?P<column>.+?) in the table columns, available (?P<columns>.+)",
-        "unknownTableColumn",
-    ),
-    (
         r"Unknown column (?P<column>.+) in (?P<option>partition|sort)",
         "unknownOptionColumn",
     ),
@@ -93,6 +120,10 @@ _DIAGNOSTICS = (
     (
         r"Cannot partition column (?P<column>.+) of type (?P<type>\S+) by (?P<kind>\w+)",
         "cannotPartition",
+    ),
+    (
+        r"Cannot convert value in column (?P<column>.+?) to (?P<type>\S+), for example (?P<example>[\s\S]+?)\. An existing column keeps its type, so change the value in a SQL step or load into a new table with columns: (?P<advice>.+)",
+        "cannotConvertFixed",
     ),
     (
         r"Cannot convert value in column (?P<column>.+?) to (?P<type>decimal\(\d+,\d+\)|[a-z]+), for example (?P<example>[\s\S]+)",
@@ -126,6 +157,10 @@ _DIAGNOSTICS = (
         "typeRepair",
     ),
     (
+        r"Column (?P<column>.+?) is (?P<expected>.+?) in the raw table and (?P<actual>[^;]+) in the source",
+        "rawType",
+    ),
+    (
         r"(?:Upsert|Source) columns differ: missing (?P<missing>.*), new (?P<extra>.*)",
         "sourceDiff",
     ),
@@ -148,9 +183,26 @@ _DIAGNOSTICS = (
         r"PyArrow table contains more columns: (?P<columns>.+)\. Update the schema first.*",
         "extraColumns",
     ),
+    (_ARROW_PATH + _DENIED, "deniedPath"),
+    (_ARROW_ANY + _DENIED, "deniedAnywhere"),
+    (_ARROW_PATH + _FULL, "diskFull"),
+    (_ARROW_ANY + _FULL, "diskFullAnywhere"),
     (
         r"\[Errno \d+\] (?:Permission denied|Read-only file system): (?P<path>.+)",
         "deniedPath",
+    ),
+    (
+        r"\[Errno \d+\] (?:No space left on device|Disk quota exceeded|Disc quota exceeded)"
+        r": (?P<quote>['\"])(?P<path>.+?)(?P=quote)",
+        "diskFull",
+    ),
+    (
+        r"\[Errno \d+\] (?:No space left on device|Disk quota exceeded|Disc quota exceeded)",
+        "diskFullAnywhere",
+    ),
+    (
+        r"\[Errno \d+\] Is a directory: (?P<quote>['\"])(?P<path>.+?)(?P=quote)",
+        "isFolder",
     ),
     (
         r"Cannot read the folder (?P<path>.+)\. Check its permissions",
@@ -162,7 +214,27 @@ _DIAGNOSTICS = (
 )
 
 
+# The sentence for each reason why a run cannot be resumed. The editor has the
+# same list in studio.html.
+RESUME_REASONS = dict(
+    different_file="resumeDifferent",
+    newer_run="resumeNewer",
+    source_changed="resumeSource",
+    timezone_changed="resumeTimezone",
+    upstream_changed="resumeUpstream",
+    kept_data_missing="resumeMissing",
+    expired="resumeExpired",
+    not_kept="resumeSize",
+)
+
+
 _SAFETY_KO = (
+    (
+        r"Table does not exist: (.+)",
+        "{0} 테이블이 없어요. 이름을 확인하거나 먼저 작업을 실행하세요",
+    ),
+    (r"Refusing to overwrite (.+)", "이미 있는 {0}은(는) 덮어쓰지 않아요."),
+    (r"Example already initialized", "이 폴더에는 이미 예제를 만들었어요."),
     (
         r"\$run_date cannot be given the time zone of column (.+) with certainty in "
         r"this step\. Write .+",
@@ -275,10 +347,6 @@ _SAFETY_KO = (
         "{}은 다른 입력에서 사용하는 테이블이에요. 이 입력의 save_raw에 다른 테이블 이름을 지정하세요.",
     ),
     (
-        r"Cannot verify the original job file for this older run\. Check loaded tables before starting a new run\.",
-        "이전 실행에서 사용한 작업 파일을 확인할 수 없어요. 새 실행을 시작하기 전에 적재된 테이블을 확인하세요.",
-    ),
-    (
         r"(.*)JSON input has no columns\. Add a named field to at least one object",
         "{}JSON 입력에 열이 없어요. 객체 하나 이상에 이름이 있는 필드를 추가하세요.",
     ),
@@ -293,14 +361,6 @@ _SAFETY_KO = (
     (
         r"Table (.+) is stored outside the project\. Run export and reload into a new table",
         "{} 테이블이 프로젝트 밖에 저장되어 있어요. export로 내보낸 뒤 새 테이블에 다시 적재하세요.",
-    ),
-    (
-        r"No type for column (.+)\. Set CSV types or use CAST in SQL",
-        "{} 열의 형식을 알 수 없어요. CSV의 types에 형식을 지정하거나 SQL에서 CAST를 사용하세요.",
-    ),
-    (
-        r"Cannot verify numeric column (.+)\. Use an explicit CAST on the operands",
-        "{} 열의 숫자 형식을 확인할 수 없어요. CAST로 연산에 사용할 형식을 지정하세요.",
     ),
     (
         r"Invalid CSV quote on line ([\d,]+)\. Close the field and double embedded quotes",
@@ -327,10 +387,6 @@ _SAFETY_KO = (
         "{} 열에 텍스트와 숫자가 섞였어요. 텍스트는 '1'처럼 따옴표로 감싸거나 CAST로 형식을 지정하세요.",
     ),
     (
-        r"Column (.+) is text\. Use quotes around each allowed value",
-        "{} 열은 텍스트예요. 각 허용 값을 따옴표로 감싸세요.",
-    ),
-    (
         r"Numeric overflow risk in a join condition on column (.+)\. Put this condition in WHERE instead of ON, where each row is checked",
         "{} 열을 쓰는 조인 조건이 정수 범위를 벗어날 수 있어요. 이 조건을 ON에서 WHERE로 옮기면 행마다 확인해요.",
     ),
@@ -341,10 +397,6 @@ _SAFETY_KO = (
     (
         r"Integer overflow in column (.+?): (.+) does not fit a (\d+)-bit integer\. Try CAST\((.+) AS DECIMAL\(38,0\)\)",
         "{} 열의 값이 너무 커서 멈췄어요. {} 계산 결과는 {}비트 정수에 담을 수 없어요. CAST({} AS DECIMAL(38,0))로 바꿔 계산해 보세요.",
-    ),
-    (
-        r"Numeric overflow or precision loss in column (.+)\. Use a wider DECIMAL type or reduce the range",
-        "{} 열의 숫자 범위를 벗어나거나 정밀도가 손실돼요. 더 큰 DECIMAL 형식을 쓰거나 값의 범위를 줄이세요.",
     ),
     (
         r"Column (.+) has timestamps finer than a microsecond\. Set types: text or reduce the precision",
@@ -359,16 +411,16 @@ _SAFETY_KO = (
         "{} 열을 실수로 읽으면 정밀도가 손실돼요. types에 decimal 또는 text를 지정하세요.",
     ),
     (
+        r"No type for column (.+): it has no value in any row, so a new table cannot know its type\. Set types: \{.+: text\} for a CSV file or a type under columns:, or skip the column",
+        "{0} 열에는 값이 하나도 없어서 새 테이블의 타입을 알 수 없어요. CSV 파일은 types: {{{0}: text}}를, 아니면 columns: 아래에 타입을 지정하거나 그 열을 빼 주세요.",
+    ),
+    (
         r"Column (.+) contains identifiers\. Set types: .+",
         "{} 열에 식별자가 있어요. types에 text를 지정하세요.",
     ),
     (
         r"Column (.+) mixes numbers and other JSON types\. Use one type",
         "{} 열에 숫자와 다른 JSON 형식이 섞였어요. 한 가지 형식을 사용하세요.",
-    ),
-    (
-        r"Cannot verify SQL column types\. Simplify the expression or use an explicit CAST",
-        "SQL 열 형식을 확인할 수 없어요. 식을 단순화하거나 CAST로 형식을 지정하세요.",
     ),
     (
         r"Type mismatch for (.+): the target is an integer\. To preserve text or leading zeros, use a new table with .+ as text",
@@ -397,7 +449,7 @@ def number(value):
     ):
         return f"{int(match[1]):,}{match[2] or ''}"
     if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
-        return format(value, ",")
+        return format(value, ",f" if isinstance(value, Decimal) else ",")
     return cell(value)
 
 
@@ -422,6 +474,7 @@ def translate_error(message, lang, names=None):
     if localized := localized_failure(message, lang):
         return localized
     en = strings("en")
+    sentences = raised("en")
     t = strings(lang)
     if match := re.fullmatch(
         r"(Column|Group) (.+?): ((?:Schema error|SQL error|Error during planning)[\s\S]*)",
@@ -429,19 +482,26 @@ def translate_error(message, lang, names=None):
     ):
         where = t["stepAt" + match[1]].format(name=match[2])
         return f"{where}: {translate_error(match[3], lang)}"
-    if message == "source_changed":
-        return t["resumeSource"]
+    if message == "Interrupted":
+        return t["interruptedReason"]
+    # A sentence added to another one.
+    for added in ("rawAsItIs", "rawKeepsColumns"):
+        if message.endswith(en[added]):
+            first = message.removesuffix(en[added])
+            return translate_error(first, lang, names) + t[added]
+    if message in RESUME_REASONS:
+        return t[RESUME_REASONS[message]]
     if message == ZONE_CHANGED:
         return t["resumeTimezone"]
     if match := re.fullmatch(
         r"File changed while reading: (.+)\. Run again\.", message, re.S
     ):
         return f"{t['readChanged']} · {match[1]} · {t['readRetry']}"
-    for key, pattern in en.items():
-        if key.startswith("conn") and isinstance(pattern, str):
+    for key, pattern in sentences.items():
+        if key.startswith("conn"):
             if pattern == message:
                 return t[key]
-            for field in ("variable", "extra"):
+            for field in ("variable", "extra", "type"):
                 marker = "{" + field + "}"
                 if marker in pattern:
                     prefix, _, suffix = pattern.partition(marker)
@@ -488,7 +548,9 @@ def translate_error(message, lang, names=None):
                 ]
             return t[key].format(**values)
     if "; " in message:
-        return "; ".join(translate_error(part, lang) for part in message.split("; "))
+        return "; ".join(
+            translate_error(part, lang, names) for part in message.split("; ")
+        )
     if match := re.fullmatch(
         r"(?:(.+?): )?(unique|not_null|values|range|exists_in) failed: (.+)", message
     ):
@@ -501,20 +563,6 @@ def translate_error(message, lang, names=None):
         ):
             place = (names or {}).get(step[1], step[1])
         return f"{place}: {text}"
-    templates = list(en)[list(en).index("unknownJob") :]
-    for key in templates:
-        hint = t.get(key + "Hint")
-        if lang == "en" and not hint:
-            continue
-        template = en[key]
-        parts = re.split(r"(\{\w+\})", template)
-        pattern = "".join(
-            f"(?P<{v[1:-1]}>.+?)" if v.startswith("{") else re.escape(v) for v in parts
-        )
-        match = re.fullmatch(pattern, message)
-        if match:
-            text = t[key].format(**match.groupdict())
-            return f"{text} · {hint}" if hint else text
     prefix, sep, detail = message.partition(": ")
     place = re.fullmatch(
         r"(collect|transform|serve)\.(.+?)(?: \(line \d+\))?(?:\.check)?", prefix
@@ -527,9 +575,38 @@ def translate_error(message, lang, names=None):
             )
         detail = detail.removeprefix(key + ": ")
         return f"{(names or {}).get(key, key)}: " + translate_error(detail, lang)
+    # A sentence which begins with a value would take the step in front into it.
+    if sep and re.fullmatch(r"\w+", prefix) and detail in sentences.values():
+        return f"{(names or {}).get(prefix, prefix)}: " + translate_error(detail, lang)
+    # Of two sentences which match, the one with more words of its own wins,
+    # wherever the two stand.
+    found = []
+    for key, sentence in sentences.items():
+        hint = t.get(key + "Hint")
+        if lang == "en" and not hint:
+            continue
+        parts = re.split(r"(\{\w+\})", sentence)
+        # A value said twice refers back to the first place.
+        pattern = "".join(
+            (f"(?P={v[1:-1]})" if v in parts[:i] else f"(?P<{v[1:-1]}>.+?)")
+            if v.startswith("{")
+            else re.escape(v)
+            for i, v in enumerate(parts)
+        )
+        if match := re.fullmatch(pattern, message):
+            found.append((len("".join(parts[::2])), key, match, hint))
+    if found:
+        _, key, match, hint = max(found, key=lambda item: item[0])
+        text = t[key].format(**match.groupdict())
+        return f"{text} · {hint}" if hint else text
     if sep and ("/" in prefix or "\\" in prefix):
-        return prefix + ": " + translate_error(detail, lang)
-    if sep and re.fullmatch(r"[\w. -]+(?:\(line \d+\)(?:\.check)?)?", prefix):
+        text = translate_error(detail, lang)
+        # The sentence may name the file itself.
+        return text if prefix in text else prefix + ": " + text
+    # A step, a job, a table or a file name. Words with spaces are a sentence.
+    if sep and re.fullmatch(
+        r"(?:[\w.-]+(?:, [\w.-]+)*|.+\.\w+)(?: ?\(line \d+\)(?:\.check)?)?", prefix
+    ):
         return prefix + ": " + translate_error(detail, lang)
     if lang == "en":
         return message
@@ -537,6 +614,9 @@ def translate_error(message, lang, names=None):
     name = message.title().replace(" ", "")
     if reason := t.get("listReason" + name) or t.get("notifyReason" + name):
         return reason.rstrip(".") + "."
+    # A text which is Korean already, such as one another part has formatted.
+    if re.search(r"[가-힣][.?]?( |$)", message) and re.search(r"(요|다)\.", message):
+        return message
     if "No such file" in message or "FileNotFound" in message:
         return t["badFile"] + " · " + message
     if "SQL" in message or "DataFusion" in message:
@@ -568,10 +648,17 @@ def compact(value):
     return int(value) if isinstance(value, float) and value.is_integer() else value
 
 
+def written_out(value):
+    """A decimal with its zeros, never as 1.00E-8."""
+    return format(value, "f") if isinstance(value, Decimal) else str(value)
+
+
 def cell(value):
     if isinstance(value, (list, tuple, dict)):
-        return json.dumps(value, ensure_ascii=False, default=str)
-    return "null" if value is None else " ".join(str(value).splitlines()).expandtabs()
+        return json.dumps(value, ensure_ascii=False, default=written_out)
+    if value is None:
+        return "null"
+    return " ".join(written_out(value).splitlines()).expandtabs()
 
 
 def aligned(emit, headings, rows, right=()):
@@ -598,11 +685,34 @@ def aligned(emit, headings, rows, right=()):
         emit("  ".join(padded).rstrip())
 
 
+def step_names(steps):
+    """What the job calls each table step and its check, by step key.
+
+    Nobody wrote "publish_2" or "verify" into a job. A record of 0.1.0 does not
+    say which table a check guards, but the step after the check loads it.
+    """
+    names = {k: s["table"] for k, s in steps.items() if s.get("table")}
+    keys = list(steps)
+    for i, key in enumerate(keys):
+        step = steps[key]
+        if table := step.get("check_of"):
+            names[key] = table + ".check"
+        elif (
+            re.fullmatch(r"verify(_\d+)?", key)
+            and step.get("checks")
+            and i + 1 < len(keys)
+            and steps[keys[i + 1]].get("table")
+        ):
+            names[key] = steps[keys[i + 1]]["table"] + ".check"
+    return names
+
+
 def display(data, cmd, lang):
     t = strings(lang)
 
     def label(k):
-        return t["noNewFiles"] if k == "no_new_files" else t.get(k, k)
+        key = {"no_new_files": "noNewFiles", "partial": "partialRun"}.get(k, k)
+        return t.get(key, k)
 
     def memory_summary(row):
         report = row.get("memory")
@@ -616,8 +726,12 @@ def display(data, cmd, lang):
             )
             if report.get(field) is not None
         ]
-        if report.get("peak_step"):
-            parts.append(f"{t['historyPeakStep']} {report['peak_step']}")
+        if step := report.get("peak_step"):
+            # A history row which holds no steps brings the name with it.
+            name = report.get("peak_name") or step_names(row.get("steps", {})).get(
+                step, step
+            )
+            parts.append(f"{t['historyPeakStep']} {name}")
         return " · ".join(parts)
 
     if cmd == "init":
@@ -625,7 +739,10 @@ def display(data, cmd, lang):
         return
     if cmd == "search":
         for row in data:
-            print(f"{row['distance']:.5f}", row["path"] or "", row["text"], sep="\t")
+            # A vector of zeros has no direction and so no distance.
+            near = row["distance"]
+            near = "—" if near is None else f"{near:.5f}"
+            print(near, row["path"] or "", row["text"], sep="\t")
         return
     if cmd == "notify":
         print(t["notifySent"])
@@ -667,6 +784,10 @@ def display(data, cmd, lang):
                 sep="\t",
             )
         return
+    def unconfirmed(row):
+        tables = row.get("needs_reconciliation")
+        return [t["unconfirmed"].format(tables=", ".join(tables))] if tables else []
+
     if isinstance(data, list):
         for r in data:
             if cmd == "history":
@@ -678,7 +799,7 @@ def display(data, cmd, lang):
                 print(
                     r["snapshot"],
                     format_time(timestamp, lang),
-                    number(r["rows"]),
+                    "—" if r["rows"] is None else number(r["rows"]),
                     r["run_id"],
                     t["currentHead"] if r["current"] else "",
                     sep="\t",
@@ -690,7 +811,9 @@ def display(data, cmd, lang):
                     format_time(r["started"], lang),
                     f"{r['duration']:,.3f}" + t["sec"],
                     memory_summary(r),
+                    *([t["interruptedReason"]] if r.get("interrupted") else []),
                     *([t["runDate"] + " " + r["run_date"]] if r.get("run_date") else []),
+                    *unconfirmed(r),
                     *(
                         t[v["raw_status"]] + " " + v["raw"]
                         for v in r.get("steps", {}).values()
@@ -716,14 +839,26 @@ def display(data, cmd, lang):
         emit(t["runId"], data["run_id"])
     if data.get("run_date"):
         emit(t["runDate"], data["run_date"])
+    # The report of a run which just failed says it already.
+    if cmd == "logs":
+        for line in unconfirmed(data):
+            emit(line)
     if summary := memory_summary(data):
         emit(summary)
+    names = step_names(data.get("steps", {}))
     for k, s in data.get("steps", {}).items():
         location = data.get("locations", {}).get(k, "")
         if location.endswith(".check") and location.startswith("serve."):
             continue
         if s.get("raw_status"):
-            emit(t[s["raw_status"]], s["raw"], number(s["raw_rows"]))
+            # A copy which was only read saved no rows, as the editor shows it.
+            # Older progress records named the status without a count.
+            saved = (
+                []
+                if s["raw_status"] == "rawUsed" or "raw_rows" not in s
+                else [number(s["raw_rows"])]
+            )
+            emit(t[s["raw_status"]], s["raw"], *saved)
         rows = s.get("rows")
         if failed_preview and "table" in s:
             # A comparison may finish before schema validation or a later
@@ -740,6 +875,8 @@ def display(data, cmd, lang):
                 "new_table",
             }
             s = {key: value for key, value in s.items() if key in diagnostics}
+        if s.get("error") == "Interrupted":
+            s = dict(s, status="interrupted")
         a = s.get("account", {})
         if "embedded" in a:
             emit(
@@ -773,13 +910,21 @@ def display(data, cmd, lang):
                 for headings, values, *right in block["tables"]:
                     aligned(emit, headings, values, *right)
         else:
+            status = s.get("status", "")
+            if status == "unchanged":
+                status = "sameRows"
+            elif status == "skipped" and s.get("outcome") == "already_loaded":
+                status = "stepAlreadyDone"
+            elif status == "skipped" and s.get("outcome") == "no_new_files":
+                status = "noNewFiles"
+            elif status == "skipped" and not s.get("outcome"):
+                status = "notStarted"
+            elif status == "blocked":
+                status = "blockedStep"
+            table = re.fullmatch(r"serve\.(.+?) \(line \d+\)", location)
             emit(
-                location if location.startswith("serve.") else k,
-                label(
-                    "sameRows"
-                    if s.get("status") == "unchanged"
-                    else s.get("status", "")
-                ),
+                names.get(k) or (table[1] if table else k),
+                label(status),
                 format(rows, ",") + t["row" if rows == 1 else "rows"]
                 if rows is not None
                 else "—",
@@ -832,6 +977,8 @@ def display(data, cmd, lang):
                     for side in ("added_left", "added_right")
                     if a.get(side)
                 )
+            if w.get("columns"):
+                parts.append(", ".join(w["columns"]))
             if w.get("keys"):
                 parts.append(t["exampleKeys"] + " · " + ", ".join(map(cell, w["keys"])))
             emit("⚠", " · ".join(parts))
@@ -930,24 +1077,15 @@ def display(data, cmd, lang):
                     ", ".join(map(cell, c.get("existing_examples", []))),
                 )
         if s.get("committed") is not None:
-            emit(t["committed"], number(s["committed"]))
+            rows = s["committed"]
+            emit(
+                t["committed"] + ":", number(rows) + t["row" if rows == 1 else "rows"]
+            )
         if not failed_preview and s.get("error") and "locations" not in data:
             emit(translate_error(s["error"], lang))
     for job, reason in data.get("skipped_downstream", {}).items():
-        if lang == "ko":
-            emit(
-                job,
-                "등록이 삭제되어 건너뛰었어요."
-                if reason == "removed"
-                else "선행 작업이 변경되어 건너뛰었어요.",
-            )
-        else:
-            emit(
-                job,
-                "Skipped because the job was removed."
-                if reason == "removed"
-                else "Skipped because the prerequisites changed.",
-            )
+        key = "skippedRemoved" if reason == "removed" else "skippedParents"
+        emit(t[key].format(job=job))
     for job, result in data.get("downstream", {}).items():
         emit(job)
         display(result, cmd, lang)

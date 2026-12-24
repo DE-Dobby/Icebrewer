@@ -2,13 +2,25 @@
 
 import json
 import threading
+from datetime import datetime
 from decimal import Decimal
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from icebrewer import drafts, engine, lineage, memory, pipeline, resume, server, step_action
+from icebrewer import (
+    catalog_browse,
+    drafts,
+    engine,
+    lineage,
+    memory,
+    pipeline,
+    resume,
+    server,
+    step_action,
+    step_input,
+)
 from icebrewer.cli import main
 from icebrewer.i18n import translate_error
 
@@ -120,6 +132,20 @@ def test_reordering_columns_is_written(path):
     assert list(editor(text)[key][field]) == list(steps[key][field])
 
 
+def test_skip_alone_is_a_tidy_step_and_stays_written_that_way():
+    text = (
+        "version: 1\ncollect: {a: a.csv}\n"
+        "transform:\n  t:\n    from: a\n    skip: [memo]\n"
+        "serve:\n  s.t: {from: t, mode: overwrite}\n"
+    )
+    steps = editor(text)
+    assert steps["t"]["type"] == "tidy"
+    assert steps["t"]["skip"] == ["memo"]
+    again = pipeline.render(text, steps)
+    assert "columns" not in again
+    assert editor(again)["t"] == steps["t"]
+
+
 def test_names_which_need_quoting():
     names = ["yes", "null", "1", "a: b", "- x", "#", "'", '"', " 공백 ", "A", "a"]
     steps = editor(JOB)
@@ -142,7 +168,6 @@ def transform_yaml(body):
 @pytest.mark.parametrize(
     "body, message",
     [
-        ("from: a\nskip: [x]", "Missing value for columns"),
         ("from: a\ncolumns: {}", "columns or skip"),
         ("from: a\ncolumns: [x]", "columns as a mapping"),
         ("from: a\ncolumns: {x: {sql: a, from: b}}", "both from and sql"),
@@ -166,7 +191,7 @@ def transform_yaml(body):
         ("from: a\nfilter: x\nkeep: {latest: y}", "Unexpected field 'keep'"),
         ("from: a\ngroup_by: {x: y}\nmetrics: {x: count(*)}", "Duplicate column"),
         ("from: a\ngroup_by: {x: 1}\nmetrics: {n: count(*)}", "Expected text"),
-        ("from: a\ngroup_by: [x]\nmetrics: {n: count(*)}", "text or a mapping"),
+        ("from: a\ngroup_by: [x]\nmetrics: {n: count(*)}", 'as text such as "name, d", or as a mapping'),
         ("union: [a, b]\ntake: []", "Unexpected field 'take'"),
     ],
 )
@@ -636,3 +661,17 @@ def test_every_column_may_be_skipped_only_for_new_ones():
     step["columns"] = dict(b=dict(sql="1"))
     out = engine.transform(step, dict(s=data))
     assert out.column_names == ["b"] and len(out) == 2
+
+
+def test_every_panel_shows_a_value_the_same_way():
+    table = pa.table(
+        {
+            "d": pa.array([Decimal("0.0000000100")], pa.decimal128(20, 10)),
+            "b": [True],
+            "t": [datetime(2026, 1, 2, 3, 4, 5)],
+        }
+    )
+    shown = ["0.0000000100", "true", "2026-01-02T03:04:05"]
+    assert step_action.cells(table) == [shown]
+    assert [catalog_browse.example(c) for c in table.columns] == shown
+    assert list(step_input.examples(table).values()) == shown

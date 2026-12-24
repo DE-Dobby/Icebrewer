@@ -162,7 +162,9 @@ def profile_secrets():
     ):
         with suppress(OSError, ValueError, RuntimeError, configparser.Error):
             parser = configparser.RawConfigParser()
-            parser.read(os.getenv(variable, str(Path.home() / ".aws" / name)))
+            parser.read(
+                os.getenv(variable, str(Path.home() / ".aws" / name)), encoding="utf-8"
+            )
             for section in parser.sections():
                 for key, value in parser.items(section):
                     if value and key in AWS_SECRET_KEYS:

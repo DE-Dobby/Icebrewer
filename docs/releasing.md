@@ -63,7 +63,9 @@ that file.
    section a heading like `## 0.1.0 (YYYY-MM-DD)` with the actual release
    date. Remove `(unreleased)` and review the text through the next level-two
    heading. This becomes the GitHub release description.
-2. Merge to main. Wait for CI on that commit, including Docker checks.
+2. Merge to main. A push tests macOS with Python 3.11 and 3.14 only, so also
+   open Actions → CI → Run workflow on main, which tests all four versions.
+   Wait for that run on that commit, including Docker checks.
    From a clean checkout of that commit, run the following with Python 3.11+
    and the new version. Inspect the extracted text and remove the generated
    notes before tagging.

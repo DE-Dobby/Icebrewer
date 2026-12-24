@@ -12,6 +12,10 @@ class Unavailable(ValueError):
     pass
 
 
+class Missing(Unavailable):
+    """The store answered and has no secret for this destination."""
+
+
 def access(root, record, operation="get", value=None):
     # Bind the lookup to the destination, even if the JSON file is edited.
     identity = json.dumps([str(root.resolve()), record], sort_keys=True)
@@ -24,13 +28,23 @@ def access(root, record, operation="get", value=None):
             text=True,
             timeout=6,
             check=True,
+            encoding="utf-8",
         )
         result = json.loads(proc.stdout)
-        if operation != "get" or result:
-            return result
     except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    raise Unavailable()
+        raise Unavailable() from None
+    if operation == "get" and not result:
+        raise Missing()
+    return result
+
+
+def perform(store, operation, account, value):
+    # Removing a secret which is not there, as after the project moved, is done.
+    if operation == "delete" and store.get_password("Icebrewer", account) is None:
+        return None
+    method = getattr(store, operation + "_password")
+    args = [value] if operation == "set" else []
+    return method("Icebrewer", account, *args)
 
 
 def backend():
@@ -70,8 +84,6 @@ def backend():
 if __name__ == "__main__":
     try:
         operation, account, value = json.load(sys.stdin)
-        method = getattr(backend(), operation + "_password")
-        args = [value] if operation == "set" else []
-        print(json.dumps(method("Icebrewer", account, *args)))
+        print(json.dumps(perform(backend(), operation, account, value)))
     except Exception:
         sys.exit(1)

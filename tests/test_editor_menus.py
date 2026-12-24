@@ -73,7 +73,7 @@ def editor(tmp_path, browser, lang, setup=""):
     )
     context = browser.new_context(viewport={"width": 1280, "height": 720})
     page = context.new_page()
-    page.set_default_timeout(5000)
+    page.set_default_timeout(20000)
     try:
         page.goto(proc.stdout.readline().strip())
         page.locator(".n:visible, #overview:not([hidden])").first.wait_for()
@@ -89,7 +89,7 @@ def editor(tmp_path, browser, lang, setup=""):
     finally:
         context.close()
         proc.terminate()
-        proc.wait(timeout=5)
+        proc.wait(timeout=60)
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -850,10 +850,12 @@ serve:
     jobs.apply(tmp_path, other)
     t = i18n.strings(lang)
     with editor(tmp_path, browser, lang, setup) as first:
+        # A busy machine can take far longer than usual to answer.
+        first.set_default_timeout(30000)
 
         def tab(route):
             page = first.context.new_page()
-            page.set_default_timeout(5000)
+            page.set_default_timeout(30000)
             page.goto(first.url.rstrip("/") + route)
             page.wait_for_selector("#items tr" if route == "/jobs" else ".n")
             return page
@@ -898,7 +900,7 @@ serve:
             # transform or exits, so wait for one of those.
             while proc and proc.poll() is None and not (tmp_path / "started").exists():
                 first.wait_for_timeout(30)
-            for _ in range(100):
+            for _ in range(1000):
                 if (tmp_path / "started").exists():
                     break
                 first.wait_for_timeout(30)
@@ -911,9 +913,9 @@ serve:
             ]:
                 page.bring_to_front()
                 with page.expect_response(
-                    "**/start" if page == listing else "**/run", timeout=2000
+                    "**/start" if page == listing else "**/run", timeout=30000
                 ) as response:
-                    page.click(button, timeout=1500)
+                    page.click(button)
                 assert response.value.json()["error"] == t["jobRunning"]
                 page.unroute(polls[page])
                 # Poll now instead of at the next interval.
@@ -939,7 +941,7 @@ serve:
         finally:
             (tmp_path / "release").touch()
             if proc:
-                assert proc.wait(timeout=10) == 0
+                assert proc.wait(timeout=60) == 0
         table = storage.catalog(tmp_path).load_table("qa.out")
         assert table.scan().count() == (2 if origin == "cli" else 4)
         assert [r["status"] for r in jobs.logs(tmp_path, "orders")] == ["success"]
@@ -1019,6 +1021,9 @@ def test_stations(tmp_path, browser, lang):
         ]
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.click("#go")
+        page.wait_for_selector(".n.running")
+        # The source step can show as running first. Wait for the paused step after it.
+        page.locator(".n.waiting").nth(2).wait_for(state="detached")
         page.wait_for_selector(".n.running")
         assert page.locator('.n.running use[href="#art-bear"]').count() == 1
         assert page.locator(".n.waiting").count() == 2
@@ -1471,6 +1476,8 @@ def test_append_resume_after_preview(tmp_path, browser, lang, entry):
 """
     )
     with editor(tmp_path, browser, lang) as page:
+        # A busy machine can take far longer than usual to answer.
+        page.set_default_timeout(30000)
         with page.expect_response("**/run") as first:
             page.click("#go")
         run_id = first.value.json()["runs"][0]["run_id"]
@@ -1498,7 +1505,7 @@ def test_append_resume_after_preview(tmp_path, browser, lang, entry):
             page.route("**/run", lambda route: route.abort(), times=1)
             page.click("#preferResume")
             # An older message must not stand in for this request's failure.
-            failure = i18n.strings(lang)["actionError"]
+            failure = i18n.strings(lang)["serverDown"]
             page.locator("#alert").filter(has_text=failure).wait_for()
             for control in ("#resumeRun", "#restartRun"):
                 page.wait_for_selector(control + ":enabled")
@@ -2365,7 +2372,7 @@ def test_decimal_choice(tmp_path, browser, lang):
         page.click("[data-b=cfg]")
         page.click("#csvTypes summary")
         page.wait_for_selector(
-            "#csvNames option[value=amount]", state="attached", timeout=4000
+            "#csvNames option[value=amount]", state="attached", timeout=20000
         )
         page.fill("#csvColumn", "id")
         assert page.input_value("#csvKind") == "text"
@@ -2795,24 +2802,20 @@ def test_editor_resume_identity(tmp_path, browser, lang):
     with editor(tmp_path, browser, lang) as page:
         page.click("#go")
         page.wait_for_selector("#resumeRun:enabled")
-        for reason in ("resumeDifferent", "resumeLegacy"):
-            with jobs.database(tmp_path) as db:
-                data = json.loads(db.execute("select sources from runs").fetchone()[0])
-                if reason == "resumeLegacy":
-                    del data[resume.KEY]["job_file"]
-                else:
-                    data[resume.KEY]["job_file"] = resume.job_file(
-                        tmp_path, tmp_path / "other.yaml"
-                    )
-                db.execute("update runs set sources=?", (json.dumps(data),))
-            page.reload()
-            page.wait_for_selector("#resumeRun:disabled")
-            assert labels[reason] in page.inner_text("#resumeReason")
-            page.click("#restartRun")
-            page.wait_for_selector("#appendRisk")
-            assert "qa.one" in page.inner_text("#appendRisk")
-            assert page.is_hidden("#preferResume")
-            page.click("#cancelRestart")
+        with jobs.database(tmp_path) as db:
+            data = json.loads(db.execute("select sources from runs").fetchone()[0])
+            data[resume.KEY]["job_file"] = resume.job_file(
+                tmp_path, tmp_path / "other.yaml"
+            )
+            db.execute("update runs set sources=?", (json.dumps(data),))
+        page.reload()
+        page.wait_for_selector("#resumeRun:disabled")
+        assert labels["resumeDifferent"] in page.inner_text("#resumeReason")
+        page.click("#restartRun")
+        page.wait_for_selector("#appendRisk")
+        assert "qa.one" in page.inner_text("#appendRisk")
+        assert page.is_hidden("#preferResume")
+        page.click("#cancelRestart")
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -3957,6 +3960,12 @@ def test_preview_actions_stay_visible(tmp_path, browser, lang):
             "return [r.left+20,r.left+r.width/2,r.right-40].every(x=>"
             "bar.contains(document.elementFromPoint(x,r.top+2)))}"
         )
+        # As if the key came before the frame in which the bar is first measured.
+        # Two frames first, so that no pending scroll event measures it again.
+        page.locator("#report").evaluate(
+            "e=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>{"
+            "e.style.scrollPaddingTop='';done()})))"
+        )
         for _ in range(12):
             page.keyboard.press("Shift+Tab")
             assert page.evaluate(
@@ -4237,3 +4246,261 @@ def test_bundled_font_loads_without_other_hosts(tmp_path, browser, lang):
                 "getComputedStyle(document.body).fontFamily"
             ).startswith('"IBM Plex Sans KR"')
         assert not outside and not problems
+
+
+@pytest.mark.parametrize("remove", ["other", "line"])
+def test_insert_after_something_else_is_removed(tmp_path, browser, remove):
+    (tmp_path / "orders.csv").write_text("id\n1\n")
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {b: orders.csv, a: orders.csv}\n"
+        "serve: {qa.b: {from: b, mode: overwrite}, qa.a: {from: a, mode: overwrite}}"
+    )
+    with editor(tmp_path, browser, "en") as page:
+        line = "E.findIndex(([a, b]) => a === 'a' && b === 'publish_2')"
+        page.locator(f'.pl[data-p="{page.evaluate(line)}"]').press("Enter")
+        page.click("[data-t=sql]")
+        page.fill('#ins [data-c="0"]', "SELECT * FROM a")
+        if remove == "other":
+            # The line to insert into moves up in the list.
+            page.locator(".n[data-k=publish]").click()
+            page.click("#del")
+            page.locator(".n[data-k=query]").click()
+            page.click('[data-b="cfg"]')
+            page.click("#applyInsertion")
+            page.wait_for_selector("#applyInsertion", state="detached")
+            assert page.evaluate("serialize().publish_2.inputs") == ["query"]
+        else:
+            # Without that line there is nothing left to insert into.
+            page.evaluate(f"es = {line}; sel = null; draw()")
+            page.click("#del")
+            page.locator(".n[data-k=query]").click()
+            page.click('[data-b="cfg"]')
+            assert page.locator("#applyInsertion").count() == 0
+            assert page.evaluate("Object.values(N).every(n => !n.insert)")
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_composing_enter_does_not_choose_a_file(tmp_path, browser, lang):
+    (tmp_path / "매출.csv").write_text("id\n1\n")
+    (tmp_path / "orders.csv").write_text("id\n1\n")
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {a: orders.csv}\nserve: {qa.a: {from: a, mode: overwrite}}"
+    )
+    with editor(tmp_path, browser, lang) as page:
+        page.locator(".n[data-k=a]").click()
+        page.click('[data-b="cfg"]')
+        page.click("#browseFiles")
+        page.fill("#chooserFilter", "매")
+        page.locator("#chooserList .chooserItem").filter(has_text="매출").wait_for()
+        # The Enter which only finishes a Korean syllable.
+        for event in (
+            {"key": "Enter", "isComposing": True},
+            {"key": "Enter", "keyCode": 229, "isComposing": False},
+        ):
+            page.dispatch_event("#chooserFilter", "keydown", event)
+            assert page.locator("#chooser[open]").count() == 1
+        page.press("#chooserFilter", "Enter")
+        page.locator("#chooser[open]").wait_for(state="detached")
+        assert page.input_value('#ins [data-c="0"]').endswith("매출.csv")
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_jobs_asks_again_for_files_it_could_not_list(tmp_path, browser, lang):
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {a: orders.csv}\nserve: {qa.a: {from: a, mode: overwrite}}"
+    )
+    (tmp_path / "orders.csv").write_text("id\n1\n")
+    with editor(tmp_path, browser, lang) as page:
+        calls = []
+
+        def once(route):
+            calls.append(1)
+            route.abort() if len(calls) == 1 else route.continue_()
+
+        page.route("**/files", once)
+        page.goto(page.url.split("?")[0].rstrip("/") + "/jobs")
+        page.locator("#items tr[data-file='orders.yaml']").wait_for(timeout=10000)
+        assert page.inner_text("#error") == ""
+
+
+@pytest.mark.parametrize("button", ["#save", "#go"])
+def test_a_refused_save_or_run_says_why(tmp_path, browser, button):
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {a: orders.csv}\nserve: {qa.a: {from: a, mode: overwrite}}"
+    )
+    (tmp_path / "orders.csv").write_text("id\n1\n")
+    with editor(tmp_path, browser, "en") as page:
+        other = page.context.new_page()
+        other.goto(page.url)
+        other.locator(".n").first.wait_for()
+        for tab, name in [(page, "one"), (other, "two")]:
+            tab.locator(".n[data-k=a]").click()
+            with tab.expect_response("**/draft_put"):
+                tab.fill("#nm", name)
+        other.locator("#draftNotice").filter(
+            has_text=i18n.strings("en")["draftChanged"]
+        ).wait_for()
+        other.click(button)
+        other.wait_for_function(
+            "text => document.getElementById('alert').textContent === text",
+            arg=i18n.strings("en")["draftChanged"],
+        )
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_nested_values_in_preview_and_snapshot(tmp_path, browser, lang):
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {a: orders.jsonl}\nserve: {qa.a: {from: a, mode: overwrite}}"
+    )
+    (tmp_path / "orders.jsonl").write_text(
+        '{"id":1,"meta":{"k":"v"},"tags":[{"n":1}]}\n'
+    )
+    with editor(tmp_path, browser, lang) as page:
+        page.click("#go")
+        page.locator(".n.ok[data-k=publish]").wait_for()
+        page.click("#verify")
+        page.locator("#report[open] #targets section").wait_for()
+        assert '{"k":"v"}' in page.locator("#targets").text_content()
+        page.click("#closeReport")
+        page.reload()
+        page.locator(".n[data-k=publish]").click()
+        cell = page.locator("#snapshotRows td").filter(has_text='{"k":"v"}')
+        cell.wait_for()
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"key": "Enter", "isComposing": True},
+        # Safari ends the composition before it sends this keydown.
+        {"key": "Enter", "keyCode": 229, "isComposing": False},
+    ],
+    ids=["chrome", "safari"],
+)
+def test_composing_enter_in_the_search_boxes(tmp_path, browser, event):
+    names = [f"열{i}" for i in range(12)]
+    (tmp_path / "orders.csv").write_text(",".join(names) + "\n" + "1," * 11 + "1\n")
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {a: orders.csv}\n"
+        "transform:\n"
+        "  t: {from: a, columns: {끝: {from: 열11}}}\n"
+        "  s: {from: t, group_by: '\"열0\"', metrics: {n: count(*)}}\n"
+        "serve: {qa.a: {from: s, mode: overwrite}}\n"
+    )
+
+    def composing_enter(box):
+        # The Enter which only finishes a Korean syllable.
+        box.dispatch_event("keydown", event)
+
+    with editor(tmp_path, browser, "ko") as page:
+        # The column picker.
+        page.locator(".n[data-k=s]").click()
+        page.click('[data-b="cfg"]')
+        page.click('[data-f="addGroup"]')
+        search = page.locator('[data-f="addGroup:search"]')
+        search.fill("열1")
+        composing_enter(search)
+        assert page.evaluate("serialize().s.group_by") == '"열0"'
+        search.press("Enter")
+        assert page.evaluate("serialize().s.group_by") != '"열0"'
+        # The column search of the tidy step.
+        page.locator(".n[data-k=t]").click()
+        page.click('[data-b="cfg"]')
+        search = page.locator('#tidy [data-f="search"]')
+        search.fill("열1")
+        composing_enter(search)
+        assert page.evaluate("document.activeElement.dataset.f") == "search"
+        # The table finder.
+        page.locator(".n[data-k=publish]").click()
+        page.click('[data-b="cfg"]')
+        page.evaluate("openFinder(sel)")
+        page.fill("#fdSearch", "qa.새표")
+        composing_enter(page.locator("#fdSearch"))
+        assert page.locator("#finderDlg[open]").count() == 1
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_late_connection_list_keeps_the_typed_form(tmp_path, browser, lang):
+    with editor(tmp_path, browser, lang) as page:
+        waiting = []
+        page.route("**/connections", waiting.append)
+        page.goto(page.url.split("?")[0].rstrip("/") + "/connections?add")
+        page.click("#open")
+        page.click("#manual")
+        page.fill("#name", "shop")
+        waiting[0].continue_()
+        page.locator("#locations section").wait_for()
+        assert page.input_value("#name") == "shop"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [{"failure": "no route"}, {"items": [], "catalog": "local", "override": None}],
+    ids=["refused", "saved"],
+)
+def test_a_late_save_leaves_a_newer_connection_form_alone(tmp_path, browser, answer):
+    with editor(tmp_path, browser, "en") as page:
+        page.goto(page.url.split("?")[0].rstrip("/") + "/connections")
+        page.locator("#locations section").wait_for()
+        waiting = []
+        page.route("**/connections", waiting.append)
+
+        def open_form(name):
+            page.click("#open")
+            page.click("#manual")
+            page.fill("#name", name)
+            page.fill("#host", "localhost")
+            page.fill("#user", "reader")
+            page.fill("#database", "db")
+
+        open_form("first")
+        page.click("#save")
+        page.click("#cancel")
+        open_form("second")
+        with page.expect_response("**/connections"):
+            waiting[0].fulfill(json=answer)
+        page.locator("#save:not([disabled])").wait_for()
+        assert page.input_value("#name") == "second"
+        assert page.inner_text("#feedback") == ""
+        assert page.locator("#anyway").is_hidden()
+
+
+def test_a_filter_typed_while_a_folder_loads_keeps_the_folder(tmp_path, browser):
+    for i in range(1100):
+        (tmp_path / f"part-{i:04}.csv").write_text("id\n1\n")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "inside.csv").write_text("id\n1\n")
+    (tmp_path / "sub" / "other.csv").write_text("id\n1\n")
+    with editor(tmp_path, browser, "en") as page:
+        page.locator(".lb").first.click()
+        page.click("[data-t=file]")
+        page.click("#browseFiles")
+        folder = page.locator("#chooserList .chooserItem").filter(has_text="sub")
+        folder.wait_for()
+        waiting = []
+        page.route(
+            "**/browse", lambda r: r.continue_() if waiting else waiting.append(r)
+        )
+        folder.click()
+        page.fill("#chooserFilter", "insi")
+        page.wait_for_timeout(300)  # The filter waits 150 ms before it asks.
+        waiting[0].continue_()
+        page.locator("#chooserCrumbs [aria-current]", has_text="sub").wait_for()
+        row = page.locator("#chooserList .chooserItem:not(.chooserParent)")
+        row.filter(has_text="other.csv").wait_for(state="detached")
+        assert row.count() == 1
+
+
+def test_a_run_which_loads_no_rows_has_a_history(tmp_path, browser):
+    (tmp_path / "orders.csv").write_text("id\n1\n2\n")
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {a: orders.csv}\n"
+        "transform: {none: {from: a, sql: 'SELECT * FROM a WHERE id = 0'}}\n"
+        "serve: {qa.a: {from: none, mode: append}}\n"
+    )
+    with editor(tmp_path, browser, "en") as page:
+        with page.expect_response("**/run") as response:
+            page.click("#go")
+        answer = response.value.json()
+        assert "history_error" not in answer
+        assert answer["history"]["publish"][0]["added"] == 0

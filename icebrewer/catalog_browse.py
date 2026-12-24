@@ -3,8 +3,20 @@ columns the step before a target delivers. No table data is read for the first t
 
 import threading
 from contextvars import copy_context
+from decimal import Decimal
 
-from . import connections, files, memory, preview, step_input, storage, table_step
+import pyarrow as pa
+
+from . import (
+    connections,
+    files,
+    memory,
+    preview,
+    step_input,
+    storage,
+    table_step,
+    vectors,
+)
 from . import run_date
 from .i18n import strings
 from .pipeline import compile_graph, parse, render
@@ -78,6 +90,8 @@ def selectable(namespace, table="x"):
 
 def tables(root):
     def read():
+        from pyiceberg.exceptions import ForbiddenError
+
         result = dict(
             catalog=connections.catalog(root), schemas=[], tables=[], capped=False
         )
@@ -97,13 +111,16 @@ def tables(root):
         for name in names[:SCHEMA_LIMIT]:
             usable = selectable(name)
             entry = dict(name=name, tables=0, selectable=usable)
-            result["schemas"].append(entry)
             if not usable:
+                result["schemas"].append(entry)
                 continue
+            try:
+                found = cat.list_tables(name)
+            except ForbiddenError:
+                continue  # Not one this user may look into. Show the others.
+            result["schemas"].append(entry)
             listed = sorted(
-                item[-1]
-                for item in cat.list_tables(name)
-                if ".".join(item[:-1]) == name
+                item[-1] for item in found if ".".join(item[:-1]) == name
             )
             entry["tables"] = len(listed)
             room = TABLE_LIMIT - len(result["tables"])
@@ -138,9 +155,6 @@ def describe(table):
             name = f"{kind}({name})"
         order.append(name + (" desc" if field.direction.value == "desc" else ""))
     snapshot = table.current_snapshot()
-    total = (
-        snapshot.summary.get("total-records") if snapshot and snapshot.summary else None
-    )
     return dict(
         columns=[
             dict(
@@ -152,7 +166,7 @@ def describe(table):
         ],
         partition=partition,
         sort=order,
-        rows=int(total) if total is not None else (None if snapshot else 0),
+        rows=storage.stored_rows(snapshot) if snapshot else 0,
         updated=snapshot.timestamp_ms if snapshot else None,
         format=f"Iceberg v{table.format_version}",
     )
@@ -175,22 +189,41 @@ def table(root, name):
     return bounded(read)
 
 
+def text(value, limit=80):
+    """A value as every panel of the editor shows it. NULL stays null."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, bytes):
+        value = value[:32].hex()
+    elif isinstance(value, Decimal):
+        value = format(value, "f")
+    elif hasattr(value, "isoformat"):
+        value = value.isoformat()
+    value = str(value)
+    return value if len(value) <= limit else value[: limit - 1] + "…"
+
+
 def example(column):
     for chunk in column.chunks:
         if chunk.null_count == len(chunk):
             continue
         for value in chunk:
             if value.is_valid:
-                value = value.as_py()
-                if isinstance(value, bool):
-                    value = "true" if value else "false"
-                elif isinstance(value, bytes):
-                    value = value[:32].hex()
-                elif hasattr(value, "isoformat"):
-                    value = value.isoformat()
-                text = str(value)
-                return text if len(text) <= 80 else text[:79] + "…"
+                return text(value.as_py())
     return None
+
+
+def table_fields(root, name):
+    """The columns of the table a step loads, if there is one."""
+    cat = preview.readonly(root)
+    try:
+        if not name or not cat or not cat.table_exists(storage.name(name)):
+            return ()
+    except ValueError:
+        return ()  # An unfinished name, which the panel says itself.
+    return cat.load_table(name).schema().fields
 
 
 def incoming(root, base, steps, target):
@@ -218,16 +251,27 @@ def incoming(root, base, steps, target):
                     report["errors"][0] if report["errors"] else "Preview failed"
                 )
             value = data[source]
-            return dict(
-                columns=[
-                    dict(
-                        name=field.name,
-                        type=table_step.arrow_name(field.type),
-                        example=example(value.column(i)),
-                    )
-                    for i, field in enumerate(value.schema)
-                ]
-            )
+            columns = [
+                dict(
+                    name=field.name,
+                    type=table_step.arrow_name(field.type),
+                    example=example(value.column(i)),
+                )
+                for i, field in enumerate(value.schema)
+            ]
+            if fields := table_fields(root, load.get("table")):
+                # The panel does not judge types by a rule of its own.
+                for i, column in enumerate(columns):
+                    values = value.column(i)
+                    # A preview computes no vectors. A run has them.
+                    embedded = "vector_model" in value.column_names
+                    if embedded and column["name"] == "vector":
+                        if values.null_count == len(values):
+                            values = pa.chunked_array([pa.array([[0.0]], vectors.TYPE)])
+                    found = {f.name: table_step.takes(values, f) for f in fields}
+                    column["into"] = [k for k, v in found.items() if v[0]]
+                    column["converted"] = [k for k, v in found.items() if v[1]]
+            return dict(columns=columns)
 
     with connections.project(root):
         return guarded(root, {**subset, target: load}, read)

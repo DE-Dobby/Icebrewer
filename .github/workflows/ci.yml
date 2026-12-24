@@ -3,10 +3,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A newer push to a pull request replaces its run. Every commit of main is checked.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -14,18 +16,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
         python: ["3.11", "3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install build pytest pytest-xdist ruff
+      - run: python -m pip install build pytest pytest-xdist ruff 'pypdf>=5'
       - run: ruff check --select E4,E9,F icebrewer tests
       - run: python -m build
       - run: python -m pip install '.[avro,s3,mysql,postgres,pdf,vectors]'
@@ -42,7 +44,13 @@ jobs:
           icebrewer run orders.yaml --run-id first
           icebrewer history sales.orders
 
+  # The browser tests, in parts which run side by side. The fixture chooses them,
+  # so a new file is included. tests/test_release.py checks the list of parts.
   browser:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -50,29 +58,28 @@ jobs:
       RAYON_NUM_THREADS: "2"
       TOKIO_WORKER_THREADS: "2"
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Install editor test dependencies and Chromium
         run: |
-          python -m pip install . pytest pytest-xdist playwright
+          python -m pip install '.[avro,s3,mysql,postgres,pdf,vectors]' pytest pytest-xdist playwright 'pypdf>=5'
           python -m playwright install --with-deps chromium
           sudo apt-get install -y fonts-noto-cjk fonts-liberation
-      - name: Test the editor in two parallel workers
+      - name: Test one part of the browser tests in two parallel workers
         env:
           ICEBREWER_SCREENSHOTS: ${{ runner.temp }}/browser-failures
         run: >
-          python -m pytest -n 2 -q -rs tests/test_editor_menus.py
-          tests/test_editor_filter.py tests/test_editor_tidy.py tests/test_conditions.py
-          tests/test_editor_combine.py
+          python -m pytest -n 2 -q -rs
+          --browser-part ${{ matrix.part }}/${{ strategy.job-total }}
       - name: Upload browser failure screenshots
         if: failure()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-failures
+          name: browser-failures-${{ matrix.part }}
           path: ${{ runner.temp }}/browser-failures
           if-no-files-found: ignore
           retention-days: 7
@@ -83,7 +90,7 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: docker build -t icebrewer:ci .

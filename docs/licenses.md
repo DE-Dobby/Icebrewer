@@ -16,8 +16,9 @@ The license text ships beside the files as `icebrewer/fonts/LICENSE.txt`.
 | --- | --- |
 | DataFusion, PyIceberg (sql-sqlite, pyiceberg-core), PyArrow, botocore, tokenizers | Apache-2.0 |
 | pyiceberg-core (Apache Iceberg Rust, computes partition values) | Apache-2.0 |
-| keyring, PyYAML, ruamel.yaml, fastavro, PyMySQL (rsa), SQLGlot (base installation), onnxruntime | MIT |
-| zstandard, pg8000, pypdf, psutil | BSD-3-Clause |
+| keyring, ruamel.yaml, fastavro, PyMySQL (rsa), SQLGlot (base installation), onnxruntime | MIT |
+| zstandard, pg8000, psutil | BSD-3-Clause |
+| pypdfium2 (with a build of PDFium) | BSD-3-Clause or Apache-2.0; PDFium and what it is built with keep their own licenses, which the wheel carries |
 | NumPy | BSD-3-Clause, with 0BSD, MIT, Zlib and CC0-1.0 components in the tested package |
 | setuptools (build only) | MIT |
 | intfloat/multilingual-e5-small (optional model) | MIT per the vector guide |
@@ -59,7 +60,7 @@ does not cover native components bundled inside dependency wheels.
 | Apache-2.0 OR BSD-3-Clause | cryptography 51.0.1 |
 | BSD-2-Clause | pygments 2.21.0 |
 | BSD-3-Clause | click 8.5.1, cloudpickle 3.1.3, fsspec 2026.9.0, httpcore2 2.18.1, httpx2 2.18.1, idna 3.22, protobuf 7.37.1, pycparser 3.12, python-dateutil 4.0.0 |
-| MIT | annotated-types 0.8.0, anyio 4.16.0, asn1crypto 1.5.1, cachetools 8.0.5, charset-normalizer 3.5.3, filelock 4.7.0, h11 0.16.0, jaraco.classes 3.4.0, jaraco.context 6.1.2, jaraco.functools 4.6.0, jmespath 1.1.0, more-itertools 11.2.1, markdown-it-py 4.4.0, mdurl 0.1.2, mmh3 5.3.2, pydantic 2.14.4, pydantic-core 2.50.5, pyparsing 3.3.4, pyroaring 1.2.0, rich 15.0.0, sqlalchemy 2.1.10, strictyaml 1.7.3, truststore 0.10.5, typing-inspection 0.4.5, urllib3 2.8.1 |
+| MIT | annotated-types 0.8.0, anyio 4.16.0, asn1crypto 1.5.1, cachetools 8.0.5, charset-normalizer 3.5.3, cramjam 2.15.1, filelock 4.7.0, h11 0.16.0, jaraco.classes 3.4.0, jaraco.context 6.1.2, jaraco.functools 4.6.0, jmespath 1.1.0, more-itertools 11.2.1, markdown-it-py 4.4.0, mdurl 0.1.2, mmh3 5.3.2, pydantic 2.14.4, pydantic-core 2.50.5, pyparsing 3.3.4, pyroaring 1.2.0, rich 15.0.0, sqlalchemy 2.1.10, strictyaml 1.7.3, truststore 0.10.5, typing-inspection 0.4.5, urllib3 2.8.1 |
 | MIT-0 | cffi 2.1.1, scramp 1.5.0 |
 | MPL-2.0 | certifi 2026.11.20 |
 | MPL-2.0 AND MIT | tqdm 4.70.2 |

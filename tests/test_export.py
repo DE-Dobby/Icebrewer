@@ -1,6 +1,8 @@
+import errno
 import gzip
 import io
 import json
+import os
 import sys
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
@@ -334,7 +336,7 @@ def test_http_download(tmp_path, monkeypatch):
         }
 
         def post(body, extra=None):
-            client = HTTPConnection(*http.server_address, timeout=5)
+            client = HTTPConnection(*http.server_address, timeout=60)
             client.request(
                 "POST",
                 "/export",
@@ -358,7 +360,7 @@ def test_http_download(tmp_path, monkeypatch):
             == 'attachment; filename="shop.orders.csv"'
         )
         assert content.startswith(b'"id"')
-        client = HTTPConnection(*http.server_address, timeout=5)
+        client = HTTPConnection(*http.server_address, timeout=60)
         client.request("POST", "/export", body=json.dumps(data), headers=headers)
         client.close()
         http.handle_request()
@@ -368,3 +370,18 @@ def test_http_download(tmp_path, monkeypatch):
     server.serve(None, 0, tmp_path)
     assert len(handles) == 4 and all(h.closed for h in handles)
     assert not (tmp_path / "report.csv").exists()
+
+
+@pytest.mark.parametrize("code", [errno.ENOTSUP, errno.EPERM])
+def test_no_hard_links(tmp_path, monkeypatch, code):
+    load(tmp_path, pa.table({"a": [1]}))
+
+    def link(*args):
+        raise OSError(code, "Operation not supported")
+
+    monkeypatch.setattr(os, "link", link)
+    export.export_file(tmp_path, NAME, tmp_path / "o.csv")
+    assert (tmp_path / "o.csv").read_text() == '"a"\n1\n'
+    with pytest.raises(FileExistsError):
+        export.export_file(tmp_path, NAME, tmp_path / "o.csv")
+    assert not list(tmp_path.glob(".*.tmp"))

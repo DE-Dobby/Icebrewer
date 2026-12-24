@@ -1,5 +1,7 @@
+import pyarrow as pa
 import pytest
-from icebrewer import engine, pipeline, preview, storage, jobs
+from pyarrow import parquet
+from icebrewer import engine, i18n, pipeline, preview, storage, jobs
 
 YAML = """collect:
   online: {path: '*.csv', only_new: true, save_raw: raw.online}
@@ -300,3 +302,46 @@ def test_append_warning_per_target(tmp_path, capsys):
         i18n.display(report, "verify", lang)
         assert i18n.strings(lang)["rawAppend"] in capsys.readouterr().out
     jobs.run(tmp_path, path)
+
+
+@pytest.mark.parametrize("values", [pa.array([2**64 - 1], pa.uint64()), pa.nulls(1)])
+def test_raw_copy_advice_reaches_the_copy(tmp_path, values):
+    parquet.write_table(pa.table({"n": values}), tmp_path / "n.parquet")
+    path = tmp_path / "j.yaml"
+    path.write_text(
+        "collect:\n  o: {path: n.parquet, save_raw: raw.r}\n"
+        "serve:\n  s.t:\n    from: o\n    mode: overwrite\n"
+    )
+    with pytest.raises(Exception, match="or remove save_raw") as failure:
+        jobs.run(tmp_path, path)
+    for lang in ("en", "ko"):
+        said = i18n.translate_error(str(failure.value), lang)
+        assert said.endswith(i18n.strings(lang)["rawAsItIs"])
+    korean = i18n.translate_error(str(failure.value), "ko")
+    assert "열" in korean and "No type" not in korean and "whole numbers" not in korean
+
+
+@pytest.mark.parametrize("later", ["4.5", "abc", "2026-01-01"])
+def test_raw_table_refusal_says_what_can_be_done(tmp_path, later):
+    path = tmp_path / "j.yaml"
+    job = (
+        "collect:\n  o: {path: 'in/*.csv', only_new: true, save_raw: raw.o}\n"
+        "serve:\n  s.t: {from: o, mode: overwrite}\n"
+    )
+    path.write_text(job)
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "1.csv").write_text("n\n1\n")
+    jobs.run(tmp_path, path)
+    (tmp_path / "in" / "2.csv").write_text(f"n\n{later}\n")
+    with pytest.raises(Exception) as failure:
+        jobs.run(tmp_path, path)
+    for lang in ("en", "ko"):
+        said = i18n.translate_error(str(failure.value), lang)
+        assert said.endswith(i18n.strings(lang)["rawKeepsColumns"]), said
+        assert "columns:" not in said and "SQL" not in said
+    if later != "4.5":
+        job = job.replace("only_new: true", "only_new: true, types: {n: text}")
+    # Another name does save the rows; the target then speaks for itself.
+    path.write_text(job.replace("raw.o", "raw.again"))
+    with pytest.raises(Exception, match="Raw tables saved: raw.again"):
+        jobs.run(tmp_path, path)

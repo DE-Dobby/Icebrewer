@@ -1,28 +1,18 @@
-# Icebrewer 실행 옵션
+# Icebrewer 명령과 YAML 문법
 
-[전체 명령과 YAML 문법](reference.md) · [사용 안내](guide.ko.md)
-
-```sh
-icebrewer run daily --parallel 2
-icebrewer logs daily
-icebrewer run daily --resume --run-id RUN_ID
-```
-
-등록된 작업 이름 대신 YAML 경로를 쓸 수 있어요. `--run-id`를 지정하면 마지막 실패의 실행 ID와
-일치해야 해요. `--only`를 쓰면 성공한 뒤에도 후속 작업을 실행하지 않아요.
-`--transform-only`로 시작했다면 이어서 실행할 때도 같은 원본 스냅샷을 사용해요.
-같은 작업 파일과 원본 폴더에서만 이어서 실행할 수 있어요. 프로젝트 안의 작업 파일은 상대 경로를 확인해요. 첫 스냅샷이 없던 Iceberg 입력은 이어서 실행해도 빈 테이블로 읽어요. 입력 테이블을 삭제하고 같은 이름으로 다시 만들면 UUID가 달라져요. 스냅샷을 바꿔도 이어서 실행할 수 없으므로 이미 적재한 대상을 확인한 뒤 처음부터 실행하세요.
-이어서 실행은 실패한 실행의 [기준일자](#기준일자)를 그대로 쓰고 다른 `--date`는 거절해요.
-롤백해도 실행 기록은 남아요. 롤백한 테이블을 다시 적재하려면 새로 실행하세요.
+[사용 안내](guide.ko.md) · [영문 안내](guide.md) · [English reference](reference.md)
 
 ## 실패한 실행 이어서 실행하기
 
 각 테이블은 검사를 통과하면 바로 게시돼요. 실패한 단계의 하위 단계만 차단돼요.
 일부 테이블이 게시된 경우 상태는 `partial`이며 종료 코드는 0이 아니고 후속 작업은 시작하지 않아요.
 실패한 단계를 고친 뒤 `icebrewer run daily --resume`을 실행하면 같은 실행 ID로 남은 테이블만 처리해요.
+`--run-id`를 함께 지정하면 마지막으로 실패한 실행의 ID와 같아야 해요.
+
+이어서 실행은 실패한 실행의 [기준일자](#기준일자)를 그대로 쓰고 다른 `--date`는 거절해요.
 
 새 실행을 시작하거나 이미 게시한 테이블의 입력 정의를 바꾸면 이어서 실행할 수 없어요.
-이어서 실행할 때 같은 Iceberg 읽기나 원본 저장 요청은 처음 기록한 스냅샷을 사용해요.
+같은 작업 파일과 원본 폴더에서만 이어서 실행할 수 있어요. 프로젝트 안의 파일은 프로젝트 기준 상대 경로가 같아야 해요. 로컬 입력은 상대 경로와 파일 내용으로 확인해요. 프로젝트를 다른 곳에 마운트해도 이 검사는 그대로지만, 작업 등록과 Iceberg 메타데이터에는 절대 경로가 남아 있을 수 있어요. 이어서 실행할 때 같은 Iceberg 읽기나 원본 저장 요청은 처음 기록한 스냅샷을 사용해요. 첫 스냅샷이 없던 Iceberg 입력은 이어서 실행해도 빈 테이블로 읽어요. 입력 테이블을 삭제하고 같은 이름으로 다시 만들면 UUID가 달라져요. 스냅샷을 바꿔도 이어서 실행할 수 없으므로 이미 적재한 대상을 확인한 뒤 처음부터 실행하세요.
 
 첫 실행에서는 각 단계가 따로 입력을 읽어요. 아직 적재하지 않은 테이블은 파일 경로, 구분자, 자료형을 고치거나 단계 이름을 바꾸고 SQL 같은 단계를 추가할 수 있어요. 파일 패턴을 단일 파일로 좁혀도 이미 읽은 파일이 하나라도 겹치면 원래 파일 목록 전체의 순서, 이름, 실제 경로와 내용을 다시 확인해요. 새 요청은 새 데이터를 읽을 수 있어요.
 
@@ -34,9 +24,10 @@ icebrewer run daily --resume --run-id RUN_ID
 
 데이터베이스 연결, 쿼리, 행 제한이 같으면 보관한 결과를 사용해요. Iceberg의 현재 버전과 지정한 스냅샷은 별도 요청이에요. 원본 저장 요청이 같으면 파일이나 데이터베이스를 다시 확인하지 않고 저장한 스냅샷을 사용해요. 저장된 원본 테이블을 직접 읽는 요청은 별개예요. 같은 요청의 결과가 서로 다르면 각 단계가 자기 결과를 쓰도록 기존 단계 이름을 유지하세요. 입력을 잃었다면 이미 게시된 테이블을 확인한 뒤 새로 시작하세요.
 
-데이터베이스와 새 임베딩 결과는 .icebrewer/resume 아래에 최대 7일간 보관해요.
-프로젝트별 기본 한도는 4 GiB이며 `ICEBREWER_KEEP_BYTES`로 조절해요.
-공간이 부족해도 실행은 계속되지만 이어서 실행할 수 없어요.
+데이터베이스와 새 임베딩 결과는 프로젝트마다 `.icebrewer/resume` 아래에 4 GiB까지 보관해요.
+이 한도는 `ICEBREWER_KEEP_BYTES`로 바꿔요. 공간이 부족해도 실행은 계속되지만 이어서 실행할 수 없어요.
+성공한 실행은 보관한 결과를 지워요. 새로 실행하면 7일이 지난 것을 포함해 예전 결과를 정리해요.
+롤백해도 실행 기록은 남아요. 롤백한 테이블을 다시 적재하려면 새로 실행하세요.
 
 독립적인 단계는 동시에 실행돼요. `icebrewer run daily --parallel 1`로 한 번에 한 단계씩 실행할 수 있어요.
 편집기에 저장한 동시 실행 수보다 명령줄 옵션이 우선해요. 기본값 `auto`는 CPU 수, 메모리 한도의
@@ -44,104 +35,125 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
 조인과 유니온은 모든 입력을 기다려요. 마지막으로 사용하는 단계가 끝나면 입력을 해제해요.
 메모리가 부족하면 동시 실행 수를 줄이고 병렬 처리 중 한도에 걸린 단계는 순차적으로 다시 시도해요.
 
-## 기준일자
+## 명령줄
+
+명령 앞에 `icebrewer`를 붙여요. 대괄호는 선택 인수예요.
+`icebrewer --version`은 버전을, 명령 뒤의 `--help`는 도움말을 보여 줘요.
+`--root DIR`로 프로젝트 폴더를 정하고(기본값은 현재 폴더), `--lang en`이나 `--lang ko`로
+언어를 정하고, 데이터를 돌려주는 명령에는 `--json`을 써요. UI는 로컬 HTTP 서버를 띄워요.
+
+시스템이나 브라우저 언어와 상관없이 영어가 기본값이에요. 명령줄은 `--lang`을
+`ICEBREWER_LANG`보다 먼저 써요. 편집기와 작업 목록도 처음 방문할 때는 같은 순서예요.
+그 뒤에는 브라우저에서 고른 언어를 1년 동안 우선해요.
+
+| 명령 | 용도 |
+| --- | --- |
+| `init [--elt] [DIRECTORY]` | 주문 예제를 만들어요. |
+| `lineage TARGET [COLUMN]` | 실행하지 않고 열의 출처를 추적해요. |
+| `notify test NAME` | 테스트 알림을 보내요. |
+| `run [--memory MEMORY] TARGET [--date DATE] [--transform-only] [--resume] [--parallel PARALLEL] [--run-id RUN_ID] [--only]` | 파일이나 등록한 작업을 실행해요. |
+| `verify [--memory MEMORY] TARGET [--date DATE] [--against AGAINST] [--key KEY] [--tolerance TOLERANCE] [--sample SAMPLE]` | 적재하지 않고 작업이나 파일을 미리 확인해요. |
+| `search TABLE QUERY [--limit LIMIT]` | Iceberg 벡터 테이블을 검색해요. |
+| `connections {list,add,test,remove} [NAME] [--stdin] [--yes]` | 연결을 조회, 추가, 테스트, 삭제해요. |
+| `test-connection NAME` | 이름을 지정한 데이터베이스 연결을 확인해요. |
+| `ui [--memory MEMORY] [FILE] [--publish-port PUBLISH_PORT] [--port PORT]` | 작업 목록을 열거나 YAML 파일을 편집해요. |
+| `apply [--memory MEMORY] FILE [--name NAME] [--date DATE]` | YAML 파일을 등록하거나 적용한 버전을 갱신해요. |
+| `list` | 작업, 최근 결과, 바뀐 파일을 보여 줘요. |
+| `logs JOB [RUN_ID]` | 지난 실행이나 한 실행의 단계를 보여 줘요. |
+| `delete JOB` | 테이블은 남기고 작업 등록을 해제해요. |
+| `history TABLE` | 게시한 스냅샷을 보여 줘요. |
+| `export [--memory MEMORY] TABLE FILE [--snapshot SNAPSHOT] [--overwrite] [--excel]` | 테이블 스냅샷을 파일로 내보내요. |
+| `rollback TABLE SNAPSHOT` | 게시한 스냅샷으로 되돌려요. |
+
+- [연결](connections.ko.md)은 `list`를 뺀 모든 동작에 이름이 필요해요. 비밀 값은
+  `add NAME --stdin`으로 넣고, 자동화에서 삭제할 때는 `remove NAME --yes`로 확인해요.
+- 컨테이너에서는 `ui --publish-port PORT`를 쓰기 전에 [편집기 공개](docker.ko.md)를 보세요. 기본 수신 주소는 loopback뿐이에요.
+- [테이블 내보내기](export.ko.md)는 로컬 `.parquet`, `.csv`, `.csv.gz`, `.jsonl` 파일을 만들어요.
+  이전 버전은 `history`의 스냅샷 ID로 내보내요. `--overwrite`는 있는 파일을 바꾸고
+  `--excel`은 CSV에 UTF-8 BOM을 붙여요.
+- `--memory`는 `auto`나 `8GB`, `512MB`, `1.5GiB`, `512MiB` 같은 양수 크기를 받아요.
+  `ICEBREWER_MEMORY`와 프로젝트에 저장한 [메모리 한도](guide.ko.md#메모리-한도)보다 우선해요.
+- `TARGET`은 `.yaml`이나 `.yml`로 끝나는 YAML 경로 또는 등록한 작업 ID예요. 상대 YAML
+  경로는 `--root`를 써도 현재 폴더에서 시작해요. `icebrewer --root sub init` 뒤에 상위
+  폴더에서는 `icebrewer --root sub run sub/orders.yaml`로 실행해요.
+  `TABLE`은 `namespace.table`이에요. 대상 열 하나를 추적하려면 `namespace.table.column`을
+  적어요. [열 리니지](lineage.ko.md)를 보세요.
+- `init`은 기본으로 현재 폴더를 써요. 상대 폴더는 `--root` 아래에서 찾아요. 파일을
+  덮어쓰지 않고 `orders.csv`와 `orders.yaml`을 만들어요.
+  초기화한 폴더에서는 작업을 등록하기 전까지 `ui`가 이 예제를 열어요. 기본 포트는
+  8765예요. 빈 포트를 쓰려면 `--port 0`을 지정해요.
+- `apply`와 편집기의 **작업 저장**은 검사를 통과한 파일을 등록해요. 명령줄에서 YAML
+  경로를 실행해도 등록은 바뀌지 않아요. 편집기의 실행은 작업 체인 전체가 성공해야
+  기존 등록을 바꿔요. `run --only`는 후속 작업을 건너뛰어요. 실행 ID는 같은 입력을
+  재시도할 때만 다시 쓰세요. 롤백에는 `history`의 스냅샷 ID를 써요.
+  작업은 프로젝트 안의 경로로 구분해요. 같은 카탈로그를 쓰는 두 프로젝트에 이름이 같은
+  작업 파일이 있으면 실행 ID를 서로 다르게 지정하세요. 예를 들어 앞에 프로젝트 이름을 붙여요.
+- `--date YYYY-MM-DD`는 그 명령에서 작업의 [기준일자](#기준일자)를 대신해요.
+  `run_date`가 없는 작업은 거절해요.
+- `verify`는 검사에 실패하면 상태 1로 끝나요. `--sample`은 원본마다 읽는 행 수를
+  제한해요. `--against`에는 기준 파일이나 등록한 ID를 적어요. `--key`는 쉼표로 구분한
+  이름을 받아요. `--tolerance`는 [비교](guide.ko.md#적재-전-변경-사항-비교)의 float 절대 허용
+  오차예요.
+- 설정과 선택 의존성은 [데이터베이스 원본](database.ko.md), [알림](notify.ko.md),
+  [벡터 검색](vectors.ko.md)을 보세요.
+
+## YAML
+
+- 구역 `collect`, `transform`, `serve`, `version`, `name`, `after`, `notify`, `run_date`.
+- CSV 옵션 `delimiter`, `encoding`, `header`, `types`.
+- 변환 `dedupe`, `embed`, `filter`, `group_by`, `join`, `split`, `sql`, `union`.
+- 적재 방식 `append`, `create`, `overwrite`, `upsert`, `replace_date`.
+- 검사 `unique`, `min_rows`, `not_null`, `values`, `range`, `exists_in`.
+- 단계에서 `columns`나 `skip`으로 [열을 바꿀](#열을-바꾸는-변환-단계) 수 있어요.
 
 ```yaml
-run_date: {days_ago: 1, timezone: Asia/Seoul}
+version: 1
+name: Paid orders
 collect:
-  orders: orders/{run_date}.csv
+  orders: orders.csv
 transform:
-  day:
+  paid:
     from: orders
-    sql: SELECT * FROM orders WHERE order_date = $run_date
+    filter: amount > 0
 serve:
-  shop.daily:
-    from: day
-    mode: replace_date
-    date_column: order_date
-```
-
-`days_ago`는 0~366의 정수이고 꼭 적어야 해요. `timezone`은 IANA 이름이고 생략하면 UTC예요.
-실행은 시작할 때 날짜를 정해요. `--date`가 있으면 그 날짜, 없으면 그 시간대의 오늘에서
-`days_ago`를 뺀 날짜예요. `run`, `verify`, `apply`에서 `--date YYYY-MM-DD`를 쓸 수 있고,
-`run_date`가 없는 작업은 거절해요.
-
-파일 경로에는 `{run_date}`와 `{run_date:%Y%m%d}`를 써요. `$run_date`는 `filter`, `sql`,
-`group_by`, `metrics`, 열의 `sql`, 날짜 열의 `values`와 `range` 검사, 데이터베이스 `query`에서 날짜 값이에요. 따옴표와 주석
-안의 글자는 바꾸지 않아요. `table`을 지정한 데이터베이스 입력에는 `date_column`을 쓸 수
-있어요. [데이터베이스 원본](database.ko.md#기준일자)도 보세요.
-
-`replace_date`는 그날의 행을 한 번의 커밋으로 교체해요. 들어온 행이 없거나, 다른 날짜나
-날짜가 없는 행이 있거나, 열이 없거나 날짜·시각 타입이 아니면 거절해요.
-[사용 안내](guide.ko.md#기준일자)를 참고하세요.
-
-## 적재와 검사
-
-### 열과 테이블 옵션
-
-적재 대상에는 `columns`, `skip`, `table`도 적을 수 있어요. 셋 다 선택 항목이에요.
-
-```yaml
-collect:
-  daily: orders.csv
-serve:
-  shop.daily_orders:
-    from: daily
+  sales.orders:
+    from: paid
     mode: upsert
-    key: order_id
-    columns:
-      amount: {from: amt, type: "decimal(18,2)"}
-      order_id: {required: true}
-    skip: [memo]
-    table:
-      partition: [day(order_date)]
-      sort: [order_id, amount desc]
-      compression: zstd
+    key: id
+    check:
+      unique: id
+      min_rows: 2
 ```
 
-`columns`에는 들어오는 열과 다른 것만 적어요. 키는 테이블의 열 이름이에요.
-`from`은 들어오는 열 이름이고 생략하면 같은 이름이에요. `type`은 들어오는 타입,
-`required`는 false가 기본값이에요. 적지 않은 열은 그대로 지나가고 `skip`에 적은
-열은 넣지 않아요. 없는 이름, 중복 이름, 대소문자만 다른 이름은 오류예요.
-`key`, `replace_by`, `partition`, `sort`에는 테이블의 열 이름을 써요. `check`에는
-계속 들어오는 열 이름을 써요. 뺀 열을 검사하면 새로 들어오는 행만 봐요.
+지원하는 버전은 정수 `1`뿐이고 기본값이에요. `name`은 작업 이름, `title`은 단계 이름이에요.
+원본과 변환에는 `[a-z_][a-z_0-9]*` 형식의 고유한 ID를 붙여요. 앞서 실행할 작업 ID는
+`after`에 적어요. `notify`에는 `to`와 이벤트 목록 `on`을 적어요. 입력 한도는
+[보안 안내](../SECURITY.md)를 보세요.
 
-타입은 `boolean`, `int`, `long`, `float`, `double`, `decimal(p,s)`, `date`,
-`timestamp`, `timestamptz`, `string`, `binary`예요. 변환하면서 값을 NULL로 바꾸거나
-반올림하거나 자르거나 넘치게 두지 않아요. 문자열은 평범한 숫자, `true`/`false`,
-ISO 형식의 날짜나 시각이어야 해요. `timestamptz`로 바꿀 문자열에는 `Z`나 오프셋이
-있어야 하고 `timestamp`로 바꿀 문자열에는 없어야 해요. float는 가장 짧은 십진
-표기를 거쳐 decimal이 돼요. 오류에는 열, 타입, 값 하나를 보여 주고 실행 기록과
-알림에는 오류 종류만 남겨요. UTC가 아닌 시간대의 열은 `type: timestamptz`가
-필요해요. `required: true`는 필수 열을 만들고, NULL이 있으면 게시하기 전에
-적재를 멈춰요.
+### Collect
 
-이미 있는 테이블은 열, 타입, 필수 여부를 그대로 써요. `type`이 다르면 오류이고
-테이블 구조는 바꾸지 않아요.
+YAML 파일 기준의 상대 경로를 적거나, `path`, CSV 옵션, 선택 항목
+[`only_new`](only-new.ko.md)를 담은 매핑을 적어요. [형식](formats.ko.md)을 보세요.
+파일, 문서, 데이터베이스 원본에는 `save_raw: raw.orders`를 쓸 수 있어요. 다른 원본이
+가진 호환되는 테이블을 바꾸려면 그 실행에만 `only_new: false`와 함께
+`overwrite_raw: true`를 지정하고 끝나면 `overwrite_raw`를 지우세요. 변환은 게시한 테이블
+전체를 읽어요(`read: all`). `init --elt`로 예제를 만들고
+`run orders.yaml --transform-only`로 저장한 스냅샷을 사용해요.
+추가, 재시도, 덮어쓰기는 [ETL과 ELT](elt.ko.md)를 보세요.
+Iceberg에는 `table`과 선택 항목 `snapshot`을 써요. 데이터베이스 원본에는 `connection`과
+`table`이나 `query` 중 하나가 필요하고 `row_limit`은 선택이에요.
+`table`을 쓰면 `date_column`으로 [기준일자](#기준일자)만 읽어요.
 
-`columns`, `skip`, `table` 중 하나를 쓰는 대상은 `type`을 생략해도 값을 테이블의
-타입으로 바꿔요. 바꾸는 규칙은 똑같이 엄격해요. 모든 열을 건너뛰면 오류예요.
+### Transform
 
-`table`은 테이블을 만들 때만 적용돼요. 설정이 다른 기존 테이블은 그대로 두고
-미리 보기와 실행에서 알려 줘요.
+단계마다 작업 하나를 골라요. `filter`(조건), `dedupe`(열이나 목록), `split`(크기와 선택
+항목 `overlap`), `embed`(열)는 `from`에 입력 ID를 적어요. `sql`에는 관계 이름으로 쓸 ID
+하나나 목록을 적어요. `group_by`에는 묶는 식과, 이름에 SQL 식을 대응시킨 `metrics`를
+적어요. 전체 합계는 빈 문자열로 둬요.
 
-- `partition`에는 열, `year(c)`, `month(c)`, `day(c)`, `hour(c)`를 열마다 한 번
-  적어요. `float`, `double`, `binary` 열은 값 그대로는 파티션으로 쓸 수 없어요.
-  `timestamptz`는 UTC 기준, `timestamp`는 적힌 시각 기준으로 나눠요. 한 번의
-  적재가 파티션 500개를 넘게 쓰면 알려 줘요.
-- `sort`에는 `열` 또는 `열 desc`를 적어요. 새로 쓰는 모든 파일 안의 행을 이 순서로
-  저장해요. NULL은 오름차순이면 처음, 내림차순이면 마지막이에요. NaN은 모든
-  숫자보다 크고 -0은 0보다 작아요. 다른 도구가 정렬 순서를 정한 테이블도 정렬해서
-  써요. 단, 순서에 변환 함수나 중첩 열이 있으면 정렬하지 않아요.
-- `compression`은 `zstd`(기본값), `snappy`, `gzip`, `lz4`, `none` 중 하나예요.
-
-모든 작업은 이 키를 쓰든 안 쓰든 새 테이블과 첫 스냅샷을 한 번의 커밋으로
-만들어요. 첫 적재가 실패하면 테이블이 남지 않으니 옵션을 고쳐 다시 실행할 수
-있어요. 빈 네임스페이스는 남을 수 있어요. 테이블 생성 준비(`stage-create`)를
-지원하지 않는 REST 카탈로그에서는 테이블을 먼저 만들고 적재해요. 이 경우 첫
-적재가 실패하면 빈 테이블이 남고, 나중에 추가한 옵션은 그 테이블에 적용되지
-않아요. 정렬은 쓸 행을 복사하므로
-[메모리 한도](guide.ko.md#메모리-한도)에 포함돼요.
+[`union`과 `join`](combine.ko.md)은 입력 목록을 바로 적어요.
+`missing: null`은 union에서 없는 열을 채워요. join에는 `by`가 필요하고 `how`는
+`inner`(기본값), `left`, `right`, `full`을 받아요.
 
 ### 열을 바꾸는 변환 단계
 
@@ -201,12 +213,126 @@ DataFusion은 `date_trunc`를 1677년부터 2262년까지만 다루는 나노초
 지표와 그룹 이름은 빈 텍스트와 제어 문자를 빼면 무엇이든 쓸 수 있고, 같은 이름을 두 번
 쓸 수 없어요.
 
+### Serve
+
+테이블 이름을 키로 쓰고 `from`과 `mode`를 적어요. append는 행을 더하고, create는 새
+테이블이어야 하고, overwrite는 내용을 바꿔요. `replace_date`는 `date_column`을 받아
+[기준일자](#기준일자)의 행만 바꿔요. 여러 새 파일에 같은 키가 있으면
+[SQL로 최신 버전을 고르세요](upsert.ko.md). [upsert](upsert.ko.md)는 `key`(열 하나나 목록)를
+쓰고, 묶음을 통째로 바꿀 때는 `replace_by`를 적어요. [품질 규칙](guide.ko.md#행-수와-검사)은
+`check` 아래에 적어요. 준비한 결과가 통과해야 게시해요. 어느 행에도 값이 없는 열은 어떤
+타입으로 들어오든 테이블 열의 타입을 따라요. `required`와 키 검사는 그대로 해요. 새
+테이블은 그 타입을 알 수 없으니 `types`나 `columns`를 지정하거나 그 열을 빼 주세요.
+
+### 열과 테이블 옵션
+
+적재 대상에는 `columns`, `skip`, `table`도 적을 수 있어요. 셋 다 선택 항목이에요.
+
+```yaml
+collect:
+  daily: orders.csv
+serve:
+  shop.daily_orders:
+    from: daily
+    mode: upsert
+    key: order_id
+    columns:
+      amount: {from: amt, type: "decimal(18,2)"}
+      order_id: {required: true}
+    skip: [memo]
+    table:
+      partition: [day(order_date)]
+      sort: [order_id, amount desc]
+      compression: zstd
+```
+
+`columns`에는 들어오는 열과 다른 것만 적어요. 키는 테이블의 열 이름이에요.
+`from`은 들어오는 열 이름이고 생략하면 같은 이름이에요. `type`은 들어오는 타입,
+`required`는 false가 기본값이에요. 적지 않은 열은 그대로 지나가고 `skip`에 적은
+열은 넣지 않아요. 없는 이름, 중복 이름, 대소문자만 다른 이름은 오류예요.
+`key`, `replace_by`, `partition`, `sort`에는 테이블의 열 이름을 써요. `check`에는
+계속 들어오는 열 이름을 써요. 뺀 열을 검사하면 새로 들어오는 행만 봐요.
+
+타입은 `boolean`, `int`, `long`, `float`, `double`, `decimal(p,s)`, `date`,
+`timestamp`, `timestamptz`, `time`, `string`, `binary`예요. 변환하면서 값을 NULL로 바꾸거나
+반올림하거나 자르거나 넘치게 두지 않아요. 문자열은 평범한 숫자, `true`/`false`,
+ISO 형식의 날짜나 시각이어야 해요. `timestamptz`로 바꿀 문자열에는 `Z`나 오프셋이
+있어야 하고 `timestamp`로 바꿀 문자열에는 없어야 해요. float는 가장 짧은 십진
+표기를 거쳐 decimal이 돼요. 오류에는 열, 타입, 값 하나를 보여 주고 실행 기록과
+알림에는 오류 종류만 남겨요. UTC가 아닌 시간대의 열은
+`type: timestamptz`가 필요해요. `required: true`는 필수 열을 만들고, NULL이 있으면 게시하기 전에
+적재를 멈춰요.
+
+이미 있는 테이블은 열, 타입, 필수 여부를 그대로 써요. `type`이 다르면 오류이고
+테이블 구조는 바꾸지 않아요.
+
+`columns`, `skip`, `table` 중 하나를 쓰는 대상은 `type`을 생략해도 값을 테이블의
+타입으로 바꿔요. 바꾸는 규칙은 똑같이 엄격해요. 모든 열을 건너뛰면 오류예요.
+어느 대상이든 `int`, `long`, `float`, `double`, `decimal` 열은 값이 바뀌지 않으면
+이 가운데 어떤 숫자든 받고, `timestamp` 열은 날짜를 받아요. 그래서 정수만 있는 날의
+파일도 `double` 열에 적재돼요. 정확히 담을 수 없는 값이 있으면 게시하기 전에 적재를
+멈춰요.
+
+`table`은 테이블을 만들 때만 적용돼요. 설정이 다른 기존 테이블은 그대로 두고
+미리 보기와 실행에서 알려 줘요.
+
+- `partition`에는 열, `year(c)`, `month(c)`, `day(c)`, `hour(c)`를 열마다 한 번
+  적어요. `float`, `double`, `binary` 열은 값 그대로는 파티션으로 쓸 수 없어요.
+  `timestamptz`는 UTC 기준, `timestamp`는 적힌 시각 기준으로 나눠요. 한 번의
+  적재가 파티션 500개를 넘게 쓰면 알려 줘요.
+- `sort`에는 `열` 또는 `열 desc`를 적어요. 새로 쓰는 모든 파일 안의 행을 이 순서로
+  저장해요. NULL은 오름차순이면 처음, 내림차순이면 마지막이에요. NaN은 모든
+  숫자보다 크고 -0은 0보다 작아요. 다른 도구가 정렬 순서를 정한 테이블도 정렬해서
+  써요. 단, 순서에 변환 함수나 중첩 열이 있으면 정렬하지 않아요.
+- `compression`은 `zstd`(기본값), `snappy`, `gzip`, `lz4`, `none` 중 하나예요.
+
+모든 작업은 이 키를 쓰든 안 쓰든 새 테이블과 첫 스냅샷을 한 번의 커밋으로
+만들어요. 첫 적재가 실패하면 테이블이 남지 않으니 옵션을 고쳐 다시 실행할 수
+있어요. 빈 네임스페이스는 남을 수 있어요. 테이블 생성 준비(`stage-create`)를
+지원하지 않는 REST 카탈로그에서는 테이블을 먼저 만들고 적재해요. 이 경우 첫
+적재가 실패하면 빈 테이블이 남고, 나중에 추가한 옵션은 그 테이블에 적용되지
+않아요. 정렬은 쓸 행을 복사하므로
+[메모리 한도](guide.ko.md#메모리-한도)에 포함돼요.
+
+## 기준일자
+
+```yaml
+run_date: {days_ago: 1, timezone: Asia/Seoul}
+collect:
+  orders: orders/{run_date}.csv
+transform:
+  day:
+    from: orders
+    sql: SELECT * FROM orders WHERE order_date = $run_date
+serve:
+  shop.daily:
+    from: day
+    mode: replace_date
+    date_column: order_date
+```
+
+`days_ago`는 0~366의 정수이고 꼭 적어야 해요. `timezone`은 IANA 이름이고 생략하면 UTC예요.
+실행은 시작할 때 날짜를 정해요. `--date`가 있으면 그 날짜, 없으면 그 시간대의 오늘에서
+`days_ago`를 뺀 날짜예요. `run`, `verify`, `apply`에서 `--date YYYY-MM-DD`를 쓸 수 있고,
+`run_date`가 없는 작업은 거절해요.
+
+파일 경로에는 `{run_date}`와 `{run_date:%Y%m%d}`를 써요. `$run_date`는 `filter`, `sql`,
+`group_by`, `metrics`, 열의 `sql`, 날짜 열의 `values`와 `range` 검사, 데이터베이스 `query`에서 날짜 값이에요. 따옴표와 주석
+안의 글자는 바꾸지 않아요. `table`을 지정한 데이터베이스 입력에는 `date_column`을 쓸 수
+있어요. [데이터베이스 원본](database.ko.md#기준일자)도 보세요.
+
+`replace_date`는 그날의 행을 한 번의 커밋으로 교체해요. 들어온 행이 없거나, 다른 날짜나
+날짜가 없는 행이 있거나, 열이 없거나 날짜·시각 타입이 아니면 거절해요.
+[사용 안내](guide.ko.md#기준일자)를 참고하세요.
+
 ## 로컬 SQL과 프로젝트 경로
 
 텍스트 키는 `id = '1'`처럼 비교하세요. 표기가 달라도 같은 값으로 다루려는 경우에만 `CAST(id AS BIGINT)`를 쓰세요. SQL 원문은 그대로 DataFusion에 전달해요. 자동 형식 변환 전후의 실행 계획을 비교해서 비교식, 조인, `IN`, `BETWEEN`, `CASE`, `NULLIF`, 집합 연산에서 텍스트와 숫자 사이의 자동 변환을 검사해요. 직접 쓴 형식 변환은 반올림과 오류까지 DataFusion 규칙을 따라요. 변환에 실패하면 NULL을 받고 싶을 때는 `TRY_CAST`를 쓰세요.
 
-지원하는 정수와 십진수 식은 열의 최솟값, 최댓값, 입력 행 수로 `SUM`, 덧셈, 뺄셈, 곱셈의 범위를 어림해요. 필터나 그룹, 양수와 음수의 상쇄로 실제 값이 작아져도 멈출 수 있어요. 큰 정수는 `SUM(CAST(amount AS DECIMAL(38,0)))`처럼 더하세요. 소수는 필요한 소수 자릿수를 지정하세요.
+열의 최솟값, 최댓값, 입력 행 수로 정수와 십진수의 `SUM`(그룹, 윈도, `DISTINCT` 포함)과 정수의 덧셈, 뺄셈, 곱셈, 부호 바꾸기의 범위를 어림해요. `CASE`, `COALESCE`, `NULLIF`, `GREATEST`, `LEAST`, `ABS`, `TRY_CAST`를 거친 값도 따라가요. 범위를 넘는 십진수 덧셈, 뺄셈, 곱셈은 DataFusion이 직접 거부해요. 어림한 범위가 너무 넓으면 행을 정확하게 더해 보고, 그럴 수 없으면 실제로는 안전한 쿼리도 멈출 수 있어요. 큰 정수는 `SUM(CAST(amount AS DECIMAL(38,0)))`처럼 더하세요. 큰 십진수는 열의 소수 자릿수 `s`를 그대로 둔 `DECIMAL(38,s)`로 더하고, 그보다 크면 `SUM(CAST(amount AS DOUBLE))`로 근삿값을 구하세요.
 
-분석할 수 없는 식은 그대로 실행되며 범위를 넘을 수 있어요. `(SELECT MAX(v) FROM a) + 1` 같은 스칼라 하위 쿼리, 복잡한 별칭과 함수, 배열과 구조체 접근, 형식이 바뀌는 변환, 복잡한 윈도 함수, 행 확장, 나눗셈, 거듭제곱, 비트 연산은 검사에 한계가 있어요. DataFusion 56은 일부 하위 쿼리와 집계 계획을 일부만 보여 줘서 그 안의 자동 변환을 놓칠 수 있어요. 부동소수점 연산과 평균은 근삿값일 수 있어요. 외부 데이터베이스에서 실행하는 SQL은 검사하지 않아요.
+십진수를 정수나 다른 십진수로 나누면 나뉘는 수의 소수 자릿수에 넷을 더한 만큼(최대 38)을 남기고, 그 아래는 반올림하지 않고 버려요. `decimal(10,2)` 열의 12.34를 100000으로 나누면 `0.000123`이에요. 정수는 소수 자릿수가 없어서 100을 십진수 1.001로 나누면 `99.9000`이에요. SQL에 `1.001`처럼 소수점을 찍어 쓴 수는 float이라서 결과도 float이에요.
 
-파일 패턴은 프로젝트 폴더 안에서만 적용하고 폴더 이름은 그대로 써요. 네임스페이스와 테이블 이름은 각각 UTF-8 255바이트까지 쓸 수 있어요. 이전 카탈로그가 퍼센트 인코딩된 옆 폴더를 가리키면 기존 테이블을 내보낸 뒤 새 이름으로 다시 적재하세요.
+검사가 읽을 수 없는 식은 그대로 실행되며 범위를 넘을 수 있어요. 비트 이동(`<<`)은 넘치는 비트를 버리고, `SUM((SELECT MAX(v) FROM a))`처럼 `SUM()` 안에 직접 쓴 하위 쿼리는 검사하지 않아요. 복잡한 별칭, 배열과 구조체 접근, 복잡한 윈도 함수, 행 확장도 검사를 벗어날 수 있어요. DataFusion 56은 일부 하위 쿼리와 집계 계획을 일부만 보여 줘서 그 안의 자동 변환을 놓칠 수 있어요. 부동소수점 연산과 평균은 근삿값일 수 있고, 부호 있는 정수와 부호 없는 정수를 섞은 계산 일부는 DataFusion이 부동소수점으로 해요. 외부 데이터베이스에서 실행하는 SQL은 검사하지 않아요.
+
+파일 패턴은 프로젝트 폴더 안에서만 적용하고 폴더 이름은 그대로 써요. 네임스페이스와 테이블 이름은 A-Z, a-z 또는 `_`로 시작하고 그 뒤에는 문자, 숫자, `_`를 써요. 각각 UTF-8 255바이트까지 쓸 수 있어요.

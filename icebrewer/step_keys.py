@@ -63,8 +63,8 @@ def names(value, label, *, empty=False):
 
 
 def parse_tidy(step):
-    require("columns" in step, "Missing value for columns")
-    value = step["columns"]
+    require("columns" in step or "skip" in step, "Missing value for columns")
+    value = step.get("columns", {})
     require(isinstance(value, dict), "Expected columns as a mapping")
     columns, folded, sources = {}, set(), set()
     for name, spec in value.items():
@@ -143,7 +143,10 @@ def parse_groups(value, metrics):
     """``group_by`` text as before, or a mapping of name to expression."""
     if isinstance(value, str):
         return value
-    require(isinstance(value, dict), "Expected group_by as text or a mapping")
+    require(
+        isinstance(value, dict),
+        'Write group_by as text such as "name, d", or as a mapping of names to expressions',
+    )
     result = {}
     for name, expr in value.items():
         name = new_name(name, "group name")
@@ -313,8 +316,31 @@ def tidy(step, inputs):
     return table_step.follow_embedding(result, mapping)
 
 
+def unviewed(t):
+    """The type without DataFusion's views, which Arrow cannot take rows from."""
+    if pa.types.is_string_view(t):
+        return pa.large_string()
+    if pa.types.is_binary_view(t):
+        return pa.large_binary()
+    if pa.types.is_list(t) or pa.types.is_large_list(t):
+        make = pa.list_ if pa.types.is_list(t) else pa.large_list
+        return make(t.value_field.with_type(unviewed(t.value_type)))
+    if pa.types.is_struct(t):
+        return pa.struct([f.with_type(unviewed(f.type)) for f in t])
+    if pa.types.is_map(t):
+        item = t.item_field.with_type(unviewed(t.item_type))
+        return pa.map_(unviewed(t.key_type), item)
+    return t
+
+
 def storable(column):
-    """Tables hold microseconds. Narrow nanoseconds when nothing is lost."""
+    """What a later step and a table can take.
+
+    Views become plain types. Tables hold microseconds, so nanoseconds are
+    narrowed when nothing is lost.
+    """
+    if (plain := unviewed(column.type)) != column.type:
+        return column.cast(plain)
     if pa.types.is_timestamp(column.type) and column.type.unit == "ns":
         try:
             return column.cast(pa.timestamp("us", column.type.tz), safe=True)

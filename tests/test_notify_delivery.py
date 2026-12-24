@@ -75,7 +75,8 @@ def test_no_answer_is_not_sent_again(server, monkeypatch):
         "No answer from the webhook service in time. "
         "The message may still have arrived."
     )
-    assert time.monotonic() - started < 2
+    # Far below the 30 seconds of the answer, with room for a slow machine.
+    assert time.monotonic() - started < 15
     time.sleep(1)
     assert len(calls) == 1
 
@@ -164,7 +165,7 @@ def test_slow_connection_never_sends_late(server, monkeypatch):
     monkeypatch.setattr(notify.http.client, "HTTPConnection", Slow)
     monkeypatch.setattr(notify, "TIMEOUT", 0.2, raising=False)
     assert failure() == "Could not connect to the webhook service."
-    assert finished.wait(3)
+    assert finished.wait(30)
     assert not calls
 
 

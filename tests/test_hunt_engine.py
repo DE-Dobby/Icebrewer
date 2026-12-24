@@ -35,18 +35,6 @@ def test_source_base(tmp_path):
     assert not storage.catalog(tmp_path).table_exists("d.b")
 
 
-def test_legacy(tmp_path):
-    path = job(tmp_path, check=2)
-    with pytest.raises(ValueError):
-        jobs.run(tmp_path, path)
-    with jobs.database(tmp_path) as db:
-        state = json.loads(db.execute("select sources from runs").fetchone()[0])
-        state[resume.KEY].pop("job_file", None)
-        db.execute("update runs set sources=?", (json.dumps(state),))
-    with pytest.raises(ValueError, match="original job file"):
-        jobs.run(tmp_path, job(tmp_path), resume=True)
-
-
 def test_empty(tmp_path):
     with pytest.raises(ValueError):
         jobs.run(tmp_path, job(tmp_path, check=2))

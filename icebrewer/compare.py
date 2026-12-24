@@ -6,7 +6,7 @@ from decimal import Decimal, localcontext
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from . import memory, upsert
+from . import combine, memory, upsert
 from .integrity import normalized
 
 
@@ -112,16 +112,11 @@ def matched(old, new, keys):
     right = upsert.index(new, keys, "incoming")
     if not len(old) or not len(new):
         return pa.array([], pa.int64()), pa.array([], pa.int64())
-    for name in left.column_names[:-1]:
-        a, b = left[name].type, right[name].type
-        if (
-            a != b
-            and not (pa.types.is_integer(a) and pa.types.is_integer(b))
-            and not ({a, b} <= {pa.string(), pa.large_string(), pa.string_view()})
-        ):
-            raise ValueError(
-                f"Incompatible join key types {a} and {b}. Cast explicitly in SQL."
-            )
+    a, b = combine.join_keys(old, new, dict(zip(keys, keys)))
+    if a is not old:
+        left = upsert.index(a, keys, "existing")
+    if b is not new:
+        right = upsert.index(b, keys, "incoming")
     ctx = memory.session()
     ctx.register_record_batches("l", [left.to_batches()])
     ctx.register_record_batches("r", [right.to_batches()])
@@ -130,6 +125,15 @@ def matched(old, new, keys):
         ctx.sql(f"SELECT existing,incoming FROM l JOIN r ON {on} ORDER BY incoming")
     )
     return hits["existing"], hits["incoming"]
+
+
+def unviewed(table):
+    plain = {pa.string_view(): pa.large_string(), pa.binary_view(): pa.large_binary()}
+    for i, field in enumerate(table.schema):
+        if field.type in plain:
+            column = table.column(i).cast(plain[field.type])
+            table = table.set_column(i, field.name, column)
+    return table
 
 
 def compare(old, new, mode, key=None, tolerance=0, group=None):
@@ -146,6 +150,8 @@ def compare(old, new, mode, key=None, tolerance=0, group=None):
     }
     if old is None:
         old = new.slice(0, 0)
+    # Arrow cannot take rows out of a view column.
+    old, new = unviewed(old), unviewed(new)
     result = dict(
         scope=mode,
         key=keys,

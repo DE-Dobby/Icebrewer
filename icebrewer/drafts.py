@@ -23,6 +23,8 @@ SECRET = re.compile(
     r"(?i)(?:postgres(?:ql)?|mysql)://|://[^/\s@]*@|"
     r"\b(?:password|passwd|pwd|client_secret|access_token|api_key|aws_secret_access_key|x-amz-signature|sig)['\"]?\s*[:=]\s*\S"
 )
+# What a job file holds that the editor's cards do not.
+LOSABLE = ("name", "after", "notify")
 PRIVATE = {
     "password",
     "passwd",
@@ -243,6 +245,17 @@ def compare(root, key, token, *, missing_ok=False):
 
 
 def put(root, body):
+    state = body.get("state")
+    # The job file as it was opened is kept for "Keep my edits", but not where
+    # its text, a comment for one, looks like it holds a secret.
+    base = str(state.get("base", "")) if isinstance(state, dict) else ""
+    if SECRET.search(base):
+        state = {k: v for k, v in state.items() if k != "base"}
+        # Only the names, so that the editor can say what would be missing.
+        state["without"] = [k for k in LOSABLE if re.search(rf"(?m)^{k}\s*:", base)]
+        if re.search(r"(?m)(^|\s)#", base):
+            state["without"].append("comments")
+        body = {**body, "state": state}
     path = body.get("path")
     key = path_id(path) if path is not None else body.get("id") or secrets.token_hex(32)
     require(body.get("id") in (None, key))

@@ -618,15 +618,8 @@ def usage(step):
         return "mode: replace_date" if step["type"] == "load" else "date_column"
     if step.get("mode") == "replace_date":
         return "mode: replace_date"
-    if step.get("type") == "check":
-        for rule in ("values", "range"):
-            if isinstance(step.get(rule), dict):
-                if any(
-                    isinstance(v, list) and "$run_date" in v
-                    for v in step[rule].values()
-                ):
-                    # Only a date column binds it, which is known with the data.
-                    return None
+    # A check may name $run_date too, but only a date column binds it, which
+    # is known with the data.
     return None
 
 

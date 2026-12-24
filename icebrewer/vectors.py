@@ -3,8 +3,11 @@
 import hashlib
 import shutil
 import tempfile
+import ssl
 import urllib.request
+from contextlib import contextmanager
 from functools import lru_cache
+from http.client import HTTPException
 from pathlib import Path
 
 import pyarrow as pa
@@ -24,6 +27,33 @@ DIGESTS = {
 META = {"vector_model": MODEL, "vector_revision": REV, "vector_dimension": DIM}
 
 
+def unreachable(name):
+    return ValueError(
+        f"Cannot download {name} of the embedding model from huggingface.co. "
+        "Check the network and try again"
+    )
+
+
+def mismatched(path):
+    return ValueError(
+        f"The model file {path} does not match its checksum. "
+        "Delete it and run again to download it anew"
+    )
+
+
+@contextmanager
+def download(url, name):
+    try:
+        response = urllib.request.urlopen(url, timeout=90)
+    except OSError as exc:  # A URL error says nothing about a model.
+        raise unreachable(name) from exc
+    try:
+        with response:
+            yield response
+    except (TimeoutError, ConnectionError, ssl.SSLError, HTTPException) as exc:
+        raise unreachable(name) from exc  # The connection broke on the way.
+
+
 def asset(name):
     folder = Path.home() / ".cache" / "icebrewer" / REV
     folder.mkdir(parents=True, exist_ok=True)
@@ -33,14 +63,11 @@ def asset(name):
         if not path.exists():
             source = Path(temp) / name
             url = f"https://huggingface.co/{MODEL}/resolve/{REV}/onnx/{name}"
-            with (
-                urllib.request.urlopen(url, timeout=90) as response,
-                source.open("wb") as f,
-            ):
+            with download(url, name) as response, source.open("wb") as f:
                 shutil.copyfileobj(response, f)
         with source.open("rb") as f:
             if hashlib.file_digest(f, "sha256").hexdigest() != DIGESTS[name]:
-                raise ValueError("Invalid model checksum")
+                raise mismatched(path) if source == path else unreachable(name)
         if source != path:
             source.replace(path)
     return str(path)
@@ -61,10 +88,10 @@ def tokenizer(preview=False):
             data = path.read_bytes()
         else:
             url = f"https://huggingface.co/{MODEL}/resolve/{REV}/onnx/{name}"
-            with urllib.request.urlopen(url, timeout=90) as response:
+            with download(url, name) as response:
                 data = response.read()
         if hashlib.sha256(data).hexdigest() != DIGESTS[name]:
-            raise ValueError("Invalid model checksum")
+            raise mismatched(path) if path.exists() else unreachable(name)
         tok = Tokenizer.from_str(data.decode())
     else:
         tok = Tokenizer.from_file(asset("tokenizer.json"))
@@ -144,6 +171,12 @@ def embed(data, steps, key, cat, stats, preview=False):
     field = steps[key]["embed"]
     if field not in data.column_names:
         raise ValueError(f"Missing text column {field}")
+    for name in (*META, "vector", "vector_column"):
+        if name in data.column_names:
+            raise ValueError(
+                f"Embed adds the column {name}, which is already there. "
+                "Rename that column in a step before Embed"
+            )
     memory.check(extra_bytes=data[field].nbytes)
     values = data[field].to_pylist()
     cache = {}
@@ -154,8 +187,12 @@ def embed(data, steps, key, cat, stats, preview=False):
             and cat
             and cat.table_exists(s["table"])
         ):
-            old = cat.load_table(s["table"]).scan().to_arrow()
+            target = cat.load_table(s["table"])
+            with storage.reading(s["table"], target):
+                old = target.scan().to_arrow()
             memory.check()
+            if "vector" not in old.column_names:
+                continue  # A table without vectors has none to reuse.
             validate(old)
             for i, name in enumerate(old["vector_column"].to_pylist()):
                 cache[old[name][i].as_py()] = old["vector"][i]
@@ -186,17 +223,37 @@ def embed(data, steps, key, cat, stats, preview=False):
 def search(cat, table, query, limit=5):
     if type(limit) is not int or limit < 1:
         raise ValueError("Expected a positive limit")
-    data = cat.load_table(storage.name(table)).scan().to_arrow()
+    if not query.strip():
+        raise ValueError("Enter words to search for")
+    found = cat.load_table(storage.name(table))
+    with storage.reading(table, found):
+        data = found.scan().to_arrow()
+    if "vector" not in data.column_names:
+        raise ValueError(
+            f"Table {table} has no vectors. Search a table loaded after an Embed step"
+        )
     validate(data)
     if not len(data):
         return []
-    q = pa.scalar(encode([tokens(query, 1, "query: ")])[0], TYPE)
+    try:
+        ids = tokens(query, 1, "query: ")
+    except ValueError as exc:
+        if "512 tokens" not in str(exc):
+            raise
+        raise ValueError(
+            "The search query is longer than 512 tokens. Use fewer words"
+        ) from None
+    q = pa.scalar(encode([ids])[0], TYPE)
     df = SessionContext().from_arrow(data)
     distance = functions.cosine_distance(col("vector").cast(TYPE), lit(q))
-    top = df.with_column("distance", distance).sort(col("distance").sort()).limit(limit)
+    name = "distance"
+    while name in data.column_names:  # A column of the table stays what it is.
+        name = "_" + name
+    order = col(name).sort(nulls_first=False)
+    top = df.with_column(name, distance).sort(order).limit(min(limit, len(data)))
     return [
         {
-            "distance": r["distance"],
+            "distance": r[name],
             "text": r[r["vector_column"]],
             "path": r.get("path"),
             "piece_id": r.get("piece_id"),

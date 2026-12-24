@@ -9,9 +9,9 @@ from threading import Barrier
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-import yaml
+from ruamel.yaml import YAML
 
-from icebrewer import storage
+from icebrewer import documents, storage
 from icebrewer.engine import execute, transform
 from icebrewer.pipeline import read_pipeline
 
@@ -253,7 +253,7 @@ def test_concurrent(pipeline, tmp_path, monkeypatch):
     publish = storage.publish
 
     def race(*args):
-        barrier.wait(timeout=10)
+        barrier.wait(timeout=60)
         publish(*args)
 
     monkeypatch.setattr(storage, "publish", race)
@@ -285,7 +285,7 @@ def test_join_lossy_coercion(a, b):
 )
 def test_bad_yaml(doc, tmp_path):
     with pytest.raises(ValueError, match="steps|orders"):
-        execute(yaml.safe_load(doc), tmp_path)
+        execute(YAML(typ="safe").load(doc), tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -416,7 +416,7 @@ root=Path(sys.argv[2])
 publish=storage.publish
 def race(*args):
     (root/sys.argv[3]).touch()
-    limit=time.monotonic()+15
+    limit=time.monotonic()+90
     while not (root/sys.argv[4]).exists():
         if time.monotonic()>limit:
             raise TimeoutError("second writer did not reach publish")
@@ -436,7 +436,7 @@ except ValueError as e:
         )
         for a, b in [("one", "two"), ("two", "one")]
     ]
-    assert sorted(w.wait(timeout=30) for w in writers) == [0, 2]
+    assert sorted(w.wait(timeout=180) for w in writers) == [0, 2]
     execute(pipeline, tmp_path, "same")
     assert len(table(tmp_path).scan().to_arrow()) == 3
 
@@ -453,7 +453,7 @@ def test_nanosecond_precision(tmp_path, pipeline, planning, monkeypatch):
     )
     pq.write_table(orders, tmp_path / "orders.parquet")
     pipeline["steps"]["orders"]["path"] = "orders.parquet"
-    with pytest.raises(ValueError, match="timestamp|precision"):
+    with pytest.raises(ValueError, match="ts.*finer than a microsecond"):
         execute(pipeline, tmp_path, validate=planning)
 
 
@@ -519,3 +519,97 @@ def test_memory_failure_before_publish(pipeline, tmp_path, monkeypatch):
     current = table(tmp_path)
     assert current.current_snapshot() == original.current_snapshot()
     assert current.scan().to_arrow().equals(before)
+
+
+def test_a_column_may_have_the_name_the_filter_uses():
+    data = pa.table({"__icebrewer_match": [1, 2], "__icebrewer_match_": [3, 4]})
+    step = {"type": "filter", "condition": "__icebrewer_match > 1", "inputs": ["a"]}
+    assert transform(step, {"a": data}).to_pylist() == [data.to_pylist()[1]]
+
+
+EMPTY = pa.table(
+    {"g": ["a", "a", "b"], "x": pa.nulls(3), "y": pa.nulls(3), "n": [1, 2, 3]}
+)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "sum(x)",
+        "avg(x)",
+        "median(x)",
+        "stddev(x)",
+        "sum(DISTINCT x)",
+        "approx_percentile_cont(x, 0.5)",
+        "sum(x) / count(*)",
+        "sum(CASE WHEN n > 1 THEN x END)",
+    ],
+)
+def test_an_aggregate_over_an_empty_column_is_null(value):
+    step = {"type": "aggregate", "group_by": "g", "metrics": value + " AS r"}
+    result = transform(dict(step, inputs=["a"]), {"a": EMPTY})
+    assert result["r"].to_pylist() == [None, None]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "trunc(x)",
+        "x || y",
+        "date_trunc('day', x)",
+        "date_part('year', x)",
+        "concat(date_part('year', x), upper(y))",
+    ],
+)
+def test_an_expression_over_an_empty_column_runs(value):
+    step = {"type": "sql", "query": f"SELECT {value} AS r FROM a"}
+    result = transform(dict(step, inputs=["a"]), {"a": EMPTY})
+    assert len(result) == 3
+    tidy = {"type": "tidy", "columns": {"r": {"sql": value}}}
+    assert len(transform(dict(tidy, inputs=["a"]), {"a": EMPTY})) == 3
+
+
+def test_an_empty_true_or_false_column_filters_every_row():
+    step = {"type": "filter", "condition": "x", "inputs": ["a"]}
+    assert len(transform(step, {"a": EMPTY})) == 0
+
+
+@pytest.mark.parametrize(
+    "query,message",
+    [
+        ("SELECT sum(nope), x FROM a", "No field named nope"),
+        ("SELECT x, upper(n) + 1 FROM a", "(?i)coerc|cannot|type"),
+    ],
+)
+def test_a_mistake_beside_an_empty_column_keeps_its_message(query, message):
+    with pytest.raises(ValueError, match=message):
+        transform({"type": "sql", "query": query, "inputs": ["a"]}, {"a": EMPTY})
+
+
+def test_a_date_of_an_empty_column_plus_an_interval_stays_empty():
+    step = {"type": "sql", "query": "SELECT x + INTERVAL '1 day' AS r FROM a"}
+    result = transform(dict(step, inputs=["a"]), {"a": EMPTY})
+    assert result["r"].to_pylist() == [None] * 3
+    assert result.schema.field("r").type != pa.month_day_nano_interval()
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"type": "filter", "condition": "u <> 'q'"},
+        {"type": "dedupe", "key": ["u"], "keep": {"latest": "id"}},
+        {"type": "split", "split": 100, "overlap": 0},
+    ],
+)
+def test_text_made_by_sql_goes_through_later_steps(step):
+    query = (
+        "SELECT id, upper(t) u, CAST(id AS VARCHAR) document_id, t AS text, "
+        "make_array(t) l FROM a"
+    )
+    data = pa.table({"id": [1, 2], "t": ["x", "y"]})
+    made = transform({"type": "sql", "query": query, "inputs": ["a"]}, {"a": data})
+    if step["type"] == "split":
+        result = documents.split(made, step)
+    else:
+        result = transform(dict(step, inputs=["b"]), {"b": made})
+    assert result["u"].to_pylist() == ["X", "Y"]

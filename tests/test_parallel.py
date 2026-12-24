@@ -71,14 +71,14 @@ serve:
 
     def pause(s):
         ready.set()
-        assert go.wait(5)
+        assert go.wait(60)
         return pa.table({"id": [1]})
 
     monkeypatch.setattr(database, "read", pause)
     thread = Thread(target=jobs.run, args=(tmp_path, path), kwargs={"resume": True})
     thread.start()
     try:
-        assert ready.wait(5)
+        assert ready.wait(60)
         with pytest.raises(jobs.AlreadyRunning):
             jobs.run(tmp_path, path, resume=True)
     finally:

@@ -1,30 +1,37 @@
 """Manual, snapshot-pinned exports. Only the CLI accepts filesystem paths."""
 
 import base64
+import errno
 import gzip
 import json
 import math
 import os
+import stat
 from contextlib import ExitStack
 from datetime import date, time
 from decimal import Decimal
 from pathlib import Path
-from tempfile import NamedTemporaryFile
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pyarrow as pa
 from pyarrow import csv, parquet
 
-from . import memory, preview, storage
+from . import memory, preview, snapshots, storage
 
 FORMATS = (".parquet", ".csv", ".csv.gz", ".jsonl")
+
+
+class ExportMemoryError(memory.LimitExceeded):
+    pass
 
 
 def json_value(value):
     if isinstance(value, (date, time)):
         return value.isoformat()
+    if isinstance(value, Decimal):
+        return format(value, "f")
     if (
-        isinstance(value, (Decimal, UUID))
+        isinstance(value, UUID)
         or isinstance(value, float)
         and not math.isfinite(value)
     ):
@@ -38,9 +45,18 @@ def json_value(value):
     return value
 
 
+def plain_digits(column):
+    """Arrow writes a small decimal as 1.00E-8."""
+    return pa.array(
+        [None if v is None else format(v, "f") for v in column.to_pylist()],
+        pa.string(),
+    )
+
+
 def write_batches(stream, output, ext, excel):
     schema = stream.schema
     total = 0
+    small = []
     with ExitStack() as stack:
         if ext == ".parquet":
             writer = stack.enter_context(parquet.ParquetWriter(output, schema))
@@ -65,6 +81,14 @@ def write_batches(stream, output, ext, excel):
                 )
             if excel:
                 output.write(b"\xef\xbb\xbf")
+            # Only more than six places can bring out an exponent.
+            small = [
+                i
+                for i, f in enumerate(schema)
+                if pa.types.is_decimal(f.type) and f.type.scale > 6
+            ]
+            for i in small:
+                schema = schema.set(i, schema.field(i).with_type(pa.string()))
             writer = stack.enter_context(csv.CSVWriter(output, schema))
         for batch in stream:
             memory.check()
@@ -78,6 +102,10 @@ def write_batches(stream, output, ext, excel):
                         output.write((line + "\n").encode("utf-8"))
                     memory.check()
             else:
+                for i in small:
+                    batch = batch.set_column(
+                        i, schema.field(i), plain_digits(batch.column(i))
+                    )
                 writer.write_batch(batch)
             total += len(batch)
             memory.check()
@@ -104,8 +132,9 @@ def write(root, name, output, ext, snapshot=None, excel=False):
             ):
                 raise ValueError(f"Unknown snapshot: {snapshot}")
             pin = int(snapshot)
-        with table.scan(snapshot_id=pin).to_arrow_batch_reader() as stream:
-            rows = write_batches(stream, output, ext, excel)
+        with storage.reading(name, table):
+            with snapshots.scan(table, pin).to_arrow_batch_reader() as stream:
+                rows = write_batches(stream, output, ext, excel)
         output.flush()
         memory.check()
         return {
@@ -123,16 +152,49 @@ def export_file(root, name, file, *, snapshot=None, overwrite=False, excel=False
         raise FileExistsError(
             f"File already exists: {path}. Use --overwrite to replace it."
         )
-    with NamedTemporaryFile(dir=path.parent, delete=False) as output:
-        temporary = Path(output.name)
-        try:
-            result = write(root, name, output, ext, snapshot, excel)
-            output.close()
-            if overwrite:
-                os.replace(temporary, path)
-            else:
-                # Atomic no-clobber publication, including a concurrent file creation.
+    if path.is_dir():
+        raise ValueError(f"Cannot export to {path}, a folder. Give a file name")
+    if not path.parent.is_dir():
+        raise ValueError(
+            f"Cannot export to {path}: its folder does not exist. Create it first"
+        )
+    temporary = path.parent / f".{uuid4().hex}.tmp"
+    try:
+        # The user's usual permissions, which NamedTemporaryFile narrows.
+        with open(temporary, "xb") as output:
+            try:
+                result = write(root, name, output, ext, snapshot, excel)
+            except memory.LimitExceeded:
+                # The advice for a job, to keep fewer rows earlier, has no place.
+                raise ExportMemoryError(
+                    f"The export of {name} reached the memory limit. No file was "
+                    "written. Raise the limit with --memory"
+                ) from None
+        if overwrite:
+            if path.is_file():
+                os.chmod(temporary, stat.S_IMODE(path.stat().st_mode))
+            os.replace(temporary, path)
+        else:
+            # Atomic no-clobber publication, including a concurrent file creation.
+            try:
                 os.link(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+            except OSError as exc:
+                # exFAT, FAT32 and some network shares have no hard links.
+                if exc.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM):
+                    raise
+                with open(path, "xb"):  # Claims the name, replacing nothing.
+                    pass
+                try:
+                    os.replace(temporary, path)
+                except BaseException:
+                    path.unlink(missing_ok=True)
+                    raise
+    except OSError as exc:
+        if exc.errno not in (errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOSPC):
+            raise
+        raise OSError(
+            f"Cannot write {path}. Check the permissions and free space of its folder"
+        ) from None
+    finally:
+        temporary.unlink(missing_ok=True)
     return dict(result, file=str(path))

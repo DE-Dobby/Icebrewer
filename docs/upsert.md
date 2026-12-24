@@ -14,8 +14,8 @@ serve:
       unique: [region, customer_id]
 ```
 
-For one key use `key: customer_id`. In the editor, select **Upsert** and
-separate key columns with commas. Every key must identify a single row in
+For one key use `key: customer_id`. In the editor, choose **Incremental** and
+**Update by key**, then pick the key columns from the list. Every key must identify a single row in
 each input and in the whole target, even outside the incoming batch. A null
 in any key component or a duplicate stops the load with up to three example
 keys. Correct the data first. Key columns must be scalar.

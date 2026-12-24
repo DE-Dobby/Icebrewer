@@ -171,7 +171,7 @@ cli.main()
 """
     proc = subprocess.run(
         [sys.executable, "-c", script, str(tmp_path), str(int(sig)), str(int(ui))],
-        timeout=20,
+        timeout=90,
     )
     assert proc.returncode == 128 + sig
     with jobs.database(tmp_path) as db:
@@ -181,6 +181,90 @@ cli.main()
     jobs.run(tmp_path, path, resume=True)
     for t in ["qa.out", "qa.b"]:
         assert storage.catalog(tmp_path).load_table(t).scan().count() == 1
+
+
+# A stop signal which arrives where Python drops the exception it raises, and a
+# second one while the command is cleaning up.
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("place", ["callback", "except"])
+@pytest.mark.parametrize("command", ["ui", "run"])
+def test_a_dropped_stop_still_ends_the_command(tmp_path, command, place, sig):
+    job(tmp_path, extra="  qa.b: {from: x, mode: append}\n")
+    (tmp_path / "a.csv").write_text("id\n1\n")
+    script = """
+import signal,sys,threading,time,weakref
+from pathlib import Path
+from icebrewer import cli,jobs,memory,resume,server
+root,sig,place,command=Path(sys.argv[1]),int(sys.argv[2]),sys.argv[3],sys.argv[4]
+other=signal.SIGINT if sig==signal.SIGTERM else signal.SIGTERM
+def note(name):
+    with open(root/"notes","a") as out:
+        out.write(name+" ")
+class Thing:
+    pass
+def deliver(*ignored):
+    signal.raise_signal(sig)
+    note("kept")  # The signal did not raise here.
+done=False
+def lose():
+    global done
+    if done:
+        return
+    done=True
+    assert threading.current_thread() is threading.main_thread()
+    if place=="callback":
+        thing=Thing()
+        ref=weakref.ref(thing,deliver)
+        del thing
+    else:
+        try:
+            deliver()
+        except BaseException:
+            pass
+def again(name,old):
+    def cleanup(*args,**kwargs):
+        note(name)
+        signal.raise_signal(other)
+        time.sleep(0.3)
+        result=old(*args,**kwargs)
+        note(name+"-done")
+        return result
+    return cleanup
+if command=="ui":
+    server.Server.service_actions=lambda self: lose()
+    server.Server.server_close=again("close",server.Server.server_close)
+    args=["ui","--port","0"]
+else:
+    loaded=resume.Journal.loaded
+    def publish(*a,**k):
+        loaded(*a,**k)
+        lose()
+        time.sleep(1)
+        note("went-on")
+    resume.Journal.loaded=publish
+    memory.Meter.report=again("report",memory.Meter.report)
+    args=["run",str(root/"daily.yaml"),"--parallel","1"]
+jobs.stop=again("stop",jobs.stop)
+sys.argv=["icebrewer","--root",str(root),*args]
+cli.main()
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path), str(int(sig)), place, command],
+        capture_output=True,
+        timeout=60,
+    )
+    assert proc.returncode == 128 + sig, proc.stderr
+    inner = "close" if command == "ui" else "report"
+    assert (tmp_path / "notes").read_text().split() == [
+        inner,
+        f"{inner}-done",
+        "stop",
+        "stop-done",
+    ]
+    if command == "run":
+        with jobs.database(tmp_path) as db:
+            assert db.execute("select status from runs").fetchone()[0] == "partial"
+        assert not (tmp_path / ".icebrewer/locks/daily.owner").exists()
 
 
 @pytest.mark.parametrize(

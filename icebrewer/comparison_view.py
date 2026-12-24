@@ -1,13 +1,20 @@
 """Short localized summaries and tabular details shared by CLI and editor."""
 
+import re
+
 from .i18n import cell, compact, number, strings, translate_error
 
 
 def display_types(record):
-    """Hide Arrow string offset widths without changing machine reports."""
+    """Hide Arrow offset widths without changing machine reports."""
 
     def label(value):
-        return "string" if value == "large_string" else value
+        if value is None:
+            return None
+        # Also inside lists, structs and maps. A table stores one width and a
+        # step delivers another, which is no difference.
+        value = value.replace("<element: ", "<item: ")
+        return re.sub(r"\blarge_(?=(?:string|list|binary)\b(?!:))", "", value)
 
     def differences(fields):
         result = {}

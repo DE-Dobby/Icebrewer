@@ -80,7 +80,11 @@ def payload(host, summary):
                 "notifyCheck" if ".check" in fields["step"] else "notifyJobFailed"
             ],
         }.get(summary["result"], "–")
-        reason_key = "notifyReason" + summary["reason"].title().replace(" ", "")
+        # A min_rows reason carries its numbers, which are not part of the key.
+        reason = summary["reason"]
+        if reason.startswith("Expected at least "):
+            reason = "Expected at least"
+        reason_key = "notifyReason" + reason.title().replace(" ", "")
         fields["reason"] = strings.get(reason_key, fields["reason"])
         text = strings["notifySummary"].format(**fields)
         if "run_date" in fields:
@@ -210,6 +214,8 @@ class Chain:
         self.current = None
         self.published = []
         self.dates = {}
+        # What each job passes to those which wait for it, with a rule or not.
+        self.handed = {}
 
     def record(self, name, doc, steps, date=None):
         if date:
@@ -218,11 +224,27 @@ class Chain:
         failed = next(
             (k for k, step in steps.items() if step["status"] == "failed"), None
         )
+        # A column filled with NULL is said in the report only, so that a job
+        # which relies on it notifies as before.
         warning = next(
-            (k for k, value in steps.items() if value["account"].get("warnings")),
+            (
+                k
+                for k, value in steps.items()
+                if any(
+                    w["kind"] != "filledNull"
+                    for w in value["account"].get("warnings", ())
+                )
+            ),
             None,
         )
         location = doc.get("locations", {}).get(failed, failed)
+        if location:
+            # The line in the file is no part of the step's name.
+            location = re.sub(r" \(line \d+\)", "", location)
+        # A table step has a key nobody wrote, so its place in the file names it.
+        written = doc.get("locations", {}).get(warning, "")
+        if written.startswith("serve."):
+            warning = re.sub(r" \(line \d+\)", "", written)
         self.jobs.append((name, location, steps.get(failed, {}).get("error"), warning))
 
     def finish(self, success):

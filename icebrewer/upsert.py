@@ -1,8 +1,10 @@
 """Plan the same key match for preview and staged copy-on-write."""
 
 import math
+import re
 from bisect import bisect_left
 from dataclasses import dataclass
+from io import StringIO
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -10,11 +12,12 @@ import pyarrow.compute as pc
 from pyiceberg.catalog import Catalog
 from pyiceberg.exceptions import ResolveError
 from pyiceberg.expressions import AlwaysTrue
-from pyiceberg.schema import promote
+from pyiceberg.schema import Schema, promote
 from pyiceberg.io.pyarrow import (
     ArrowScan,
     _check_pyarrow_schema_compatible,
     _dataframe_to_data_files,
+    pyarrow_to_schema,
     schema_to_pyarrow,
 )
 
@@ -115,6 +118,26 @@ class Plan:
                 op.append_data_file(file)
 
 
+def unnumbered(field_type):
+    """A nested type without the field IDs, which mean nothing to a reader."""
+    return re.sub(r"(?<=<)-?\d+: |(?<=, )-?\d+: ", "", str(field_type))
+
+
+def compatible(schema, incoming):
+    """The answer of ``check_types``, without the table PyIceberg prints."""
+    from pyiceberg.schema import _SchemaCompatibilityVisitor, pre_order_visit
+    from rich.console import Console
+
+    provided = pyarrow_to_schema(incoming, name_mapping=schema.name_mapping)
+    visitor = _SchemaCompatibilityVisitor(provided)
+    visitor.console = Console(record=True, file=StringIO())
+    try:
+        pre_order_visit(schema, visitor)
+    except ValueError:
+        return False
+    return True
+
+
 def check_types(schema, incoming, **options):
     """Use Iceberg's compatibility rules, but identify the fields without Rich output."""
     try:
@@ -138,6 +161,17 @@ def check_types(schema, incoming, **options):
                 differences.append(f"Required column {field.name} is nullable")
             if field.field_type == other.field_type:
                 continue
+            # A struct or list differs by its temporary IDs alone. Ask about
+            # this column, not about the whole table.
+            try:
+                _check_pyarrow_schema_compatible(
+                    Schema(field),
+                    pa.schema([incoming.field(field.name)]),
+                    **options,
+                )
+                continue
+            except ValueError:
+                pass
             try:
                 promote(other.field_type, field.field_type)
             except ResolveError:
@@ -151,7 +185,9 @@ def check_types(schema, incoming, **options):
                     )
                     continue
                 differences.append(
-                    f"Type mismatch for {field.name} expected {field.field_type} incoming {other.field_type}"
+                    f"Type mismatch for {field.name} expected "
+                    f"{unnumbered(field.field_type)} incoming "
+                    f"{unnumbered(other.field_type)}"
                 )
         if not differences:
             raise

@@ -274,13 +274,14 @@ def test_existing_table_columns_are_matched(tmp_path, browser, lang):  # noqa: F
         open_columns(page)
         amount = page.locator("tr[data-column=amount]")
         amount.locator("[data-f=source]").select_option("amt")
-        amount.locator("[data-f=convert]").check()
+        # Numbers go into a number column without a type to tick.
+        assert not amount.locator("[data-f=convert]").count()
         page.locator("#cdBody [data-f=leave]").check()
         page.click("#cdOk")
         page.locator("#tsStatus .tsOk").wait_for()
         save(page)
         target = parse((tmp_path / "orders.yaml").read_text())["serve"]["shop.orders"]
-        assert target["columns"] == {"amount": {"from": "amt", "type": "decimal(18,2)"}}
+        assert target["columns"] == {"amount": {"from": "amt"}}
         assert target["skip"] == ["memo"]
         with page.expect_response("**/run") as response:
             page.click("#go")
@@ -454,7 +455,7 @@ def test_name_save_would_refuse_is_refused_in_the_panel(
 ):
     project(tmp_path)
     labels = i18n.strings(lang)
-    refused = labels["badTable"] + " · " + labels["badTableHint"]
+    refused = labels["badTable"]
     with editor(tmp_path, browser, lang) as page:
         settings(page)
         for name in ("bad name!", "2024", "new-table"):
@@ -474,3 +475,42 @@ def test_name_save_would_refuse_is_refused_in_the_panel(
         page.locator("#newName").wait_for(state="detached")
         save(page)
     assert "shop.a주문_2024" in (tmp_path / "orders.yaml").read_text(encoding="utf-8")
+
+
+def test_a_written_type_survives_a_rename(tmp_path, browser):  # noqa: F811
+    project(tmp_path, JOB + "    columns:\n      memo: {type: string}\n")
+    with editor(tmp_path, browser, "en") as page:
+        settings(page)
+        open_columns(page)
+        row(page, 3, "name").fill("note")
+        page.click("#cdOk")
+        assert page.evaluate("serialize().publish.columns.note") == {
+            "from": "memo",
+            "type": "string",
+        }
+
+
+def test_renaming_the_date_column_keeps_it_chosen(tmp_path, browser):  # noqa: F811
+    job = JOB.replace("mode: overwrite  # replace each day", "mode: replace_date")
+    project(tmp_path, "run_date: {days_ago: 1}\n" + job + "    date_column: order_date\n")
+    with editor(tmp_path, browser, "en") as page:
+        settings(page)
+        open_columns(page)
+        row(page, 1, "name").fill("sold_on")
+        page.click("#cdOk")
+        assert page.input_value("#tsDay") == "sold_on"
+        save(page)
+        assert "date_column: sold_on" in (tmp_path / "orders.yaml").read_text()
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+@pytest.mark.parametrize("exists", [False, True])
+def test_a_column_which_stopped_arriving_is_said(tmp_path, browser, lang, exists):  # noqa: F811
+    project(tmp_path, JOB + "    columns:\n      money: {from: gone}\n    skip: [lost]\n")
+    if exists:
+        make_table(tmp_path, "shop.daily_orders", pa.table({"order_id": ["1"]}))
+    said = i18n.strings(lang)["tbRunStops"].format(names="gone, lost")
+    with editor(tmp_path, browser, lang) as page:
+        settings(page)
+        page.locator("#tsStatus .tsWarn").get_by_text(said).wait_for()
+        assert not page.locator("#tsStatus .tsOk").count()

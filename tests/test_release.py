@@ -1,4 +1,7 @@
+import json
+import re
 import sqlite3
+import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
@@ -63,11 +66,18 @@ def test_job_schema(tmp_path, version):
         if version == 2:
             db.execute("ALTER TABLE runs ADD COLUMN memory TEXT")
         db.execute(f"PRAGMA user_version={version}")
-    assert versions.lookup(tmp_path, "test") == ("{}", Path("a.yaml"))
-    assert jobs.logs(tmp_path, "test", "old")["memory"] is None
-    assert jobs.logs(tmp_path, "test")[0]["status"] == "success"
+    before = path.read_bytes()
+    for read in (
+        lambda: jobs.listing(tmp_path),
+        lambda: versions.lookup(tmp_path, "test"),
+    ):
+        with pytest.raises(ValueError, match="from a development version"):
+            read()
+    assert path.read_bytes() == before
+
+
+def test_unknown_job_schema(tmp_path):
     with jobs.database(tmp_path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 3
         db.execute("PRAGMA user_version=4")
     for read in (
         lambda: jobs.listing(tmp_path),
@@ -77,7 +87,7 @@ def test_job_schema(tmp_path, version):
             read()
     with closing(sqlite3.connect(tmp_path / ".icebrewer/jobs.db")) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == 4
-        db.execute("PRAGMA user_version=0")
+        db.execute("PRAGMA user_version=3")
         db.execute("DROP TABLE jobs")
     with pytest.raises(ValueError, match="Unrecognized jobs.db"):
         jobs.listing(tmp_path)
@@ -125,7 +135,8 @@ def test_local_page(tmp_path, monkeypatch, capsys, route, env, flags, cookie, ex
             assert f'<html lang="{expected}">' in html
             if expected == "en":
                 assert not any("가" <= c <= "힣" for c in html)
-            assert "Max-Age=31536000" in html
+            if route == "/connections":
+                assert "Max-Age=31536000" in html
             assert f'<script nonce="{nonce}">' in html
             assert 'rel="icon" href="/icebrewer.svg"' in html
             assert 'src="/icebrewer.svg"' in html
@@ -330,7 +341,7 @@ def test_published_port(tmp_path, monkeypatch, capsys, lang):
     assert err.strip() == server.strings(lang)["publishWarning"]
 
 
-@pytest.mark.parametrize("suffix", ["active", "owner"])
+@pytest.mark.parametrize("suffix", ["owner"])
 def test_foreign_lock_marker(tmp_path, suffix):
     folder = tmp_path / ".icebrewer" / "locks"
     folder.mkdir(parents=True)
@@ -344,24 +355,6 @@ def test_foreign_lock_marker(tmp_path, suffix):
     with jobs.lock(tmp_path, "orders"):
         assert (folder / "orders.owner").read_text() == sys.platform
     assert not marker.exists()
-
-
-def test_empty_legacy_marker(tmp_path):
-    folder = tmp_path / ".icebrewer" / "locks"
-    folder.mkdir(parents=True)
-    legacy = folder / "orders.active"
-    legacy.touch()
-    owner = folder / "orders.owner"
-    owner.write_text("other-platform")
-    with pytest.raises(RuntimeError, match="already running"):
-        with jobs.lock(tmp_path, "orders"):
-            pytest.fail("ignored a foreign owner")
-    assert legacy.exists()
-    owner.unlink()
-    with jobs.lock(tmp_path, "orders"):
-        assert not legacy.exists()
-        assert owner.read_text() == sys.platform
-    assert not owner.exists()
 
 
 def test_interrupted_marker_creation(tmp_path, monkeypatch):
@@ -390,3 +383,24 @@ def test_repeat_example(tmp_path, elt):
         jobs.run(tmp_path, path)
     data = storage.catalog(tmp_path).load_table("sales.orders").scan().to_arrow()
     assert sorted(data["id"].to_pylist()) == [1, 3]
+
+
+def test_the_browser_jobs_together_run_every_browser_test():
+    root = Path(__file__).resolve().parents[1]
+    workflow = root / ".github/workflows/ci.yml"
+    if not workflow.exists():
+        pytest.skip("the workflows are only in a checkout")
+    text = workflow.read_text()
+    parts = json.loads(re.search(r"part: (\[[\d, ]+\])", text)[1])
+    assert parts == list(range(1, len(parts) + 1)), "number the parts from 1"
+    assert "--browser-part ${{ matrix.part }}/${{ strategy.job-total }}" in text
+
+    def collect(part):
+        command = [sys.executable, "-m", "pytest", "--collect-only", "-q"]
+        command += ["-p", "no:cacheprovider", "--browser-part", part]
+        said = subprocess.check_output(command, cwd=root, text=True, timeout=120)
+        return [line for line in said.splitlines() if "::" in line]
+
+    whole = collect("1/1")
+    pieces = [test for p in parts for test in collect(f"{p}/{len(parts)}")]
+    assert sorted(pieces) == sorted(whole)

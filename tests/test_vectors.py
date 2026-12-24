@@ -1,12 +1,24 @@
 import os
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import pyarrow as pa
 import pytest
 
-from icebrewer import documents, engine, pipeline, preview, server, storage, vectors
+from icebrewer import (
+    documents,
+    engine,
+    i18n,
+    pipeline,
+    preview,
+    server,
+    storage,
+    vectors,
+)
 
 JOB = """collect:
   docs: docs/*.md
@@ -75,15 +87,12 @@ def test_lossless(tmp_path):
 
 
 def test_pdf(monkeypatch, tmp_path):
-    page = SimpleNamespace(extract_text=lambda: "")
-    monkeypatch.setitem(
-        sys.modules,
-        "pypdf",
-        SimpleNamespace(PdfReader=lambda p: SimpleNamespace(pages=[page])),
-    )
+    pytest.importorskip("pypdfium2")
+    pages = [""]
+    monkeypatch.setattr(documents, "pdf_pages", lambda source: pages)
     with pytest.raises(ValueError, match="extractable"):
         documents.read(tmp_path / "scan.pdf", tmp_path)
-    page.extract_text = lambda: "글"
+    pages[0] = "글"
     assert documents.read(tmp_path / "scan.pdf", tmp_path)["text"][0].as_py() == "글"
 
 
@@ -316,3 +325,326 @@ def test_tokenizer_preview_does_not_write_cache(tmp_path, monkeypatch):
     )
     vectors.tokenizer.__wrapped__(True)
     assert not list(tmp_path.iterdir())
+
+
+def vector_table(root, vectors_):
+    rows = len(vectors_)
+    data = pa.table(
+        dict(
+            text=[f"row {i}" for i in range(rows)],
+            vector=pa.array(vectors_, vectors.TYPE),
+            vector_column=["text"] * rows,
+            **{k: [v] * rows for k, v in vectors.META.items()},
+        )
+    )
+    cat = storage.catalog(root)
+    cat.create_namespace_if_not_exists("d")
+    cat.create_table("d.v", schema=data.schema).append(data)
+    return cat
+
+
+def test_search_a_table_made_by_hand(tmp_path, calls, capsys):
+    near = [0.0, 1.0] + [0.0] * 382
+    cat = vector_table(tmp_path, [[0.0] * 384, near])
+    found = vectors.search(cat, "d.v", "apple", limit=10**30)
+    assert [r["text"] for r in found] == ["row 1", "row 0"]
+    i18n.display(found, "search", "en")
+    assert "—\t\trow 0" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="Enter words"):
+        vectors.search(cat, "d.v", "  ")
+    with pytest.raises(ValueError, match="search query is longer"):
+        vectors.search(cat, "d.v", "a" * 600)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Table does not exist: d.nothing",
+        "Enter words to search for",
+        "The search query is longer than 512 tokens. Use fewer words",
+        "Cannot download model.onnx of the embedding model from huggingface.co. "
+        "Check the network and try again",
+    ],
+)
+def test_search_failures_are_korean(sentence):
+    said = i18n.translate_error(sentence, "ko")
+    assert i18n.strings("ko")["badData"] not in said and said != sentence
+
+
+def test_a_model_which_cannot_be_downloaded_is_named(tmp_path, monkeypatch):
+    def offline(url, **kwargs):
+        raise OSError("nodename nor servname provided")
+
+    monkeypatch.setattr(vectors.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(vectors.urllib.request, "urlopen", offline)
+    with pytest.raises(ValueError, match="model.onnx of the embedding model"):
+        vectors.asset("model.onnx")
+
+
+@pytest.mark.parametrize(
+    "text", ["\n\nA long first sentence. Another.", "One.\n\n \n\n。\n\nTwo.\n\n\n"]
+)
+def test_blank_lines_are_no_piece_of_their_own(text):
+    spans = list(documents.spans(text, 1, 0))
+    assert all(text[a:b].strip() for a, b in spans)
+    assert "".join(text[a:b] for a, b in spans) == text
+
+
+def test_an_empty_document_is_named(tmp_path):
+    path = tmp_path / "empty.md"
+    path.write_text("")
+    with pytest.raises(ValueError, match="Document empty.md has no text"):
+        documents.split(documents.read(path, tmp_path), {"split": 6, "overlap": 0})
+
+
+def test_target_without_vectors(tmp_path, calls):
+    (tmp_path / "s.csv").write_text("id,body\n1,hello\n")
+    path = tmp_path / "job.yaml"
+    path.write_text("collect: {s: s.csv}\nserve: {t.x: {from: s, mode: overwrite}}\n")
+    engine.execute(pipeline.read_pipeline(path), tmp_path)
+    path.write_text(
+        "collect: {s: s.csv}\ntransform: {v: {from: s, embed: body}}\n"
+        "serve: {t.x: {from: v, mode: overwrite}}\n"
+    )
+    with pytest.raises(ValueError, match=r"new \['vector'"):
+        engine.execute(pipeline.read_pipeline(path), tmp_path)
+
+
+def test_column_named_distance(tmp_path, calls):
+    (tmp_path / "s.csv").write_text("distance\nfive kilometres\n")
+    path = tmp_path / "job.yaml"
+    path.write_text(
+        "collect: {s: s.csv}\ntransform: {v: {from: s, embed: distance}}\n"
+        "serve: {t.x: {from: v, mode: overwrite}}\n"
+    )
+    engine.execute(pipeline.read_pipeline(path), tmp_path)
+    [hit] = vectors.search(storage.catalog(tmp_path), "t.x", "five")
+    assert hit["text"] == "five kilometres"
+    assert isinstance(hit["distance"], float)
+
+
+def test_pdf_surrogate(monkeypatch, tmp_path):
+    pytest.importorskip("pypdfium2")
+    monkeypatch.setattr(
+        documents, "pdf_pages", lambda source: ["a\ud800b \ud83d\ude00"]
+    )
+    data = documents.read(tmp_path / "a.pdf", tmp_path)
+    assert data["text"][0].as_py() == "a\ufffdb \U0001f600"
+
+
+@pytest.mark.parametrize("codec", ["utf-16", "cp949"])
+def test_document_not_utf8(tmp_path, codec):
+    (tmp_path / "a.txt").write_bytes("안녕하세요.".encode(codec))
+    with pytest.raises(ValueError, match="Save it as UTF-8"):
+        documents.read(tmp_path / "a.txt", tmp_path)
+
+
+def test_output_column_taken(calls):
+    data = pa.table({"document_id": ["d"], "text": ["Hi."], "position": ["boss"]})
+    with pytest.raises(ValueError, match="column position"):
+        documents.split(data, {"split": 10, "overlap": 0})
+    data = pa.table({"body": ["Hi."], "vector": ["north"]})
+    with pytest.raises(ValueError, match="column vector"):
+        vectors.embed(data, {"v": {"type": "embed", "embed": "body"}}, "v", None, {})
+
+
+def test_search_plain_table(tmp_path, calls):
+    (tmp_path / "s.csv").write_text("id\n1\n")
+    path = tmp_path / "job.yaml"
+    path.write_text("collect: {s: s.csv}\nserve: {t.plain: {from: s, mode: overwrite}}\n")
+    engine.execute(pipeline.read_pipeline(path), tmp_path)
+    with pytest.raises(ValueError, match="t.plain has no vectors"):
+        vectors.search(storage.catalog(tmp_path), "t.plain", "hi")
+
+
+def test_long_run_of_stops():
+    text = "." * 100_000 + "x. End。.next"
+    start = time.monotonic()
+    pieces = list(documents.spans(text, 5, 0))
+    assert time.monotonic() - start < 5
+    assert "".join(text[a:b] for a, b in pieces) == text
+    assert [text[a:b] for a, b in pieces][-2:] == ["End。", ".next"]
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_bad_model_file(tmp_path, monkeypatch, cached):
+    class Broken:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self, *args):
+            raise TimeoutError("The read operation timed out")
+
+    monkeypatch.setattr(vectors.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(vectors.urllib.request, "urlopen", lambda *a, **kw: Broken())
+    path = tmp_path / ".cache" / "icebrewer" / vectors.REV / "model.onnx"
+    said = "Cannot download model.onnx"
+    if cached:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"bad")
+        said = "model.onnx does not match its checksum. Delete it"
+    with pytest.raises(ValueError, match=said):
+        vectors.asset("model.onnx")
+
+
+def test_pdf_extra():
+    root = Path(__file__).parents[1]
+    assert 'pdf = ["pypdfium2>=5.16,<6"]' in (root / "pyproject.toml").read_text()
+
+
+def mapped_pdf(path, lines, characters):
+    """A page whose font's character map names ``characters`` for some bytes."""
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    def stream(data):
+        item = DecodedStreamObject()
+        item.set_data(data)
+        return writer._add_object(item)
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(300, 300)
+    pairs = "".join(f"<{code:02X}> <{ord(c):04X}>\n" for code, c in characters.items())
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+            NameObject("/ToUnicode"): stream(
+                (
+                    "begincmap 1 begincodespacerange <00> <FF> endcodespacerange "
+                    f"{len(characters)} beginbfchar\n{pairs}endbfchar endcmap"
+                ).encode()
+            ),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {
+            NameObject("/Font"): DictionaryObject(
+                {NameObject("/F1"): writer._add_object(font)}
+            )
+        }
+    )
+    shown = b" ".join(
+        b"BT /F1 12 Tf 10 %d Td <%s> Tj ET" % (200 - 20 * i, line.hex().encode())
+        for i, line in enumerate(lines)
+    )
+    page[NameObject("/Contents")] = stream(shown)
+    writer.write(path)
+
+
+def test_pdf_characters_of_a_font_map(tmp_path, calls):
+    pytest.importorskip("pypdf")
+    pytest.importorskip("pypdfium2")
+    # As Chrome on a Mac prints: one glyph draws several characters and the map
+    # names the lowest, so a space is U+0001 and 日 is a Kangxi radical.
+    mapped_pdf(
+        tmp_path / "a.pdf",
+        [b"One.\x01Two.\x01\x03\x04\x02x\x05y", b"A\x06z"],
+        {1: "\x01", 2: "\t", 3: "\u2f47", 4: "\u2f42", 5: "\x00", 6: "\x9f"},
+    )
+    data = documents.read(tmp_path / "a.pdf", tmp_path)
+    assert data["text"][0].as_py() == "One. Two. 日文 xy\nA z"
+    pieces = documents.split(data, {"split": 6, "overlap": 0})
+    assert pieces["text"].to_pylist()[:2] == ["One. ", "Two. "]
+
+
+def korean_pdf(path):
+    """As macOS writes Korean: a font of Adobe-Korea1 codes and no ToUnicode."""
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        ArrayObject,
+        DecodedStreamObject,
+        DictionaryObject,
+        NameObject,
+        NumberObject,
+        TextStringObject,
+    )
+
+    def dictionary(**items):
+        return DictionaryObject({NameObject(f"/{k}"): v for k, v in items.items()})
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(300, 300)
+    descendant = dictionary(
+        Type=NameObject("/Font"),
+        Subtype=NameObject("/CIDFontType0"),
+        BaseFont=NameObject("/AppleSDGothicNeo-Regular"),
+        CIDSystemInfo=dictionary(
+            Registry=TextStringObject("Adobe"),
+            Ordering=TextStringObject("Korea1"),
+            Supplement=NumberObject(0),
+        ),
+    )
+    font = dictionary(
+        Type=NameObject("/Font"),
+        Subtype=NameObject("/Type0"),
+        BaseFont=NameObject("/AppleSDGothicNeo-Regular"),
+        Encoding=NameObject("/Identity-H"),
+        DescendantFonts=ArrayObject([writer._add_object(descendant)]),
+    )
+    page[NameObject("/Resources")] = dictionary(
+        Font=dictionary(F1=writer._add_object(font))
+    )
+    content = DecodedStreamObject()
+    # The codes for 반품, as in a file which the Mac wrote.
+    content.set_data(b"BT /F1 12 Tf 10 200 Td <07c80cbf> Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    writer.write(path)
+
+
+def test_pdf_korean_without_a_character_map(tmp_path):
+    pytest.importorskip("pypdf")
+    pytest.importorskip("pypdfium2")
+    korean_pdf(tmp_path / "a.pdf")
+    assert documents.read(tmp_path / "a.pdf", tmp_path)["text"][0].as_py() == "반품"
+
+
+def test_pdf_word_divided_at_a_line_end(tmp_path):
+    pytest.importorskip("pypdf")
+    pytest.importorskip("pypdfium2")
+    letters = {ord(c): c for c in "Aaehilnort- "}
+    mapped_pdf(tmp_path / "a.pdf", [b"An inter-", b"national - ", b"rate"], letters)
+    data = documents.read(tmp_path / "a.pdf", tmp_path)
+    assert data["text"][0].as_py() == "An international - \nrate"
+
+
+@pytest.mark.parametrize(
+    "raw, text",
+    [
+        ("inter\x02national", "international"),
+        ("co\ufffe\r\noperation", "cooperation"),
+        ("서울\x02부산", "서울-부산"),
+        ("UTF\x028", "UTF-8"),
+        ("X\x02Ray", "X-Ray"),
+        ("A\x02\r\n320", "A-320"),
+        ("GPT\x024o", "GPT-4o"),
+        ("\x02ray x\x02", "-ray x-"),
+    ],
+)
+def test_pdf_hyphen_at_a_line_end(raw, text):
+    assert documents.joined(raw) == text
+
+
+def test_pdf_name_divided_at_a_line_end(tmp_path):
+    pytest.importorskip("pypdf")
+    pytest.importorskip("pypdfium2")
+    letters = {ord(c): c for c in "UTF8 is-"}
+    mapped_pdf(tmp_path / "a.pdf", [b"UTF-", b"8 is"], letters)
+    assert documents.read(tmp_path / "a.pdf", tmp_path)["text"][0].as_py() == "UTF-8 is"
+
+
+def test_pdfs_read_in_two_threads(tmp_path):
+    pytest.importorskip("pypdf")
+    pytest.importorskip("pypdfium2")
+    korean_pdf(tmp_path / "a.pdf")
+    mapped_pdf(tmp_path / "b.pdf", [b"ab"], {97: "a", 98: "b"})
+    names = [tmp_path / "a.pdf", tmp_path / "b.pdf"] * 100
+    with ThreadPoolExecutor(8) as pool:
+        texts = list(
+            pool.map(lambda p: documents.read(p, tmp_path)["text"][0].as_py(), names)
+        )
+    assert texts == ["반품", "ab"] * 100

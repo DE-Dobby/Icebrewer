@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from test_editor_menus import browser, editor  # noqa: F401
 
-from icebrewer import files, i18n
+from icebrewer import files, i18n, jobs
 
 JOB = """collect: {a: orders.csv}
 transform:
@@ -226,3 +226,45 @@ def test_a_failed_preview_marks_the_check_card_as_a_run_does(tmp_path, browser):
         assert page.locator("#alert").inner_text().startswith(f"Preview failed · {name}")
         page.click("#repair")
         page.locator("#ins [data-rule], #ins [data-c]").first.wait_for()
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_step_result_names_a_column_filled_with_null(tmp_path, browser, lang):  # noqa: F811
+    t = i18n.strings(lang)
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {a: orders.csv}\nserve:\n  qa.out: {from: a, mode: overwrite}\n"
+    )
+    (tmp_path / "orders.csv").write_text("id,amount\n1,10\n")
+    with editor(tmp_path, browser, lang) as page:
+        page.click("#go")
+        page.locator(".n.ok[data-k=publish]").wait_for()
+        assert page.locator(".n.warned").count() == 0
+        (tmp_path / "orders.csv").write_text("id\n2\n")
+        page.click("#go")
+        card = page.locator(".n.warned[data-k=publish]")
+        card.wait_for()
+        assert t["filledNull"] in card.get_attribute("title")
+        assert card.get_attribute("title").count("amount")
+        card.click()
+        page.locator("#ins").get_by_text(t["filledNull"]).first.wait_for()
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_failed_next_job_says_where_to_resume(tmp_path, browser, lang):  # noqa: F811
+    t = i18n.strings(lang)
+    (tmp_path / "orders.yaml").write_text(JOB)
+    (tmp_path / "orders.csv").write_text("id\n1\n2\n")
+    after = tmp_path / "later.yaml"
+    after.write_text(
+        "after: [orders]\ncollect: {a: orders.csv}\n"
+        "serve:\n  qa.later: {from: a, mode: append, check: {min_rows: 9}}\n"
+    )
+    jobs.apply(tmp_path, tmp_path / "orders.yaml")
+    jobs.apply(tmp_path, after)
+    with editor(tmp_path, browser, lang) as page:
+        page.click("#go")
+        alert = page.locator("#alert")
+        resume = t["downstreamResume"].format(job="later")
+        alert.filter(has_text=resume).wait_for()
+        # One message says it, not a second banner beside it.
+        assert page.locator("#notice").is_hidden()

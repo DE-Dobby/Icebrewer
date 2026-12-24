@@ -547,6 +547,126 @@ def test_next_jobs_receive_the_date(tmp_path, monkeypatch):
     assert ids(tmp_path, "shop.b") == [2]
 
 
+def chain_of(tmp_path, **jobs_):
+    """Register jobs from (after, days_ago) pairs and return their dates."""
+    (tmp_path / "src.csv").write_text("id\n1\n")
+    for name, (after, days_ago) in jobs_.items():
+        path = tmp_path / f"{name}.yaml"
+        path.write_text(
+            (f"after: [{after}]\n" if after else "")
+            + ("" if days_ago is None else f"run_date: {{days_ago: {days_ago}}}\n")
+            + f"collect:\n  src: src.csv\nserve:\n  shop.{name}: {{from: src, mode: overwrite}}\n"
+        )
+        jobs.apply(tmp_path, path)
+
+    def dates(**kwargs):
+        result = jobs.run(tmp_path, next(iter(jobs_)), **kwargs)
+        found = {next(iter(jobs_)): result, **result.get("downstream", {})}
+        return {name: r.get("run_date") for name, r in found.items()}
+
+    return dates
+
+
+def test_a_date_goes_along_the_after_edges_only(tmp_path, monkeypatch):
+    clock(monkeypatch, datetime(2026, 12, 23, 3, 0, tzinfo=UTC))
+    dates = chain_of(
+        tmp_path, top=("", None), daily=("top", 1), today=("top", 0), next=("daily", 5)
+    )
+    assert dates() == {
+        "top": None,
+        "daily": "2026-12-22",
+        "today": "2026-12-23",
+        "next": "2026-12-22",
+    }
+
+
+def test_a_job_without_a_rule_hands_on_the_date(tmp_path, monkeypatch):
+    clock(monkeypatch, datetime(2026, 12, 23, 3, 0, tzinfo=UTC))
+    dates = chain_of(tmp_path, a=("", 1), b=("a", None), c=("b", 0))
+    expected = {"a": "2026-12-22", "b": None, "c": "2026-12-22"}
+    assert dates(run_id="day") == expected
+    assert dates(date="2026-01-05") == {"a": "2026-01-05", "b": None, "c": "2026-01-05"}
+    clock(monkeypatch, datetime(2026, 12, 30, 3, 0, tzinfo=UTC))
+    assert dates(run_id="day") == expected
+    # The job without a rule, started by itself with that ID, hands on the same.
+    again = jobs.run(tmp_path, "b", run_id="day")
+    assert again["downstream"]["c"]["run_date"] == "2026-12-22"
+
+
+def test_parents_which_disagree_hand_on_no_date(tmp_path, monkeypatch):
+    clock(monkeypatch, datetime(2026, 12, 23, 3, 0, tzinfo=UTC))
+    dates = chain_of(
+        tmp_path,
+        top=("", None),
+        a=("top", 1),
+        e=("top", 2),
+        b=("a, e", None),
+        c=("b", 0),
+    )
+    assert dates()["c"] == "2026-12-23"
+
+
+@pytest.mark.parametrize("failing", ["shop.mid", "shop.last"])
+def test_resume_hands_on_the_date_through_a_job_without_a_rule(
+    tmp_path, monkeypatch, failing
+):
+    clock(monkeypatch, datetime(2026, 12, 23, 3, 0, tzinfo=UTC))
+    dates = chain_of(tmp_path, top=("", 1), mid=("top", None), last=("mid", 0))
+    load = storage.load
+
+    def fail(cat, step, *args, **kwargs):
+        if step["table"] == failing:
+            raise RuntimeError("disk full")
+        return load(cat, step, *args, **kwargs)
+
+    monkeypatch.setattr(storage, "load", fail)
+    with pytest.raises(Exception, match="disk full"):
+        dates()
+    monkeypatch.setattr(storage, "load", load)
+    clock(monkeypatch, datetime(2026, 12, 30, 3, 0, tzinfo=UTC))
+    name = failing.partition(".")[2]
+    run_id = jobs.logs(tmp_path, name)[0]["run_id"]
+    result = jobs.run(tmp_path, name, run_id, resume=True)
+    last = result["downstream"]["last"] if name == "mid" else result
+    assert last["run_date"] == "2026-12-22"
+
+
+@pytest.mark.parametrize("other, expected", [(1, "2026-12-22"), (2, "2026-12-14")])
+def test_a_job_takes_the_date_its_parents_agree_on(
+    tmp_path, monkeypatch, other, expected
+):
+    clock(monkeypatch, datetime(2026, 12, 23, 3, 0, tzinfo=UTC))
+    dates = chain_of(
+        tmp_path,
+        top=("", None),
+        left=("top", 1),
+        right=("top", other),
+        join=("left, right", 9),
+    )
+    assert dates()["join"] == expected
+
+
+def test_resume_keeps_an_inherited_date(tmp_path, monkeypatch):
+    clock(monkeypatch, datetime(2026, 12, 23, 3, 0, tzinfo=UTC))
+    dates = chain_of(tmp_path, top=("", 1), child=("top", 9), after=("child", 5))
+    load = storage.load
+
+    def fail(cat, step, *args, **kwargs):
+        if step["table"] == "shop.child":
+            raise RuntimeError("disk full")
+        return load(cat, step, *args, **kwargs)
+
+    monkeypatch.setattr(storage, "load", fail)
+    with pytest.raises(Exception, match="disk full"):
+        dates()
+    monkeypatch.setattr(storage, "load", load)
+    clock(monkeypatch, datetime(2026, 12, 30, 3, 0, tzinfo=UTC))
+    run_id = jobs.logs(tmp_path, "child")[0]["run_id"]
+    result = jobs.run(tmp_path, "child", run_id, resume=True)
+    assert result["run_date"] == "2026-12-22"
+    assert result["downstream"]["after"]["run_date"] == "2026-12-22"
+
+
 def test_notification_and_cli(tmp_path, monkeypatch, capsys):
     (tmp_path / "src.csv").write_text("d,id\n2026-01-05,1\n")
     job = tmp_path / "job.yaml"

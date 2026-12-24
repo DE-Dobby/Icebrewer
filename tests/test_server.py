@@ -1,8 +1,19 @@
+import json
+import os
+import signal
 import socket
+import subprocess
+import sys
+from contextlib import contextmanager
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from shutil import copy
+from urllib.parse import urlsplit
 
+import pytest
+
+from icebrewer import engine, jobs, pipeline, storage
 from icebrewer.server import Server, request
 
 
@@ -148,7 +159,7 @@ serve:
         assert response["last_load"]["steps"]["orders"]["rows"] == 1
 
 
-def test_counts_follow_run_revision_and_legacy_history(tmp_path):
+def test_counts_follow_run_revision(tmp_path):
     from icebrewer import jobs
 
     path = tmp_path / "orders.yaml"
@@ -174,20 +185,6 @@ serve:
     jobs.run(tmp_path, path)
     assert opened()["last_load"]["steps"]["a"]["rows"] == 2
     assert opened()["counts_version"] == "earlier"
-    with jobs.database(tmp_path) as db:
-        db.execute("DELETE FROM runs WHERE rowid=2")
-        # Rebuilt, not DROP COLUMN: that needs SQLite 3.35 and Rocky 9 has 3.34.
-        columns = "job,run_id,started,status,duration,steps,sources,memory"
-        db.execute("ALTER TABLE runs RENAME TO newer")
-        db.execute(f"CREATE TABLE runs({columns})")
-        db.execute(f"INSERT INTO runs(rowid,{columns}) SELECT rowid,{columns} FROM newer")
-        db.execute("DROP TABLE newer")
-        db.execute("PRAGMA user_version=2")
-    assert opened()["counts_version"] == "earlier"
-    path.write_text(text)
-    legacy = opened()
-    assert legacy["results"]["publish"]["rows"] == 2
-    assert legacy["counts_version"] == "unknown"
 
 
 def test_closed_browser(tmp_path, monkeypatch):
@@ -217,3 +214,150 @@ def test_the_editor_starts_without_looking_up_a_name(monkeypatch):
     with Server(("127.0.0.1", 0), BaseHTTPRequestHandler) as editor:
         assert editor.server_name == "127.0.0.1"
         assert editor.server_port == editor.server_address[1] > 0
+
+
+# "printing" is a signal which arrives before the editor has begun to serve.
+@pytest.mark.parametrize("moment", ["serving", "printing"])
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_stopped_editor_leaves_without_taking_python_apart(tmp_path, sig, moment):
+    # An object which lives as long as the interpreter says if it was torn down.
+    script = """
+import os, signal, sys
+class Last:
+    def __del__(self, write=os.write):
+        write(2, b"torn down")
+sys.last_object = Last()
+from icebrewer import server
+from icebrewer.cli import main
+sig, moment = int(os.environ["STOP_WITH"]), os.environ["STOP_AT"]
+def printing(*args, **kwargs):
+    print(*args, **kwargs)
+    if str(args[0]).startswith("http://"):
+        signal.raise_signal(sig)
+if moment == "printing":
+    server.print = printing
+main()
+"""
+    editor = subprocess.Popen(
+        [sys.executable, "-u", "-c", script, "--root", str(tmp_path), "ui", "--port", "0"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=dict(os.environ, STOP_WITH=str(int(sig)), STOP_AT=moment),
+    )
+    try:
+        assert editor.stdout.readline().startswith(b"http://127.0.0.1:")
+        if moment == "serving":
+            editor.send_signal(sig)
+        errors = editor.communicate(timeout=30)[1]
+    finally:
+        editor.kill()
+    assert editor.returncode == 128 + sig
+    assert b"torn down" not in errors
+
+
+# A container's first process drops a signal it has no handler for.
+def test_the_first_process_of_a_container_can_be_stopped_while_it_loads():
+    script = """
+import os, signal, sys
+os.getpid = lambda: 1
+class Stop:
+    def find_spec(self, name, *args):
+        if name == "icebrewer.jobs":
+            signal.raise_signal(signal.SIGTERM)
+sys.meta_path.insert(0, Stop())
+import icebrewer.cli
+"""
+    # Without a handler this process would die by the signal, not exit.
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        preexec_fn=lambda: signal.signal(signal.SIGTERM, signal.SIG_DFL),
+        timeout=60,
+    )
+    assert proc.returncode == 128 + signal.SIGTERM
+
+
+def test_the_first_process_of_a_container_keeps_a_handler_it_has_set():
+    script = """
+import os, signal
+os.getpid = lambda: 1
+def mine(*args):
+    pass
+signal.signal(signal.SIGTERM, mine)
+import icebrewer.cli
+assert signal.getsignal(signal.SIGTERM) is mine
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=60)
+
+
+@contextmanager
+def running(root):
+    """The editor's server in its own process, and its address."""
+    editor = subprocess.Popen(
+        [sys.executable, "-c", "from icebrewer.cli import main; main()"]
+        + ["--root", str(root), "ui", "--port", "0"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        yield urlsplit(editor.stdout.readline().decode().strip()).netloc
+    finally:
+        editor.kill()
+        editor.communicate(timeout=30)
+
+
+def asked(host, method, path, headers=None, body=None):
+    connection = HTTPConnection(host, timeout=30)
+    connection.request(method, path, body, headers or {})
+    answer = connection.getresponse()
+    return answer.status, answer.read().decode()
+
+
+# Another program on 127.0.0.1 sets these, and the browser sends them here too.
+@pytest.mark.parametrize(
+    "cookies",
+    ["user@host=1; lang=ko", 'prefs={"theme": "dark"}; lang=ko', "a b; lang=ko"],
+)
+def test_a_cookie_of_another_program_is_passed_over(tmp_path, cookies):
+    with running(tmp_path) as host:
+        status, page = asked(host, "GET", "/jobs", {"Cookie": cookies})
+    assert status == 200
+    assert '<html lang="ko"' in page
+
+
+@pytest.mark.parametrize("steps", [[1], "x"])
+def test_steps_which_are_no_mapping_are_answered(tmp_path, steps):
+    with running(tmp_path) as host:
+        headers = {"Origin": "http://" + host, "Content-Type": "application/json"}
+        body = json.dumps({"steps": steps})
+        status, answer = asked(host, "POST", "/list", headers, body)
+    assert status == 200
+    assert json.loads(answer)["jobs"] == []
+
+
+def test_rows_of_a_saved_snapshot_are_shown(tmp_path):
+    (tmp_path / "in.csv").write_text("id\n1\n")
+    (tmp_path / "job.yaml").write_text(
+        "collect:\n  rows: in.csv\nserve:\n"
+        "  sales.out:\n    from: rows\n    mode: overwrite\n"
+    )
+    doc = pipeline.parse((tmp_path / "job.yaml").read_text())
+    engine.execute(pipeline.compile_graph(doc), tmp_path)
+    table = storage.catalog(tmp_path).load_table("sales.out")
+    pin = table.metadata.current_snapshot_id
+    body = {"table": "sales.out", "snapshot": str(pin)}
+    found = request(tmp_path / "job.yaml", "snapshot_rows", body)
+    assert found["rows"] == [{"id": 1}]
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_a_job_file_in_another_encoding_is_said_so(tmp_path, registered):
+    (tmp_path / "in.csv").write_text("id\n1\n")
+    job = tmp_path / "job.yaml"
+    text = "collect:\n  rows: in.csv\nserve:\n  d.out: {from: rows, mode: append}\n"
+    job.write_text(text)
+    if registered:
+        jobs.apply(tmp_path, job)
+    job.write_bytes((text + "# 매출\n").encode("cp949"))
+    body = {"job": "job" if registered else {"filename": "job.yaml"}}
+    with pytest.raises(ValueError, match="job.yaml is not UTF-8 text"):
+        request(None, "open", body, tmp_path)

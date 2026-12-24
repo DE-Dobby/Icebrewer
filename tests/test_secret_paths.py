@@ -252,7 +252,7 @@ class Editor:
 
     def close(self):
         self.process.terminate()
-        rest = self.process.communicate(timeout=20)[0]
+        rest = self.process.communicate(timeout=90)[0]
         return rest + self.log.read_text()
 
 

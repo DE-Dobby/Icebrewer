@@ -140,7 +140,8 @@ function expandSample(n,rows,total,types){
     const drawer=$("drawer"), search=$("columnSearch"), grip=$("resizeRows");
     $("drawerName").textContent=n.n;
     $("drawerName").title=n.n;
-    $("rowSummary").textContent="@@showingRows@@".replace("{shown}",num(rows.length)).replace("{total}",num(total??rows.length));
+    // A null total is a snapshot whose rows the table does not count.
+    $("rowSummary").textContent=total===null?"":"@@showingRows@@".replace("{shown}",num(rows.length)).replace("{total}",num(total??rows.length));
     search.value="";
     const cols=Object.keys(rows[0]||{});
     const first=n.t==="load" && n.c[2][1]?.split(",")[0].trim();

@@ -11,6 +11,8 @@ import pytest
 
 from icebrewer import jobs, server, storage
 
+pytestmark = pytest.mark.usefixtures("one_day")
+
 SEOUL = ZoneInfo("Asia/Seoul")
 
 JOB = """run_date: {days_ago: 1, timezone: Asia/Seoul}

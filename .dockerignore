@@ -85,6 +85,7 @@
 !icebrewer/lineage_plan.py
 !icebrewer/memory.py
 !icebrewer/notify.py
+!icebrewer/parts.py
 !icebrewer/pipeline.py
 !icebrewer/preview.py
 !icebrewer/privacy.py
@@ -100,6 +101,7 @@
 !icebrewer/safe_sql.py
 !icebrewer/server.py
 !icebrewer/drafts.py
+!icebrewer/snapshots.py
 !icebrewer/source_schema.py
 !icebrewer/state.py
 !icebrewer/storage.py

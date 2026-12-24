@@ -6,7 +6,9 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack
+from datetime import datetime
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -20,6 +22,11 @@ def pytest_addoption(parser):
             action="store_true",
             help="Run local Docker tests for " + service,
         )
+    parser.addoption(
+        "--browser-part",
+        metavar="I/N",
+        help="Run only the tests which use a browser, the Ith of N parts of them",
+    )
 
 
 def isolate_profiles():
@@ -68,6 +75,22 @@ def pytest_collection_modifyitems(config, items):
             for item in items:
                 if item.get_closest_marker(service):
                     item.add_marker(pytest.mark.skip(reason=f"requires --{service}"))
+    if part := config.getoption("--browser-part"):
+        keep_browser_part(config, items, part)
+
+
+def keep_browser_part(config, items, part):
+    """CI splits the browser tests among jobs. The fixture chooses them, so that
+    no file has to be named. Every Nth test goes to a part, which spreads the
+    slow files over all of them."""
+    index, count = map(int, part.split("/"))
+    if not 1 <= index <= count:
+        raise pytest.UsageError(f"--browser-part: there is no part {part}")
+    chosen = [i for i in items if "browser" in getattr(i, "fixturenames", ())]
+    chosen = chosen[index - 1 :: count]
+    kept = set(chosen)
+    config.hook.pytest_deselected(items=[i for i in items if i not in kept])
+    items[:] = chosen
 
 
 @pytest.fixture(autouse=True)
@@ -194,3 +217,14 @@ def mysql(mysql_server, monkeypatch):
     monkeypatch.setenv("ICEBREWER_CONNECTION_LIVE", url)
     monkeypatch.setenv("SSL_CERT_FILE", str(cert))
     return db
+
+
+@pytest.fixture
+def one_day():
+    """For a test which names today or yesterday and then runs a job, which reads
+    the clock again: do not start it just before midnight."""
+    for name in ("Asia/Seoul", "UTC"):
+        now = datetime.now(ZoneInfo(name))
+        left = 86400 - (now.hour * 3600 + now.minute * 60 + now.second)
+        if left <= 120:
+            time.sleep(left + 1)

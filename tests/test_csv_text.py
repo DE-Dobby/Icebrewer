@@ -103,7 +103,7 @@ serve:
         )
         assert data["v"].to_pylist() == [None, "", "서울"]
     (tmp_path / "c.csv").write_text("id,v\n4,42\n")
-    with pytest.raises(ValueError, match="incompatible|Unable to merge"):
+    with pytest.raises(ValueError, match="Column v is .* and int64 in"):
         files.read(dict(path="*.csv"), tmp_path, formats.read_file)
 
 

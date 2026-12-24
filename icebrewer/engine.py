@@ -1,11 +1,14 @@
 import re
+import sqlite3
 import time
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import suppress
 from contextvars import copy_context
 from datetime import datetime, timezone
 from functools import partial
 from graphlib import CycleError, TopologicalSorter
+from itertools import product
 from pathlib import Path
 from threading import Lock
 from uuid import uuid4
@@ -24,12 +27,13 @@ from . import (
     resume,
     run_date,
     safe_sql,
+    snapshots,
     step_keys,
     storage,
     table_step,
 )
 from .formats import read_file
-from .state import SettingsError, failure_code
+from .state import SettingsError, StoreError, failure_code
 
 
 def order(steps):
@@ -80,8 +84,50 @@ def order(steps):
         raise ValueError(f"Cycle: {' -> '.join(e.args[1])}") from e
 
 
+class Several(ValueError):
+    """The errors of more than one step. Each part names its own table."""
+
+
+def joined(steps, errors):
+    """One text for several errors, in the order of the file.
+
+    Each error begins with a step key, or with a table where files were being
+    chosen. A table step is named by its table, which the job wrote.
+    """
+    keys = list(steps)
+    tables = {s["table"]: k for k, s in steps.items() if s["type"] == "load"}
+    parts = []
+    for error in errors:
+        name, _, message = error.partition(": ")
+        key = tables.get(name, name)
+        step = steps.get(key, {})
+        if step.get("type") == "load":
+            name, parent = step["table"], step["inputs"][0]
+            message = message.removeprefix(key + ": ")
+            if steps.get(parent, {}).get("type") == "check":
+                message = message.removeprefix(parent + ": ")
+        else:
+            message = message.removeprefix(key + ": ")
+        order_of = keys.index(key) if key in keys else len(keys)
+        parts.append((order_of, name, message))
+    parts.sort(key=lambda part: part[0])
+    if len({message for *_, message in parts}) == 1:
+        return f"{', '.join(name for _, name, _ in parts)}: {parts[0][2]}"
+    return "; ".join(f"{name}: {message}" for _, name, message in parts)
+
+
 def quote(key):
     return '"' + key.replace('"', '""') + '"'
+
+
+def left_out(steps, k):
+    """The columns which steps before this one, or itself, leave out by choice."""
+    return set().union(
+        *(
+            {*steps[a].get("skip", ()), *steps[a].get("_left_out", ())}
+            for a in files.ancestors(steps, k)
+        )
+    )
 
 
 def transform(s, inputs, stats=None):
@@ -94,6 +140,8 @@ def transform(s, inputs, stats=None):
             return _transform(s, data, stats), doubts
 
     result, doubts = run(inputs, stats)
+    if stats and "_left_out" in stats:
+        s["_left_out"] = stats.pop("_left_out")
     if doubts:
         run_date.certify(
             lambda data: run(data)[0], inputs, result, run_date.step_texts(s)
@@ -101,7 +149,90 @@ def transform(s, inputs, stats=None):
     return result
 
 
+# A column with no value on any row has no type of its own, and some functions
+# refuse that. These are the types tried in its place, a number first.
+STAND_INS = (pa.int64(), pa.large_string(), pa.timestamp("us"), pa.bool_())
+REFUSED_EMPTY = re.compile(r"\bNull\b|requires numeric|must be boolean")
+INTERVAL = pa.month_day_nano_interval()
+
+
 def _transform(s, inputs, stats):
+    """Run a step. An empty column must not fail what works once it has values."""
+    try:
+        result, failure = _step(s, inputs, stats), None
+    except memory.LimitExceeded:
+        raise
+    except Exception as exc:
+        # Only such a failure is tried again, so a mistake keeps its message.
+        if not REFUSED_EMPTY.search(str(exc)):
+            raise
+        result, failure = None, exc
+    # Adding an interval to an empty date column makes a column of intervals.
+    if not failure and INTERVAL not in result.schema.types:
+        return result
+    for typed in _typed_stand_ins(s, inputs):
+        try:
+            found = _emptied(_step(s, typed, stats), inputs)
+        except memory.LimitExceeded:
+            raise
+        except Exception:
+            continue
+        if INTERVAL not in found.schema.types:
+            return found
+    if failure:
+        raise failure
+    return result
+
+
+def _typed_stand_ins(s, inputs):
+    """The inputs with types given to the empty columns which the step names."""
+    text = str(s).casefold()
+    names = list(
+        dict.fromkeys(
+            field.name
+            for data in inputs.values()
+            for field in data.schema
+            if pa.types.is_null(field.type) and field.name.casefold() in text
+        )
+    )
+    if not names:
+        return
+    # Each its own type for a few columns, else one for all.
+    choices = (
+        product(STAND_INS, repeat=len(names))
+        if len(names) <= 3
+        else ((t,) * len(names) for t in STAND_INS)
+    )
+    for types in choices:
+        chosen = dict(zip(names, types))
+        yield {
+            key: pa.table(
+                {
+                    field.name: pa.nulls(len(data), chosen[field.name])
+                    if pa.types.is_null(field.type) and field.name in chosen
+                    else data[field.name]
+                    for field in data.schema
+                }
+            )
+            for key, data in inputs.items()
+        }
+
+
+def _emptied(result, inputs):
+    """A result column without a value is empty again, not of the stand-in type."""
+    typed = {
+        field.name
+        for data in inputs.values()
+        for field in data.schema
+        if not pa.types.is_null(field.type)
+    }
+    for i, name in enumerate(result.column_names):
+        if name not in typed and result.column(i).null_count == len(result):
+            result = result.set_column(i, name, pa.nulls(len(result)))
+    return result
+
+
+def _step(s, inputs, stats):
     if "_original" in s:
         inputs = {old: inputs[new] for old, new in zip(s["_original"], s["inputs"])}
         s = dict(s, inputs=s["_original"])
@@ -120,7 +251,12 @@ def _transform(s, inputs, stats):
         case "sql":
             query = s["query"]
         case "filter":
-            query = f"SELECT *, ({s['condition']}) AS __icebrewer_match FROM {src}"
+            # A name no input column has.
+            taken = {c for data in inputs.values() for c in data.column_names}
+            match = "__icebrewer_match"
+            while match in taken:
+                match += "_"
+            query = f"SELECT *, ({s['condition']}) AS {match} FROM {src}"
         case "aggregate":
             step_keys.check_groups(s, ctx, next(iter(inputs)))
             query = step_keys.aggregate_query(s, next(iter(inputs)))
@@ -138,17 +274,14 @@ def _transform(s, inputs, stats):
                         raise ValueError(
                             f"Unknown key {key} in {source} available {', '.join(data.column_names)}"
                         )
-                a, b = left[lk].type, right[rk].type
-                # DataFusion may coerce both sides to a float and equate distinct ids.
-                if not (
-                    a == b
-                    or (pa.types.is_signed_integer(a) and pa.types.is_signed_integer(b))
-                    or (a in combine.STRINGS and b in combine.STRINGS)
-                ):
-                    raise ValueError(
-                        f"Incompatible join key types {a} and {b}. Cast explicitly in SQL."
-                    )
                 conditions.append(f"l.{quote(lk)} = r.{quote(rk)}")
+            left, right = combine.join_keys(left, right, keys)
+            # DataFusion reads the cast keys under the same names.
+            # One input joined with itself is left to DataFusion.
+            for source, data in zip(s["inputs"], (left, right)):
+                if data is not inputs[source] and len(set(s["inputs"])) == 2:
+                    ctx.deregister_table(source)
+                    ctx.from_arrow(data, name=source)
             aliases = combine.right_aliases(
                 left.column_names, right.column_names, keys, s["inputs"][1]
             )
@@ -161,6 +294,8 @@ def _transform(s, inputs, stats):
                 for col in left.column_names
             ]
             take = s.get("take")
+            if take is not None and stats is not None:
+                stats["_left_out"] = sorted(set(right.column_names) - set(take))
             for col in take or ():
                 if col not in right.column_names:
                     raise ValueError(
@@ -200,7 +335,7 @@ def _transform(s, inputs, stats):
     if s["type"] == "aggregate":
         step_keys.distinct_names(plan.schema().names, inputs)
     if s["type"] in ("sql", "filter", "aggregate"):
-        safe_sql.check(plan, inputs, {"__icebrewer_match": None})
+        safe_sql.check(plan, inputs, {match: None} if s["type"] == "filter" else {})
     result = dates.collect(
         ctx,
         next(iter(inputs)) if s["type"] in ("filter", "aggregate") else None,
@@ -210,7 +345,7 @@ def _transform(s, inputs, stats):
         # A filter's dates are only compared, so they can stay dates.
         as_dates=s["type"] == "filter",
     )
-    if s["type"] in ("sql", "aggregate"):
+    if s["type"] != "filter":
         for i, field in enumerate(result.schema):
             column = step_keys.storable(result.column(i))
             if column.type != field.type:
@@ -260,6 +395,7 @@ def _execute(
     retry=False,
     parallel=None,
     on_repeat=None,
+    job=None,
 ):
     if run_id is not None and (not isinstance(run_id, str) or not run_id.strip()):
         raise ValueError("Expected a nonempty run id")
@@ -292,6 +428,13 @@ def _execute(
     if journal and retry:
         steps = journal.remaining
         keys = order(steps) if steps else []
+    memory.call_steps(
+        {
+            s["inputs"][0]: s["table"] + ".check"
+            for s in steps.values()
+            if s["type"] == "load" and steps.get(s["inputs"][0], {}).get("type") == "check"
+        }
+    )
     if not validate:
         for k, s in steps.items():
             for ref in s.get("exists_in", {}).values():
@@ -320,6 +463,7 @@ def _execute(
         selection,
         skipped=skipped,
         hints=hints,
+        job=job,
     )
     # A no-op target can disappear from the execution graph altogether.
     # Other sources are pinned only after a successful read.
@@ -338,9 +482,11 @@ def _execute(
             for source in files.append_sources(steps, key):
                 steps[source]["_digests"] = {}
     check_errors.extend(selection["errors"])
-    for value in results.values():
+    for key, value in results.items():
         value.update(started=None, finished=None, duration=0)
         value.setdefault("rows", None)
+        if journal and value.get("status") == "already_loaded":
+            journal.already_loaded(cat, key, run_id)
         if value.get("status") in ("no_new_files", "already_loaded"):
             if value["status"] == "no_new_files":
                 value.update(added=0, updated=0, deleted=0)
@@ -406,7 +552,12 @@ def _execute(
                             "uuid"
                         ] or not table.snapshot_by_id(pin):
                             raise ValueError("source_changed")
-                        value = memory.scan(table.scan(snapshot_id=pin))
+                        with storage.reading(s["save_raw"], table):
+                            value = memory.scan(
+                                snapshots.scan(
+                                    table, pin, schema_id=entry.get("schema")
+                                )
+                            )
                         out.update(
                             raw=s["save_raw"],
                             raw_status="rawUsed",
@@ -427,6 +578,7 @@ def _execute(
                             results.setdefault(k, {}),
                             read_file,
                             journal=journal,
+                            job=job,
                         )
                     if "snapshot" in results[k]:
                         sources[k] = results[k]["snapshot"]
@@ -445,13 +597,13 @@ def _execute(
                                 )
                             )
                         if journal and "snapshot" not in entry:
-                            pin = dict(
+                            saved = cat.load_table(s["save_raw"])
+                            journal.pin(
+                                k,
                                 snapshot=sources[k],
-                                uuid=str(
-                                    cat.load_table(s["save_raw"]).metadata.table_uuid
-                                ),
+                                uuid=str(saved.metadata.table_uuid),
+                                schema=snapshots.schema(saved, sources[k]).schema_id,
                             )
-                            journal.pin(k, **pin)
                 case "split":
                     from .documents import split
 
@@ -514,12 +666,17 @@ def _execute(
                         value = schema.as_arrow().empty_table()
                     else:
                         sources[k] = snapshot
-                        value = memory.scan(table.scan(snapshot_id=snapshot))
+                        columns = entry.get("schema")
+                        with storage.reading(s["table"], table):
+                            value = memory.scan(
+                                snapshots.scan(table, snapshot, schema_id=columns)
+                            )
                         if journal and not entry:
                             journal.pin(
                                 k,
                                 snapshot=snapshot,
                                 uuid=str(table.metadata.table_uuid),
+                                schema=snapshots.schema(table, snapshot).schema_id,
                             )
                 case "check":
                     value = data[deps[0]]
@@ -537,9 +694,14 @@ def _execute(
                     parent = deps[0]
 
                     def check(full, planning, parent=parent, load=s):
-                        if not planning and any(
-                            steps[ancestor]["type"] == "embed"
-                            for ancestor in files.ancestors(steps, parent)
+                        # A table may sum up vectors and keep none of them.
+                        if (
+                            not planning
+                            and "vector" in full.column_names
+                            and any(
+                                steps[ancestor]["type"] == "embed"
+                                for ancestor in files.ancestors(steps, parent)
+                            )
                         ):
                             from .vectors import validate as validate_vectors
 
@@ -574,6 +736,8 @@ def _execute(
                             for h in steps[source]["_digests"].values()
                         }
                         s["_on_repeat"] = on_repeat
+                    s["_job"] = job
+                    s["_left_out"] = left_out(steps, k)
                     value = storage.load(
                         cat,
                         s,
@@ -589,6 +753,8 @@ def _execute(
                         defer=partial(pending.__setitem__, k),
                         report=results.setdefault(k, {}),
                     )
+                    if journal and results[k].get("status") == "already_loaded":
+                        journal.already_loaded(cat, k, run_id)
                 case _:
                     value = transform(s, {d: data[d] for d in deps}, stats)
             memory.check()
@@ -601,7 +767,7 @@ def _execute(
             if "_files" in s:
                 results[k]["files"] = s["_files"]
             integrity.account(s, {d: data[d] for d in deps}, value, stats)
-            if s["type"] == "load" and (notes := results[k].pop("notes", None)):
+            if notes := results[k].pop("notes", None):
                 stats.setdefault("warnings", []).extend(notes)
             if s.get("mode") == "upsert":
                 stats.update(
@@ -617,6 +783,8 @@ def _execute(
             if s["type"] == "load":
                 results[k]["lineage"] = integrity.lineage(steps, results, k)
                 if k in pending:
+                    # A run killed right after the commit keeps what is known.
+                    update(k)
                     publish(k, pending.pop(k))
             if out["status"] != "running":
                 out["outcome"] = out["status"]
@@ -674,7 +842,11 @@ def _execute(
         memory.publish(steps[k]["table"], checked_commit)
         out["committed"] = out["rows"]
         if journal:
-            journal.loaded(k, out["rows"])
+            # The table is loaded even where the receipt cannot be written.
+            # The journal keeps it in memory for the run's last record, and a
+            # resume asks the catalog.
+            with suppress(sqlite3.Error, StoreError):
+                journal.loaded(k, out["rows"])
         del out["publishing"]
         if results[k].get("status") == "unchanged":
             results[k].update(
@@ -687,11 +859,7 @@ def _execute(
             else:
                 published_rows.append(len(data[steps[k]["inputs"][0]]))
         table = cat.load_table(steps[k]["table"])
-        committed = next(
-            snap
-            for snap in reversed(storage.published(table))
-            if snap.summary.get("run-id") == run_id
-        )
+        committed = files.run_snapshot(table, run_id, job)
         actual = table.scan(snapshot_id=committed.snapshot_id).count()
         results[k].update(storage.changes(committed.summary), committed=actual)
         if actual != results[k]["rows"]:
@@ -705,8 +873,10 @@ def _execute(
         else memory.parallel(catalog_root or root, value=parallel)["limit"]
     )
     schedule(steps, data, run_step, limit)
+    if len(check_errors) > 1:
+        raise Several(joined(original, check_errors))
     if check_errors:
-        raise ValueError("; ".join(check_errors))
+        raise ValueError(check_errors[0])
     return {"run_id": run_id, "sources": sources, "steps": results}
 
 
@@ -729,7 +899,10 @@ def schedule(steps, data, run_step, limit):
 
     meter = memory._active.get()
     draining = False
-    with ThreadPoolExecutor(max_workers=limit, thread_name_prefix="icebrewer") as pool:
+    with (
+        ThreadPoolExecutor(max_workers=limit, thread_name_prefix="icebrewer") as pool,
+        database.stops_reads(),  # or Ctrl+C waits for the queries to end
+    ):
         while sorter.is_active():
             ready.extend(sorter.get_ready())
             if draining and not active:

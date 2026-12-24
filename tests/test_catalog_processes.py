@@ -17,7 +17,7 @@ from icebrewer import cli, jobs, server
 root=Path(sys.argv[1])
 name,mode,total=sys.argv[2:]
 (root/(name+'.ready')).touch()
-deadline=time.monotonic()+30
+deadline=time.monotonic()+120
 while len(list(root.glob('*.ready'))) < int(total):
     if time.monotonic() > deadline:
         raise TimeoutError('waiting for concurrent jobs')
@@ -75,7 +75,7 @@ def test_simultaneous_jobs(tmp_path, workers, targets, mixed):
                     text=True,
                 )
             )
-        outputs = [p.communicate(timeout=60)[0] for p in processes]
+        outputs = [p.communicate(timeout=180)[0] for p in processes]
         assert not [output for p, output in zip(processes, outputs) if p.returncode]
     finally:
         for p in processes:

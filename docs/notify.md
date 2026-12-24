@@ -72,7 +72,8 @@ The first job with notification settings in execution order controls the
 whole chain. Configure the starting job for predictable routing. A failure
 takes precedence over a warning, then success. The event must match
 `on`. Only one summary is sent, after history is saved. Previews never
-send. Messages use job IDs and short reasons without samples or raw errors.
+send. A run which cannot start, because the job file has an error, sends
+nothing. Messages use job IDs and short reasons without samples or raw errors.
 Counts include newly published input rows across all targets, excluding
 replays. Changes mean published data, excluding empty table creation.
 

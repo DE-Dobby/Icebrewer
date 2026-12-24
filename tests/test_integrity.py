@@ -1,5 +1,6 @@
 import random
 from collections import Counter
+from decimal import Decimal
 
 import pyarrow as pa
 import pytest
@@ -206,3 +207,105 @@ def test_lookup_does_not_multiply_orders():
     stats = integrity.join_stats(left, pa.array(range(1000, 1200)), "left", 1658)
     assert stats["added_left"] == stats["added_right"] == 0
     assert stats["warnings"] == []
+
+
+@pytest.mark.parametrize("zero,listed", [(-0.0, 0.0), (0.0, -0.0)])
+def test_minus_zero_is_zero_in_allowed_values(zero, listed):
+    column = pa.chunked_array([[zero, 1.5]])
+    values = integrity.bad_mask("values", column, [listed, 1.5], {})
+    refs = {"r": pa.chunked_array([[listed, 1.5]])}
+    exists = integrity.bad_mask("exists_in", column, "r", refs)
+    assert values.to_pylist() == exists.to_pylist() == [False, False]
+
+
+@pytest.mark.parametrize(
+    "kind,arg", [("range", [0, 1]), ("values", ["a"]), ("exists_in", "r")]
+)
+def test_an_empty_column_breaks_no_rule_about_values(kind, arg):
+    column = pa.chunked_array([pa.nulls(2)])
+    refs = {"r": pa.chunked_array([["a"]])}
+    assert integrity.bad_mask(kind, column, arg, refs).to_pylist() == [False, False]
+
+
+@pytest.mark.parametrize(
+    "kind,arg,bad",
+    [
+        ("values", [1.5, 3.0], [True, False, True]),
+        ("range", [1.5, 3.5], [True, False, True]),
+        ("range", [2.5, 2.7], [True, True, True]),
+        ("range", [None, 3.5], [False, False, True]),
+    ],
+)
+def test_a_day_of_whole_numbers_takes_rules_written_with_fractions(kind, arg, bad):
+    column = pa.chunked_array([[1, 3, 5]])
+    assert integrity.bad_mask(kind, column, arg, {}).to_pylist() == bad
+
+
+def test_a_reversed_range_of_fractions_is_refused_for_whole_numbers():
+    with pytest.raises(ValueError, match="Reversed range"):
+        integrity.bad_mask("range", pa.chunked_array([[1]]), [2.7, 2.5], {})
+
+
+@pytest.mark.parametrize(
+    "kind,arg,bad",
+    [
+        ("values", [1.25, 3], [True, False]),
+        ("range", [1.25, 3.25], [False, False]),
+        ("range", [1.55, 2.99], [True, True]),
+    ],
+)
+def test_a_day_with_fewer_decimals_takes_rules_with_more(kind, arg, bad):
+    numbers = pa.array([Decimal("1.5"), Decimal("3")], pa.decimal128(38, 1))
+    column = pa.chunked_array([numbers])
+    assert integrity.bad_mask(kind, column, arg, {}).to_pylist() == bad
+
+
+def test_rules_written_in_a_job_take_a_day_of_whole_numbers(tmp_path):
+    (tmp_path / "a.csv").write_text("n\n3\n4\n")
+    path = tmp_path / "j.yaml"
+    path.write_text(
+        "version: 1\ncollect:\n  a: a.csv\nserve:\n  d.t:\n"
+        "    from: a\n    mode: overwrite\n"
+        "    check: {values: {n: [1.5, 3.0, 4.0]}, range: {n: [2.5, 4.5]}}\n"
+    )
+    assert preview.run(tmp_path, path, None)["ok"]
+
+
+DEC = pa.decimal128(5, 2)
+HUNDREDS = [Decimal("1.00"), Decimal("999.99"), None]
+
+
+@pytest.mark.parametrize(
+    "values,dtype,kind,arg,bad",
+    [
+        (HUNDREDS, DEC, "range", [0, 1000000], [False, False, False]),
+        (HUNDREDS, DEC, "range", [-1000000, 10], [False, True, False]),
+        (HUNDREDS, DEC, "range", [1000000, None], [True, True, False]),
+        (HUNDREDS, DEC, "range", [None, -1000000], [True, True, False]),
+        (HUNDREDS, DEC, "values", [1, 100000], [False, True, False]),
+        ([1, 5], pa.decimal128(38, 0), "range", [0, 1e40], [False, False]),
+        ([1, -5], pa.int32(), "range", [0, 5000000000], [False, True]),
+        ([1, -5], pa.int32(), "range", [-5000000000, 0], [True, False]),
+        ([1, 5], pa.int32(), "range", [5000000000, None], [True, True]),
+        ([1, 5], pa.int32(), "range", [None, -5000000000], [True, True]),
+        ([1, 100], pa.int8(), "range", [0, 1000], [False, False]),
+        ([1, 100], pa.int8(), "range", [0, float("inf")], [False, False]),
+        ([0, 5], pa.uint8(), "range", [-1, 3], [False, True]),
+        ([0, 5], pa.int64(), "range", [0, 1e19], [False, False]),
+        ([1, 2], pa.int32(), "values", [1, 5000000000], [False, True]),
+        ([1, 2], pa.int32(), "values", [5000000000], [True, True]),
+        ([1.0, 2.5], pa.float64(), "range", [0, 10**19], [False, False]),
+        ([1.0, 2.5], pa.float64(), "range", [-(10**400), 10**400], [False, False]),
+        ([1.0, 2.5], pa.float64(), "values", [1, 10**400], [False, True]),
+    ],
+)
+def test_a_number_the_column_cannot_hold_is_compared(values, dtype, kind, arg, bad):
+    column = pa.chunked_array([pa.array(values, dtype)])
+    assert integrity.bad_mask(kind, column, arg, {}).to_pylist() == bad
+
+
+@pytest.mark.parametrize("dtype", [pa.int8(), DEC, pa.float64()])
+def test_bounds_past_the_type_can_still_be_reversed(dtype):
+    column = pa.chunked_array([pa.array([1], pa.int8()).cast(dtype)])
+    with pytest.raises(ValueError, match="Reversed range"):
+        integrity.bad_mask("range", column, [10**30, 0], {})

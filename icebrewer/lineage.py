@@ -30,14 +30,14 @@ from . import (
 )
 from .combine import pairs, right_aliases, wider
 from .lineage_plan import Flow, merge, query, ref
-from . import run_date
-from .state import state_path
+from . import run_date, snapshots
+from .state import sqlite_store, state_path
 
 
 def file_schema(base, step, *, paths=None):
     path = run_date.fill_path(step["path"])
     kind, compression = formats.extensions(path)
-    if kind in {".txt", ".pdf", ".md", ".markdown"}:
+    if kind in formats.DOCUMENTS:
         return pa.schema(
             [(c, pa.string()) for c in ("document_id", "path", "text", "content_hash")]
         )
@@ -335,12 +335,16 @@ def trace_step(key, expr, names, rows, flows, parents, previous_rows, source):
 
 def run(root, target, column=None, *, steps=None, observed=None, present=False):
     registry = {}
+    docs = {}
     history = {}
     provenance = {}
     missing = set()
     db_path = state_path(root.resolve(), "jobs.db")
     if db_path.exists():
-        with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
+        with (
+            sqlite_store(db_path),
+            closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db,
+        ):
             db.row_factory = sqlite3.Row
             registry = jobs.definitions(db)
             history = source_schema.latest(db)
@@ -355,6 +359,7 @@ def run(root, target, column=None, *, steps=None, observed=None, present=False):
         graph = doc["steps"]
         titles[job + ":"] = doc["name"] or job
         applied[job] = graph
+        docs[job] = doc
         for k, s in graph.items():
             if s.get("save_raw"):
                 producers[s["save_raw"]].append((job, k))
@@ -365,6 +370,8 @@ def run(root, target, column=None, *, steps=None, observed=None, present=False):
     tables = {}
     schemas = {}
     previous_rows = {}
+    # A load is shown as its table. Its own ID is one the file does not have.
+    loads = set()
     headers = set()
     active = set()
 
@@ -427,11 +434,7 @@ def run(root, target, column=None, *, steps=None, observed=None, present=False):
                             continue
                         active.add(job)
                         try:
-                            build(
-                                applied[job],
-                                Path(registry[job]["path"]).parent,
-                                job + ":",
-                            )
+                            build_job(job, job + ":")
                         finally:
                             active.remove(job)
                         parent = job + ":" + dest
@@ -453,8 +456,9 @@ def run(root, target, column=None, *, steps=None, observed=None, present=False):
                         iceberg = preview.readonly(root).load_table(table)
                         ice_schema = iceberg.schema()
                         if "snapshot" in step:
-                            snapshot = iceberg.snapshot_by_id(int(step["snapshot"]))
-                            ice_schema = iceberg.schemas()[snapshot.schema_id]
+                            ice_schema = snapshots.schema(
+                                iceberg, int(step["snapshot"])
+                            )
                         schema = ice_schema.as_arrow()
                         source = True
                     elif not writers:
@@ -518,23 +522,31 @@ def run(root, target, column=None, *, steps=None, observed=None, present=False):
                     )
             if kind == "load":
                 tables[step["table"]] = results[key]
+                loads.add(key)
 
-    if isinstance(target, Path):
-        build(
-            steps if steps is not None else pipeline.read_pipeline(target)["steps"],
-            target.parent,
-            "",
-        )
-    else:
+    def build_job(job, prefix):
+        # {run_date} paths and $run_date need the day the job would run now.
+        with run_date.ensure(docs[job]["run_date"]):
+            build(applied[job], Path(registry[job]["path"]).parent, prefix)
+
+    if not isinstance(target, Path):
         if target not in applied:
             raise ValueError(f"Unknown job {target}")
         active.add(target)
-        build(applied[target], Path(registry[target]["path"]).parent, "")
+        build_job(target, "")
+    elif steps is not None:
+        # The editor has bound the date it shows.
+        build(steps, target.parent, "")
+    else:
+        doc = pipeline.read_pipeline(target)
+        with run_date.ensure(doc["run_date"]):
+            build(doc["steps"], target.parent, "")
     details = dict(
         headers=sorted(headers), recorded=provenance, missing=sorted(missing)
     )
     if present:
         details["labels"] = metadata
+        details["loads"] = sorted(loads)
         for key, cols in results.items():
             for col, info in cols.items():
                 info.update(value_route(key, col, results, metadata))
@@ -549,7 +561,9 @@ def run(root, target, column=None, *, steps=None, observed=None, present=False):
             fallback = {**results, **tables}.get(owner, {}).get("*")
             if not fallback or not field:
                 matches = sorted(
-                    name for name in choices if name.endswith("." + column)
+                    name
+                    for name, (owner, _, _) in choices.items()
+                    if owner not in loads and name.endswith("." + column)
                 )
                 if matches:
                     raise ValueError(
@@ -609,9 +623,10 @@ def display(report, labels, lang="en"):
         separator = labels["lineOf"] if source else "."
         return f"{title(key, source)}{separator}{col}"
 
+    steps = {k: v for k, v in report["steps"].items() if k not in report["loads"]}
     columns = report.get("selected") or {
         f"{k}.{c}": v
-        for k, cols in {**report["steps"], **report["tables"]}.items()
+        for k, cols in {**steps, **report["tables"]}.items()
         for c, v in cols.items()
     }
     used = set()
@@ -641,21 +656,12 @@ def display(report, labels, lang="en"):
 
 def editor(root, path, submitted, *, observed=None, text=None):
     if text is None:
-        text = path.read_text() if path.exists() else "{}"
+        text = path.read_text(encoding="utf-8") if path.exists() else "{}"
     graph = pipeline.compile_graph(pipeline.parse(pipeline.render(text, submitted)))[
         "steps"
     ]
     # Unsaved target and check IDs can differ from generated YAML IDs.
-    rename = {}
-    for key, s in submitted.items():
-        if s["type"] == "load":
-            dest = next(
-                k
-                for k, v in graph.items()
-                if v["type"] == "load" and v["table"] == s["table"]
-            )
-            rename[dest] = key
-            rename[graph[dest]["inputs"][0]] = s["inputs"][0]
+    rename = {new: old for old, new in pipeline.saved_ids(submitted, graph).items()}
     steps = {
         rename.get(k, k): dict(
             s, inputs=[rename.get(d, d) for d in s.get("inputs", [])]

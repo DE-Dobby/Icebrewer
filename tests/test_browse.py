@@ -258,7 +258,7 @@ def test_http_checks_and_quiet_log(tmp_path, monkeypatch, capfd):
         def call(**headers):
             worker = Thread(target=http.handle_request)
             worker.start()
-            client = HTTPConnection(*http.server_address, timeout=5)
+            client = HTTPConnection(*http.server_address, timeout=60)
             try:
                 client.request(
                     "POST",

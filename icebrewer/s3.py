@@ -2,11 +2,16 @@
 
 import fnmatch
 import glob
+import itertools
+import math
+import os
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from functools import lru_cache
 
 from . import connections, memory
+from .state import nfc
 
 
 def split(uri):
@@ -50,8 +55,10 @@ def request(call, **kwargs):
     try:
         return call(**kwargs)
     except Exception as exc:
-        code = getattr(exc, "response", {}).get("Error", {}).get("Code")
-        if code in ("403", "AccessDenied"):
+        # A timeout or a dropped connection carries response=None.
+        code = (getattr(exc, "response", None) or {}).get("Error", {}).get("Code")
+        # A listing names a wrong key or secret, where one object only says 403.
+        if code in ("403", "AccessDenied", "InvalidAccessKeyId", "SignatureDoesNotMatch"):
             raise ValueError("S3 access denied") from None
         if code in ("NoSuchBucket", "NoSuchKey", "404", "NotFound"):
             raise FileNotFoundError("S3 bucket or object not found") from None
@@ -96,19 +103,37 @@ class Object:
         return raw
 
 
+def spellings(text):
+    """A path as written, and with each part composed or decomposed. A Mac
+    uploads Korean and accented names decomposed, a job file or a folder typed by
+    hand holds them composed, and S3 compares bytes. None where that is more
+    than 16 ways."""
+    parts = [
+        dict.fromkeys([part, nfc(part), unicodedata.normalize("NFD", part)])
+        for part in text.split("/")
+    ]
+    if math.prod(map(len, parts)) > 16:
+        return None
+    return ["/".join(choice) for choice in itertools.product(*parts)]
+
+
 def match(key, pattern):
-    # '*' stays within a path component. '**' may span zero or more.
-    parts = key.split("/")
-    tokens = pattern.split("/")
+    # '*' stays within a path component. '**' may span zero or more. As for
+    # local files, only a pattern which begins with a dot finds a hidden name.
+    parts = nfc(key).split("/")
+    tokens = nfc(pattern).split("/")
 
     @lru_cache(None)
     def visit(i, j):
         if j == len(tokens):
             return i == len(parts)
         if tokens[j] == "**":
-            return visit(i, j + 1) or (i < len(parts) and visit(i + 1, j))
+            return visit(i, j + 1) or (
+                i < len(parts) and not parts[i].startswith(".") and visit(i + 1, j)
+            )
         return (
             i < len(parts)
+            and (tokens[j].startswith(".") or not parts[i].startswith("."))
             and fnmatch.fnmatchcase(parts[i], tokens[j])
             and visit(i + 1, j + 1)
         )
@@ -119,28 +144,41 @@ def match(key, pattern):
 def objects(uri):
     bucket, pattern = split(uri)
     sdk = connections.aws(bucket) or client()
-    if not glob.has_magic(pattern):
-        try:
-            info = request(sdk.head_object, Bucket=bucket, Key=pattern)
-        except FileNotFoundError:
-            # HEAD returns the same 404 for a deleted key and missing bucket.
-            request(sdk.list_objects_v2, Bucket=bucket, Prefix=pattern, MaxKeys=1)
+    literal = not glob.has_magic(pattern)
+    if literal:
+        keys = spellings(pattern)
+        for key in keys or [pattern]:
+            try:
+                info = request(sdk.head_object, Bucket=bucket, Key=key)
+            except FileNotFoundError:
+                continue
+            return [Object(bucket, key, info["ETag"], info["ContentLength"], sdk)]
+        # HEAD returns the same 404 for a deleted key and missing bucket.
+        request(sdk.list_objects_v2, Bucket=bucket, Prefix=pattern, MaxKeys=1)
+        if keys:
             return []
-        return [Object(bucket, pattern, info["ETag"], info["ContentLength"], sdk)]
     prefix = re.split(r"[*?\[]", pattern, maxsplit=1)[0]
-    args = dict(Bucket=bucket, Prefix=prefix)
+    prefixes = spellings(prefix)
+    if not prefixes:
+        # Too many ways: list what they all begin with, unless that is all of
+        # the bucket.
+        whole = [prefix, nfc(prefix), unicodedata.normalize("NFD", prefix)]
+        shared = os.path.commonprefix(whole)
+        prefixes = [shared] if shared else dict.fromkeys(whole)
     found = {}
-    while True:
-        memory.check()
-        page = request(sdk.list_objects_v2, **args)
-        for item in page.get("Contents", []):
-            key = item["Key"]
-            if not key.endswith("/") and match(key, pattern):
-                found[key] = Object(bucket, key, item["ETag"], item["Size"], sdk)
-        if not page.get("IsTruncated"):
-            break
-        token = page.get("NextContinuationToken")
-        if not token or token == args.get("ContinuationToken"):
-            raise ValueError("Incomplete S3 listing")
-        args["ContinuationToken"] = token
+    for prefix in prefixes:
+        args = dict(Bucket=bucket, Prefix=prefix)
+        while True:
+            memory.check()
+            page = request(sdk.list_objects_v2, **args)
+            for item in page.get("Contents", []):
+                key = item["Key"]
+                if not key.endswith("/") and match(key, pattern):
+                    found[key] = Object(bucket, key, item["ETag"], item["Size"], sdk)
+            if not page.get("IsTruncated"):
+                break
+            token = page.get("NextContinuationToken")
+            if not token or token == args.get("ContinuationToken"):
+                raise ValueError("Incomplete S3 listing")
+            args["ContinuationToken"] = token
     return [found[k] for k in sorted(found)]

@@ -271,3 +271,58 @@ def test_error_names_the_step_not_its_line(tmp_path, browser):  # noqa: F811
             "N.q.n='SQL';screenError('transform.q (line 21): nope')"
         )
         assert said == "SQL: nope"
+
+
+def test_a_file_card_names_its_kind(tmp_path, browser):  # noqa: F811
+    # ORC is read, so its card says so, as a Parquet or Avro card does.
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {a: a.parquet, b: b.avro, c: c.orc}\n"
+        "serve:\n  qa.out: {from: a, mode: overwrite}\n"
+    )
+    with editor(tmp_path, browser, "en") as page:
+        assert [
+            page.locator(f".n[data-k={key}] small em").inner_text() for key in "abc"
+        ] == ["PARQUET", "AVRO", "ORC"]
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+@pytest.mark.parametrize("width", [1280, 420])
+def test_the_search_box_and_its_button_share_a_row(
+    tmp_path, browser, lang, width  # noqa: F811
+):
+    (tmp_path / "docs.csv").write_text("document_id,text\n1,hello\n")
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {docs: docs.csv}\n"
+        "transform:\n  vectors: {embed: text, from: docs}\n"
+        "serve:\n  kb.docs: {from: vectors, mode: overwrite}\n"
+    )
+    with editor(tmp_path, browser, lang) as page:
+        page.set_viewport_size({"width": width, "height": 800})
+        page.evaluate("selectStep(Object.keys(N).find(k=>N[k].t==='load'))")
+        page.click('#ins [data-b="search"]')
+        field = page.locator("#searchForm input").bounding_box()
+        button = page.locator("#searchForm button").bounding_box()
+        assert field["y"] == button["y"] and field["width"] > 3 * button["width"]
+
+
+def test_a_search_hit_without_a_distance_is_shown(tmp_path, browser):  # noqa: F811
+    (tmp_path / "docs.csv").write_text("document_id,text\n1,hello\n")
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {docs: docs.csv}\n"
+        "transform:\n  vectors: {embed: text, from: docs}\n"
+        "serve:\n  kb.docs: {from: vectors, mode: overwrite}\n"
+    )
+    with editor(tmp_path, browser, "en") as page:
+        # What the server answers for a vector of zeros.
+        page.route(
+            "**/search",
+            lambda route: route.fulfill(
+                json={"hits": [{"distance": None, "text": "row 0", "path": None}]}
+            ),
+        )
+        page.evaluate("selectStep(Object.keys(N).find(k=>N[k].t==='load'))")
+        page.click('#ins [data-b="search"]')
+        page.fill("#searchForm input", "apple")
+        page.click("#searchForm button")
+        page.locator("#hits").filter(has_text="row 0").wait_for()
+        assert page.locator("#hits b").inner_text() == "—"

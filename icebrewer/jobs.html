@@ -26,6 +26,8 @@
   <!-- header -->
   <style>
     main { max-width: 1240px; margin: auto; padding: 24px 20px 48px; }
+    #copyNotice { max-width: 1240px; margin: auto; padding: 8px 20px 0; color: #bf4106; overflow-wrap: anywhere; }
+    #copyNotice p { margin: 4px 0; }
     .heading, form:not([hidden]) { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     main .heading { position: sticky; top: 0; z-index: 20; background: white;
       margin: -10px 0 4px; padding: 10px 0; min-height: 56px;
@@ -40,7 +42,7 @@
     #jobSearch { padding: 6px 12px; width: 200px; max-width: 100%;
       border: 1px solid #ded6d1; border-radius: 8px; }
     #newJob { margin-left: auto; }
-    .solid, #newJob, #submitJob { background: #d4470c; border-color: #d4470c; color: white; font-weight: 600; }
+    #newJob, #submitJob { background: #d4470c; border-color: #d4470c; color: white; font-weight: 600; }
     form { background: #fff6f0; padding: 16px; border-radius: 12px; margin-bottom: 8px; }
     form label { flex: 1; min-width: 160px; max-width: 360px; font-weight: 600; }
     form input { display: block; width: 100%; margin-top: 6px; border: 1px solid #d8c9c2;
@@ -142,6 +144,12 @@
     @container (max-width: 1059px) { .cHistory, .history-col { display: none; } }
     @container (max-width: 919px) {
       tr:not([data-state=running]) .duration { display: none; }
+      /* The job column gets the room the others leave empty. */
+      col.cRows { width: 158px; } col.cLast { width: 118px; }
+      col.cActions { width: 124px; } table.saved col.cActions { width: 164px; }
+      .actions .primary, .actions .run { padding-inline: 9px; white-space: normal; max-width: 92px; }
+      th.jobCell { overflow-wrap: break-word; }
+      .ident { display: block; margin: 0; }
     }
     @container (max-width: 799px) {
       .cTables, .tables { display: none; }
@@ -190,6 +198,7 @@
       main .heading, thead th { position: static; }
     }
   </style>
+  <!-- copy -->
   <main>
     <div class="heading" data-bar="page">
       <h1 id="pageTitle">@@jobs@@</h1>
@@ -252,8 +261,9 @@
       $(hidden ? "newJob" : "jobName").focus();
     };
     $("create").onkeydown = e => {
+      if (composing(e)) return;
       if (e.key === "Escape") $("newJob").click();
-      if (e.key === "Enter" && !e.isComposing && e.target === $("jobName")) {
+      if (e.key === "Enter" && e.target === $("jobName")) {
         e.preventDefault();
         const pending = suggestion;
         pending?.then(() => {
@@ -284,15 +294,18 @@
       if (!$("submitJob").disabled)
         location.href = "/?file=" + encodeURIComponent($("filename").textContent) + "&new";
     };
-    $("lang").onclick = () => {
-      document.cookie = "lang=@@nextLang@@; Path=/; Max-Age=31536000; SameSite=Strict";
-      location.reload();
-    };
-
     let latestJobs = null, fileData = null, everyFile = null, fileRequest = 0;
     let busy = false, running = false, acting = null, timer, poll;
     let draftArchives = [];
     let actionError = "", listError = "", following = null;
+    // Why the last listing of the project files failed. It is asked again.
+    let filesError = "";
+    nameSilentServer({
+      asked: () => busy,
+      clear: sentence => {
+        if (actionError === sentence) { actionError = ""; showErrors(); }
+      },
+    });
     let filter = "all", menuKey = null;
     const rows = new Map(), unfolded = new Set();
 
@@ -304,10 +317,13 @@
         if (request !== fileRequest) return;
         fileData = data;
         if (!query.trim()) everyFile = data;
+        if (filesError && actionError === filesError) { actionError = ""; showErrors(); }
+        filesError = "";
       } catch (e) {
         if (request !== fileRequest) return;
-        fileData = {files: [], fileInfo: {}, total: 0};
-        actionError = e.message;
+        // Files listed before stay listed.
+        fileData ||= {files: [], fileInfo: {}, total: 0};
+        actionError = filesError = e.message;
         showErrors();
       }
       paint();
@@ -658,7 +674,8 @@
       paint();
     }
     function showErrors() {
-      const message = [actionError, listError].filter(Boolean).join("\n");
+      // A stopped server fails the list and the action in the same words.
+      const message = [...new Set([actionError, listError])].filter(Boolean).join("\n");
       if ($("error").textContent !== message) $("error").textContent = message;
     }
     function updateButtons() {
@@ -697,7 +714,7 @@
         const jobs = await request("list", undefined, controller.signal);
         if (controller.signal.aborted) return;
         // A file run outside the editor has its own progress to follow.
-        if (fileData && Object.values(fileData.fileInfo).some(f => f.last?.status === "running")) listFiles();
+        if (filesError || fileData && Object.values(fileData.fileInfo).some(f => f.last?.status === "running")) listFiles();
         render(jobs);
         listError = "";
       } catch (e) {
