@@ -113,12 +113,21 @@ jobs:
           skip-existing: true
       - name: Verify both files, including any skipped on retry
         run: |
+          # The publish step leaves its attestations in dist/ too, and PyPI
+          # serves no file for them: ask for the wheel and the sdist only.
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          sdists=(dist/*.tar.gz)
+          if [ "${#wheels[@]}" -ne 1 ] || [ "${#sdists[@]}" -ne 1 ]; then
+            echo "Expected one wheel and one sdist in dist/, found ${#wheels[@]} and ${#sdists[@]}" >&2
+            exit 1
+          fi
           # PyPI's lists can stay old for a day after an upload. The address of a
           # stored file follows from its content, so ask for the files themselves.
           # Wait first: an early request could leave a "not found" in the cache.
           sleep 60
           deadline=$((SECONDS + 300))
-          for file in dist/*; do
+          for file in "${wheels[@]}" "${sdists[@]}"; do
             name=${file##*/}
             digest=$(b2sum -l 256 "$file" | cut -d' ' -f1)
             url=https://files.pythonhosted.org/packages/${digest:0:2}/${digest:2:2}/${digest:4}/$name

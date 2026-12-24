@@ -1,5 +1,8 @@
+import hashlib
 import json
+import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -7,6 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+import yaml
 
 from icebrewer import cli, jobs, pipeline, server, versions
 
@@ -404,3 +408,89 @@ def test_the_browser_jobs_together_run_every_browser_test():
     whole = collect("1/1")
     pieces = [test for p in parts for test in collect(f"{p}/{len(parts)}")]
     assert sorted(pieces) == sorted(whole)
+
+
+WHEEL = "icebrewer-0.0.0-py3-none-any.whl"
+SDIST = "icebrewer-0.0.0.tar.gz"
+ATTESTATIONS = [f"{name}.publish.attestation" for name in (WHEEL, SDIST)]
+
+
+@pytest.mark.parametrize(
+    "files, passes",
+    [
+        ([WHEEL, SDIST, *ATTESTATIONS], True),
+        ([], False),
+        ([SDIST, *ATTESTATIONS], False),
+        ([WHEEL, *ATTESTATIONS], False),
+        ([WHEEL, "other-0.0.0-py3-none-any.whl", SDIST], False),
+    ],
+)
+def test_the_release_asks_pypi_for_the_wheel_and_the_sdist(tmp_path, files, passes):
+    """Run the shell text of the step which follows the upload, with PyPI
+    stood in for. The publish step has left its attestations beside the files."""
+    workflow = Path(__file__).resolve().parents[1] / ".github/workflows/release.yml"
+    if not workflow.exists():
+        pytest.skip("the workflows are only in a checkout")
+    steps = yaml.safe_load(workflow.read_text())["jobs"]["pypi"]["steps"]
+    (step,) = [s for s in steps if s.get("name", "").startswith("Verify both files")]
+    dist, tools = tmp_path / "dist", tmp_path / "tools"
+    dist.mkdir()
+    tools.mkdir()
+    for name in files:
+        (dist / name).write_text(name)
+
+    def tool(name, code):
+        (tools / name).write_text(f"#!{sys.executable}\n{code}")
+        (tools / name).chmod(0o755)
+
+    # PyPI has the two distributions and nothing else.
+    tool(
+        "curl",
+        f"""import shutil, sys
+url = next(a for a in sys.argv if a.startswith("https://"))
+open("asked", "a").write(url + "\\n")
+name = url.rsplit("/", 1)[1]
+if name not in {[WHEEL, SDIST]}:
+    sys.exit(22)
+shutil.copy("dist/" + name, sys.argv[sys.argv.index("-o") + 1])
+""",
+    )
+    # A Mac may have neither.
+    if not shutil.which("b2sum"):
+        tool(
+            "b2sum",
+            "import hashlib, sys\n"
+            "data = open(sys.argv[-1], 'rb').read()\n"
+            "print(hashlib.blake2b(data, digest_size=32).hexdigest(), sys.argv[-1])",
+        )
+    if not shutil.which("sha256sum"):
+        tool(
+            "sha256sum",
+            "import hashlib, sys\n"
+            "print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest(), '-')",
+        )
+    # Sleeping only moves the clock of the shell, so a wait ends at once.
+    clock = "sleep() { SECONDS=$((SECONDS + $1)); }\n"
+    done = subprocess.run(
+        ["bash", "-e", "-c", clock + step["run"]],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    asked = tmp_path / "asked"
+    urls = asked.read_text().split() if asked.exists() else []
+    if not passes:
+        assert done.returncode != 0 and not urls, done.stderr
+        assert "Expected one wheel and one sdist" in done.stderr
+        return
+    assert done.returncode == 0, done.stderr
+    expected = []
+    for name in (WHEEL, SDIST):
+        digest = hashlib.blake2b(name.encode(), digest_size=32).hexdigest()
+        expected.append(
+            "https://files.pythonhosted.org/packages/"
+            f"{digest[:2]}/{digest[2:4]}/{digest[4:]}/{name}"
+        )
+    assert urls == expected
