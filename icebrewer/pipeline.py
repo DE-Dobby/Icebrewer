@@ -16,9 +16,11 @@ from ruamel.yaml.scalarstring import LiteralScalarString
 
 from .state import state_path, utf8_text
 from . import (
+    chosen,
     combine,
     database,
     engine,
+    evaluation,
     formats,
     notify,
     run_date,
@@ -183,7 +185,7 @@ def source(s):
             type="database", **{k: v for k, v in s.items() if k != "title"}, **title(s)
         )
     if "path" in s:
-        fields(s, ["path", "only_new", *formats.CSV_OPTIONS])
+        fields(s, ["path", "only_new", "parts", "unreadable", *formats.CSV_OPTIONS])
         out = dict(type="file", path=string(s["path"], "path"), **title(s))
         other = re.match(r"\s*([A-Za-z][A-Za-z0-9+.-]+)://", out["path"])
         if other and other[1] != "s3":
@@ -194,10 +196,20 @@ def source(s):
         if out["path"].lstrip().lower().startswith("s3:"):
             s3.split(out["path"])
         run_date.check_path(out["path"])
+        formats.check_endings(out["path"])
         out.update(formats.options(s))
+        if "parts" in s:
+            if out["path"].lstrip().lower().startswith("s3:"):
+                raise ValueError("Parts can be chosen only in files of this computer")
+            out["parts"] = chosen.checked(s["parts"])
         if "only_new" in s:
             require(type(s["only_new"]) is bool, "only_new must be true or false")
             out["only_new"] = s["only_new"]
+        if "unreadable" in s:
+            require(
+                s["unreadable"] in ("stop", "skip"), "unreadable must be stop or skip"
+            )
+            out["unreadable"] = s["unreadable"]
         return out
     fields(s, ["table", "snapshot"])
     filled(s.get("table"), "table")
@@ -224,7 +236,7 @@ def transform(s, editor):
         args["inputs"] = inputs(s["from"])
         return dict(type="tidy", **step_keys.parse_tidy(s), **args)
     if k in ("split", "embed"):
-        fields(s, [k, "from"] + (["overlap"] if k == "split" else []))
+        fields(s, [k, "from"] + (["overlap", "cite"] if k == "split" else ["model"]))
         args["inputs"] = inputs(s["from"])
         if k == "split":
             overlap = s.get("overlap", 0)
@@ -237,7 +249,16 @@ def transform(s, editor):
                 and overlap >= 0,
                 "Expected positive split and nonnegative overlap",
             )
+            if "cite" in s:
+                require(type(s["cite"]) is bool, "cite must be true or false")
+                args["cite"] = s["cite"]
             return dict(type=k, split=s[k], overlap=overlap, **args)
+        if "model" in s:
+            require(
+                s["model"] in ("accurate", "fast"),
+                "Expected model: accurate or model: fast",
+            )
+            args["model"] = s["model"]
         return dict(type=k, embed=string(s[k], k), **args)
     if k == "union":
         fields(s, ["union", "missing"])
@@ -355,6 +376,7 @@ def compile_graph(raw, editor=False):
                         "check",
                         "key",
                         "replace_by",
+                        "remove_missing",
                         "columns",
                         "skip",
                         "table",
@@ -392,6 +414,8 @@ def compile_graph(raw, editor=False):
                                 ref.rsplit(".", 1)[0] not in items,
                                 "exists_in cannot reference a target",
                             )
+                    if "search" in check:
+                        evaluation.settings(check["search"])
                     if "min_rows" in check:
                         n = check["min_rows"]
                         require(
@@ -418,10 +442,15 @@ def compile_graph(raw, editor=False):
                     require("date_column" not in s, "date_column requires replace_date")
                 if s["mode"] == "upsert":
                     upsert.keys(s)
-                    for field in ("key", "replace_by"):
+                    if "remove_missing" in s:
+                        upsert.brake(s)
+                    for field in ("key", "replace_by", "remove_missing"):
                         if field in s:
                             steps[dest][field] = s[field]
                 else:
+                    require(
+                        "remove_missing" not in s, "remove_missing requires upsert"
+                    )
                     require(
                         "key" not in s and "replace_by" not in s,
                         "key and replace_by require upsert",
@@ -544,10 +573,14 @@ def encode(steps, raw):
             if t == "file":
                 m["path"] = s.get("path", "")
                 m.update(formats.options(s))
+                if s.get("parts"):
+                    m["parts"] = s["parts"]
                 if "only_new" in s:
                     m["only_new"] = s["only_new"]
                 elif isinstance(previous, dict) and previous.get("only_new") is False:
                     m["only_new"] = False
+                if "unreadable" in s:
+                    m["unreadable"] = s["unreadable"]
                 if len(m) == 1 and not isinstance(previous, dict):
                     m = m["path"]
             else:
@@ -581,6 +614,8 @@ def encode(steps, raw):
                     m[field] = (
                         sequence(s[field]) if isinstance(s[field], list) else s[field]
                     )
+            if "remove_missing" in s:
+                m["remove_missing"] = s["remove_missing"]
             for field, key_name in (
                 ("columns", "columns"),
                 ("skip", "skip"),
@@ -600,7 +635,9 @@ def encode(steps, raw):
                 )
                 for f in RULES:
                     if f in parent:
-                        m["check"][f] = parent[f]
+                        m["check"][f] = (
+                            yaml_value(parent[f]) if f == "search" else parent[f]
+                        )
             data["serve"][table] = m
         else:
             old = raw.get("transform", {}).get(key, {})
@@ -646,8 +683,12 @@ def encode(steps, raw):
                     m["split"] = int(s["split"])
                     if "overlap" in old or s.get("overlap"):
                         m["overlap"] = int(s.get("overlap", 0))
+                    if "cite" in s:
+                        m["cite"] = s["cite"]
                 elif t == "embed":
                     m["embed"] = s["embed"]
+                    if "model" in s:
+                        m["model"] = s["model"]
                 elif t == "filter":
                     m["filter"] = s.get("condition", "")
                 elif t == "dedupe":

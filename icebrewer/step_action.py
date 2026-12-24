@@ -27,7 +27,10 @@ from .i18n import strings
 ROWS = 20
 EXAMPLES = 5
 SUGGESTIONS = 8
-WANT = ("inputs", "effect", "rules", "suggest")
+WANT = ("inputs", "effect", "rules", "suggest", "pieces")
+# What the cards of a Split show at once, and the documents its list names.
+PIECES = 500
+NAMED = 1000
 
 
 def chosen_steps(submitted, needed):
@@ -62,6 +65,53 @@ def cells(data):
             column = column.cast(pa.string())
         columns.append([catalog_browse.text(v) for v in column.to_pylist()])
     return [list(row) for row in zip(*columns)]
+
+
+def pieces(table, document, show):
+    """The first pieces of a Split, of all documents or of one.
+
+    Only what is shown leaves Arrow, so that very many pieces stay quick.
+    """
+    name = "path" if "path" in table.column_names else "document_id"
+    text = table["text"]
+    result = dict(
+        total=len(table),
+        longest=(pc.max(pc.utf8_length(text)).as_py() or 0) if len(table) else 0,
+    )
+    named = table[name].cast(pa.string())
+    counts = pc.value_counts(named)
+    listed = pa.table(
+        dict(value=counts.field("values"), count=counts.field("counts"))
+    ).sort_by("value")
+    result["documentCount"] = len(listed)
+    result["documents"] = [
+        [r["value"], r["count"]] for r in listed.slice(0, NAMED).to_pylist()
+    ]
+    if document is not None:
+        table = table.filter(pc.equal(named, str(document)))
+    result["matching"] = len(table)
+    part = table.slice(0, max(1, min(show, PIECES)))
+    ends, cards = {}, []
+    for row in part.to_pylist():
+        before = ends.get(row[name])
+        repeated = max(0, before - row["char_start"]) if before is not None else 0
+        ends[row[name]] = row["char_end"]
+        body = row["text"]
+        cards.append(
+            dict(
+                number=row["position"] + 1,
+                document=row[name],
+                heading=row.get("heading"),
+                page=row.get("page"),
+                chars=len(body),
+                repeated=body[:repeated],
+                text=body[repeated:],
+            )
+        )
+    result["cards"] = cards
+    result["columns"] = part.column_names
+    result["rows"] = cells(part)
+    return result
 
 
 def type_name(dtype):
@@ -375,6 +425,10 @@ def request(root, base, body, observed=None):
     if not parents or any(p not in submitted for p in parents):
         raise ValueError("Connect an input to this step")
     needed = set().union(*(files.ancestors(submitted, p) for p in parents))
+    if want == "pieces":
+        if step["type"] != "split":
+            raise ValueError("This step has no pieces to show")
+        needed.add(key)
     if want == "effect":
         if step["type"] in ("check", "load"):
             raise ValueError("This step has no effect to show")
@@ -390,14 +444,14 @@ def request(root, base, body, observed=None):
             message = re.sub(r"^\w+\.\S+ \(line \d+\): ", "", str(exc))
             return problem(message)
         data, local = {}, {}
-        with memory.monitor(root):
+        with memory.monitor(root, job=True):
             report = preview.verify(
                 doc,
                 base,
                 root,
                 observations=local,
                 keep=data,
-                then=(key, lambda _: None) if want == "effect" else None,
+                then=(key, lambda _: None) if want in ("effect", "pieces") else None,
                 hints=step_input.job_hints(root, body["steps"]),
             )
             if observed is not None:
@@ -421,6 +475,10 @@ def request(root, base, body, observed=None):
                 if want == "inputs":
                     search = str(body.get("search") or "")
                     return inputs_answer(submitted, parents, data, search)
+                if want == "pieces":
+                    return pieces(
+                        data[key], body.get("document"), int(body.get("show", 50))
+                    )
                 source = data[parents[0]]
                 if want == "effect":
                     received = [data[p] for p in step["inputs"]]
@@ -449,7 +507,10 @@ def request(root, base, body, observed=None):
                 rule = {
                     k: v
                     for k, v in step.items()
-                    if k in integrity.RULES and v not in (None, "", [], {})
+                    if k in integrity.RULES
+                    # The panel has no line for this one, which needs a run.
+                    and k != "search"
+                    and v not in (None, "", [], {})
                 }
                 rule["type"] = "check"
                 if want == "rules":

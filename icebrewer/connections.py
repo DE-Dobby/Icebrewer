@@ -21,6 +21,8 @@ _project = ContextVar("connection_root", default=None)
 DB = ("postgres", "mysql")
 NAME = r"[a-zA-Z_][a-zA-Z_0-9]*"
 PROFILE = r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*"
+# The hosted AI services, which are never asked without encryption.
+HOSTED = ("api.openai.com", "api.anthropic.com", "generativelanguage.googleapis.com")
 
 
 @contextmanager
@@ -140,6 +142,8 @@ def listing(root, *, editor=False):
     return dict(
         items=items,
         catalog=data["catalog"],
+        ai=data.get("ai"),
+        aiOverride=os.getenv("ICEBREWER_AI_URL"),
         override=os.getenv("ICEBREWER_CATALOG"),
         **({"revision": config_revision(data)} if editor else {}),
     )
@@ -155,7 +159,7 @@ def validate(raw):
         or name.lower() == "local"
     ):
         raise message("connName")
-    if kind not in (*DB, "s3", "catalog"):
+    if kind not in (*DB, "s3", "catalog", "ai"):
         raise message("connAddress")
     item = dict(name=name.lower(), kind=kind)
 
@@ -169,7 +173,31 @@ def validate(raw):
             raise message("connAddress")
         item[key] = value
 
-    if kind in DB:
+    if kind == "ai":
+        endpoint = raw.get("endpoint")
+        if not isinstance(endpoint, str) or len(endpoint) > 512:
+            raise message("connAddress")
+        if not re.fullmatch(
+            r"https?://([A-Za-z0-9._-]+|\[[0-9a-fA-F:.]+\])(:[0-9]{1,5})?(/[\w./-]*)?", endpoint
+        ):
+            raise message("connAddress")
+        address = urlsplit(endpoint)
+        try:
+            address.port
+        except ValueError:
+            raise message("connPort") from None
+        if address.scheme != "https" and address.hostname not in (
+            "localhost",
+            "127.0.0.1",
+            "::1",
+        ):
+            # Only where the user says so for this connection.
+            if raw.get("tls") is not False or address.hostname.lower() in HOSTED:
+                raise message("connAIPlain")
+            item["tls"] = False
+        field("model", r"[^\s\x00-\x1f]+")
+        item["endpoint"] = endpoint.rstrip("/")
+    elif kind in DB:
         field("host", r"[A-Za-z0-9._-]+|[0-9a-fA-F:]+")
         field("user", r"[^\s:/?#]+")
         field("database", r"[\w.-]+")
@@ -220,6 +248,7 @@ def secret(root, item, operation="get", value=None):
         variable = {
             "s3": "AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY",
             "catalog": "PYICEBERG_CATALOG__" + item["name"].upper() + "__TOKEN",
+            "ai": "ICEBREWER_AI_KEY",
         }.get(item["kind"], "ICEBREWER_CONNECTION_" + item["name"].upper())
         raise message("connStore", variable=variable) from None
 
@@ -364,6 +393,11 @@ def probe(root, item, password="", bucket=None):
 
     kind = item["kind"]
     other = None
+    if kind == "ai":
+        from .answers import models
+
+        models(dict(item, key=password))
+        return
     try:
         if kind in DB:
             if item.get("origin") == "env":
@@ -501,7 +535,13 @@ def handle(root, body, *, editor=False):
             except OSError:
                 raise message("connState") from None
 
-        if action == "use":
+        if action == "noai":
+            data.pop("ai", None)
+            save()
+        elif action == "use" and (existing or {}).get("kind") == "ai":
+            data["ai"] = name
+            save()
+        elif action == "use":
             if name != "local" and (found or existing or {}).get("kind") != "catalog":
                 raise message("connAddress")
             data["catalog"] = found["name"] if found else name
@@ -525,6 +565,8 @@ def handle(root, body, *, editor=False):
             del items[name]
             if data["catalog"] == name:
                 data["catalog"] = "local"
+            if data.get("ai") == name:
+                del data["ai"]
             before = config(root)
             save()
             try:
@@ -551,6 +593,15 @@ def handle(root, body, *, editor=False):
             password = body.get("secret", "")
             if not isinstance(password, str) or "\0" in password:
                 raise message("connAddress")
+            moved = (
+                item["kind"] == "ai"
+                and existing
+                and validate(existing) != item
+                and existing.get("endpoint") == item["endpoint"]
+            )
+            if moved and existing.get("key") and not password:
+                # Another model at the same address: the same key, stored anew.
+                password = secret(root, existing)
             if existing and existing.get("key") and not password:
                 if validate(existing) != item:
                     raise message("connReenter")
@@ -570,6 +621,10 @@ def handle(root, body, *, editor=False):
                 secret(root, item, "set", password)
             before = config(root)
             items[name] = item
+            if item["kind"] == "ai":
+                data["ai"] = name  # The AI added or changed last is the one.
+            elif data.get("ai") == name:
+                del data["ai"]
             if item["kind"] != "catalog" and data["catalog"] == name:
                 data["catalog"] = "local"
             try:
@@ -627,14 +682,21 @@ def command(root, args):
             if not sys.stdin.isatty():
                 raise message("connStdin")
             public = {
-                "kind": input(t["connKind"] + " (postgres/mysql/s3/catalog) ").strip()
+                "kind": input(t["connKind"] + " (postgres/mysql/s3/catalog/ai) ").strip()
             }
             fields = {
                 "s3": ["bucket", "user", "region", "endpoint"],
                 "catalog": ["endpoint", "warehouse"],
+                "ai": ["endpoint", "model"],
             }.get(public["kind"], ["host", "port", "user", "database"])
             for key in fields:
                 public[key] = input(t["field" + key] + " ").strip()
+            if public["kind"] == "ai":
+                address = urlsplit(public["endpoint"])
+                local = address.hostname in ("localhost", "127.0.0.1", "::1")
+                if address.scheme == "http" and not local:
+                    answer = input(t["aiPlain"] + " [y/N] ").strip().lower()
+                    public["tls"] = answer not in ("y", "yes")
             if public["kind"] in DB:
                 answer = input(t["connTLSOn"] + " [Y/n] ").strip().lower()
                 public["tls"] = answer not in ("n", "no")

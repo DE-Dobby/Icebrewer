@@ -9,4 +9,4 @@ services:
     mem_limit: 3g
     environment:
       - ICEBREWER_MEMORY
-    command: ["run", "daily.yaml"]
+    command: ["run", "shop_sales.yaml"]

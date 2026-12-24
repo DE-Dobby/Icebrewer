@@ -18,18 +18,18 @@ ib() {
     -v "$PWD:$PWD" -w "$PWD" icebrewer:local "$@"
 }
 ib init
-ib verify orders.yaml
-ib run orders.yaml
-ib apply orders.yaml
+ib verify shop_sales.yaml
+ib run shop_sales.yaml
+ib apply shop_sales.yaml
 ib list
-ib logs orders
-ib history sales.orders
-ib lineage orders.yaml
+ib logs shop_sales
+ib history demo.order_lines
+ib lineage shop_sales.yaml
 ```
 
 The entry point is `icebrewer`. Put Docker flags before the image and CLI
 arguments after it. Add `-e ICEBREWER_LANG=ko` or use `ib --lang ko list`.
-Run `ib run orders.yaml` again. The example upserts by `id` and checks for unique IDs and at least two rows. Use `ib apply orders.yaml` to register the job for `list`.
+Run `ib run shop_sales.yaml` again. The example upserts `demo.order_lines` by `order_id` and checks for unique IDs. Use `ib apply shop_sales.yaml` to register the job for `list`.
 The container exits with the CLI status. Use Ctrl+C in the foreground
 or `docker stop` with the container name.
 
@@ -41,14 +41,14 @@ budget of 2.1 GiB. Without a container limit on Docker Desktop or Colima,
 Auto uses 70% of the Linux VM's RAM. In the editor, **Memory limit** shows
 the detected total and automatic budget.
 
-To set a lower process budget for a run, use `ib run orders.yaml --memory 2GiB`.
+To set a lower process budget for a run, use `ib run shop_sales.yaml --memory 2GiB`.
 This CLI option takes precedence over `ICEBREWER_MEMORY`, then the saved
 project setting, then Auto. With Docker, pass `-e ICEBREWER_MEMORY=2GiB`
 before the image. Values above the detected total are rejected.
 
 Icebrewer samples process memory. A large native allocation may cause a
 kernel kill before the next check. Leave headroom, especially for vectors
-and large joins. Check the peak in `ib logs orders` and increase the
+and large joins. Check the peak in `ib logs shop_sales` and increase the
 container size if needed. See [memory limits](guide.md#memory-limit).
 
 ## Sharing a project
@@ -66,7 +66,7 @@ On Rocky Linux with SELinux enforcing, use `-v "$PWD:$PWD:Z"` only for a dedicat
 The default UID is 10001. On Linux and macOS use the numeric user and
 group above to write as yourself. Check directory ownership and permissions
 if the mount is unwritable. For read-only verification use
-`-v "$PWD:$PWD:ro"`. Runs and job edits need write access.
+`-v "${PWD}:${PWD}:ro"`. Runs and job edits need write access.
 
 If a shared folder keeps showing both stale file contents and stale metadata through every check, Icebrewer cannot detect the change, so wait for host edits to appear in the container before loading or resuming.
 
@@ -78,7 +78,7 @@ kernel and one local filesystem with atomic hard link creation. Older
 versions, multiple VMs, network drives and different jobs accessing the
 same tables are unsafe. SQLite locks may also be independent.
 
-After a kill, run `ib logs orders` on the same side first. It can reclaim
+After a kill, run `ib logs shop_sales` on the same side first. It can reclaim
 the marker and mark a running record interrupted. If a foreign
 marker remains, stop all users of the project, verify the job has ended
 on both sides and remove only its stale `.owner` file. Check table history
@@ -89,7 +89,7 @@ before retrying. A commit may already have succeeded.
 ```sh
 docker run --rm -it --memory 3g --user "$(id -u):$(id -g)" \
   -v "$PWD:$PWD" -w "$PWD" -p 127.0.0.1:18990:8765 \
-  icebrewer:local ui orders.yaml --publish-port 18990
+  icebrewer:local ui shop_sales.yaml --publish-port 18990
 ```
 
 Open [the editor](http://127.0.0.1:18990/). Use the numeric address.
@@ -147,7 +147,8 @@ Use [verified TLS](database.md) and least-privilege accounts.
 From the project, set `GUIDES` to the checkout's docs directory. Use
 [editor only](compose.editor.yaml) or have cron or another scheduler
 invoke the [one-shot job](compose.run.yaml) with the same environment
-and a repeatable `daily.yaml`. The examples cap Docker memory at 3 GiB
+as above. It runs `shop_sales.yaml`, which is safe to repeat; put your own
+repeatable job in its `command`. The examples cap Docker memory at 3 GiB
 and pass through `ICEBREWER_MEMORY` if set.
 
 ```sh
@@ -167,11 +168,11 @@ Replace the numeric IDs with the project owner's IDs.
 from airflow.providers.docker.operators.docker import DockerOperator
 from docker.types import Mount
 
-project = "/srv/orders"
-daily = DockerOperator(
-    task_id="daily_orders",
+project = "/srv/shop"
+shop_sales = DockerOperator(
+    task_id="shop_sales",
     image="icebrewer:local",
-    command=["run", "daily.yaml"],
+    command=["run", "shop_sales.yaml"],
     user="1000:1000",
     mem_limit="3g",
     environment={"ICEBREWER_MEMORY": "2GiB"},

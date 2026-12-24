@@ -124,14 +124,7 @@ def write(root, name, output, ext, snapshot=None, excel=False):
         if not cat or not cat.table_exists(name):
             raise ValueError(f"Missing table {name}")
         table = cat.load_table(name)
-        pin = table.metadata.current_snapshot_id
-        if snapshot is not None:
-            if not str(snapshot).isdecimal() or not any(
-                s and str(s.snapshot_id) == str(snapshot)
-                for s in storage.published(table)
-            ):
-                raise ValueError(f"Unknown snapshot: {snapshot}")
-            pin = int(snapshot)
+        pin = storage.snapshot_id(table, snapshot)
         with storage.reading(name, table):
             with snapshots.scan(table, pin).to_arrow_batch_reader() as stream:
                 rows = write_batches(stream, output, ext, excel)

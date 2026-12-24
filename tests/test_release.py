@@ -19,7 +19,7 @@ def test_init(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["icebrewer", "init"])
     cli.main()
-    path = tmp_path / "orders.yaml"
+    path = tmp_path / "shop_sales.yaml"
     pipeline.read_pipeline(path)
     monkeypatch.setattr(server, "serve", lambda p, port, root, lang: opened.append(p))
     opened = []
@@ -28,14 +28,15 @@ def test_init(tmp_path, monkeypatch):
     assert opened == [path.resolve()]
 
 
-@pytest.mark.parametrize("name", ["orders.csv", "orders.yaml"])
+@pytest.mark.parametrize("name", ["example/orders.csv", "shop_sales.yaml"])
 def test_no_overwrite(tmp_path, monkeypatch, name):
     monkeypatch.chdir(tmp_path)
+    Path(name).parent.mkdir(exist_ok=True)
     Path(name).write_text("mine")
     monkeypatch.setattr(sys, "argv", ["icebrewer", "init"])
     with pytest.raises(SystemExit):
         cli.main()
-    assert list(tmp_path.iterdir()) == [tmp_path / name]
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == [tmp_path / name]
     assert Path(name).read_text() == "mine"
 
 
@@ -296,8 +297,8 @@ def test_init_directory(tmp_path, monkeypatch):
     )
     cli.main()
     project = tmp_path / "my-pipeline"
-    pipeline.read_pipeline(project / "orders.yaml")
-    csv = project / "orders.csv"
+    pipeline.read_pipeline(project / "shop_sales.yaml")
+    csv = project / "example/orders.csv"
     csv.write_text("local changes")
     with pytest.raises(SystemExit):
         cli.main()
@@ -382,11 +383,12 @@ def test_repeat_example(tmp_path, elt):
     from icebrewer import cli, jobs, storage
 
     cli.dispatch(Namespace(command="init", directory=".", root=tmp_path, elt=elt))
-    path = tmp_path / "orders.yaml"
+    path = tmp_path / "shop_sales.yaml"
     for _ in range(2):
         jobs.run(tmp_path, path)
-    data = storage.catalog(tmp_path).load_table("sales.orders").scan().to_arrow()
-    assert sorted(data["id"].to_pylist()) == [1, 3]
+    cat = storage.catalog(tmp_path)
+    assert cat.load_table("demo.order_lines").scan().count() == 42
+    assert cat.load_table("demo.sales").scan().count() == 3
 
 
 def test_the_browser_jobs_together_run_every_browser_test():

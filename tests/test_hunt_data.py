@@ -107,13 +107,14 @@ def test_empty_fields_beside_words_for_a_missing_value(tmp_path):
 
 
 def test_a_second_table_beside_vectors_needs_no_vector_columns(tmp_path, monkeypatch):
+    monkeypatch.setattr(vectors, "NEW", vectors.E5)
     monkeypatch.setattr(
-        vectors, "encode", lambda batch: [[1.0] + [0.0] * 383] * len(batch)
+        vectors, "encode", lambda model, batch: [[1.0] + [0.0] * 383] * len(batch)
     )
     monkeypatch.setattr(
         vectors,
         "tokenizer",
-        lambda preview=False: SimpleNamespace(encode=lambda t: SimpleNamespace(ids=t)),
+        lambda model, preview=False: SimpleNamespace(encode=lambda t: SimpleNamespace(ids=t)),
     )
     (tmp_path / "s.csv").write_text("id,body\n1,one\n2,two\n")
     doc = pipeline.compile_graph(

@@ -17,7 +17,7 @@ def test_memory_history(tmp_path, monkeypatch, failed):
         return report
 
     @contextmanager
-    def monitor(root):
+    def monitor(root, job=False):
         nonlocal active
         assert root == tmp_path
         active = True

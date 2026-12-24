@@ -41,6 +41,12 @@
 .tsCol.bad button{color:inherit}
 #tableStep .sfNote.bad{color:var(--red,#b0123f);padding:0}
 .tsSubs{margin:10px 0 0 24px;display:grid;gap:8px}
+.tsGone{display:grid;gap:8px;margin-top:10px;border-top:1px solid var(--ln);padding-top:10px}
+#tableStep .tsCheck{display:grid;grid-template-columns:16px minmax(0,1fr);gap:8px;align-items:start;font-weight:600}
+.tsCheck input{margin:3px 0 0;accent-color:var(--o);width:14px;height:14px}
+#tableStep .tsLimit{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#tableStep .tsLimit input{width:52px;text-align:right}
+.tsGone ul{margin:6px 0;padding-left:18px}
 .tsUnder{margin:6px 0 0 24px;display:grid;gap:6px}
 #tableStep .tsSum{padding:9px 12px;border-radius:9px;background:#faf8f6}
 #finderDlg,#columnsDlg{padding:0;overflow:hidden;flex-direction:column}
@@ -406,6 +412,7 @@ function paintRegion(id,html){
   return true;
 }
 function paintTable(key){
+  if(holdsSyllable($("tableStep"),"table",()=>{if(sel===key&&$("tableStep"))paintTable(key)}))return;
   const n=N[key], name=n.c[0][1], exists=name?tableExists(name):undefined;
   const catalog=catalogList.data?.catalog;
   if(catalog){
@@ -605,7 +612,8 @@ function paintLoad(key,columns){
         incremental?"@@tbIncrementalNote@@":"@@tbByKey@@, @@tbByGroup@@, @@tbAppendOnly@@")}
       ${incremental?`<div class="tsSubs">${sub("key","@@tbByKey@@","@@tbByKeyNote@@",mode==="upsert"&&!group)}
         ${sub("group","@@tbByGroup@@",esc(groupText(n.c[3][1],columns)),group)}
-        ${sub("append","@@tbAppendOnly@@","@@tbAppendNote@@",mode==="append")}</div>`:""}</div>
+        ${sub("append","@@tbAppendOnly@@","@@tbAppendNote@@",mode==="append")}</div>`:""}
+      ${mode==="upsert"?'<div id="tsGone"></div>':""}</div>
       <div class="tsCard ${mode==="overwrite"?"on":""}">${choice(`name="ldTop" data-load="overwrite" ${mode==="overwrite"?"checked":""}`,"@@tbOverwriteTI@@","@@tbOverwriteNote@@")}</div>`;
     if(offerDay)html+=`<div class="tsCard ${byDay?"on":""}">${choice(`name="ldTop" data-load="replace_date" ${byDay?"checked":""}`,"@@rdReplace@@","@@rdReplaceNote@@")}
       ${byDay?'<div class="tsUnder"><label class="tsField" for="tsDay">@@rdDateColumn@@</label><select id="tsDay" data-pick="day"></select><small class="mu" id="tsDayNote"></small><div id="tsDayRows"></div></div>':""}</div>`;
@@ -629,6 +637,7 @@ function paintLoad(key,columns){
     });
   }
   paintKeys(key,columns);
+  paintGone(key);
   const day=region.querySelector("#tsDay");
   if(day){
     const names=columns.filter(c=>/^(date|timestamp)/.test(c.type)).map(c=>c.name);
@@ -649,6 +658,42 @@ function paintLoad(key,columns){
   }
   const note=region.querySelector('[data-note="group"]');
   if(note)note.textContent=groupText(n.c[3][1],columns);
+}
+const goneLimit=value=>value===true||/^\d+(\.\d+)?%$/.test(value)&&parseFloat(value)<=100;
+// Rows whose document, or key, the input no longer has. The share is a brake:
+// a run which would remove more of them than that stops instead.
+function paintGone(key){
+  const n=N[key], box=$("tsGone");
+  if(!box)return;
+  const docs=upstream(key).some(k=>N[k].t==="split");
+  // true, written by hand, means no brake: the same as 100.
+  const share=typeof n.removeMissing==="string"?n.removeMissing.replace("%",""):"100";
+  const stopped=n.record?.missing;
+  // Without replace_by the brake counts rows, also where they are pieces.
+  const counted=docs&&n.byGroup;
+  const state=JSON.stringify([!!n.removeMissing,docs,counted,stopped]);
+  if(box.dataset.state===state)return;
+  box.dataset.state=state;
+  box.className="tsGone";
+  box.innerHTML=`<label class="tsCheck"><input type="checkbox" data-gone ${n.removeMissing?"checked":""}>
+    <span>${docs?"@@tbGoneDocs@@":"@@tbGoneRows@@"}</span></label>`+(!n.removeMissing?"":
+    `<div class="tsUnder"><label class="tsLimit">@@tbGoneLimit@@<input data-limit inputmode="numeric" value="${esc(share)}">@@tbGoneLimitAfter@@</label></div>`)+
+    (!stopped?"":`<div class="tsBad" role="alert"><b>@@tbGoneStopped@@</b><br>${esc(fill(counted?"@@tbGoneCount@@":"@@tbGoneCountRows@@",
+      {total:num(stopped.total),gone:num(stopped.count),share:Math.round(stopped.count*100/stopped.total),limit:stopped.limit}))}
+      <ul>${stopped.names.map(name=>`<li>${esc(name)}</li>`).join("")}</ul>${esc(fill(counted?"@@tbGoneDo@@":"@@tbGoneDoRows@@",
+      {share:Math.ceil(stopped.count*100/stopped.total)}))}</div>`);
+  box.querySelector("[data-gone]").onchange=e=>{
+    n.removeMissing=e.target.checked?"20%":undefined;
+    stale();
+    paintGone(key);
+    box.querySelector("[data-gone]").focus();
+  };
+  const limit=box.querySelector("[data-limit]");
+  if(limit)limit.oninput=()=>{
+    n.removeMissing=limit.value.trim()+"%";
+    limit.toggleAttribute("aria-invalid",!goneLimit(n.removeMissing));
+    stale();
+  };
 }
 // Key and group columns are chosen from a list, never typed. A name the list
 // does not have, from an older job, stays on its chip and is marked.
@@ -743,6 +788,8 @@ addEventListener("DOMContentLoaded",()=>{
   stepProblems.load=(key,n)=>{
     const message=nameProblem(n.c[0][1]);
     if(message)return {selector:$("newName")?"#newName":'[data-c="0"]',message};
+    if(n.c[1][1]==="upsert"&&n.removeMissing&&!goneLimit(n.removeMissing))
+      return {selector:"[data-limit]",message:"@@tbGoneBadLimit@@"};
   };
   stepFields.load=(key,n)=>{
     const [schema,...rest]=n.c[0][1].split("."), empty=!n.c[0][1].trim()||n.c[0][1].endsWith(".");

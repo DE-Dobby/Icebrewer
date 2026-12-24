@@ -14,7 +14,7 @@ from test_vectors import JOB, calls  # noqa: F401 - the fake encoder
 # The editor runs apart from this process: its preview counts tokens without the model.
 NO_MODEL = (
     "from types import SimpleNamespace as N; from icebrewer import vectors; "
-    "vectors.tokenizer = lambda preview=False: N(encode=lambda t: N(ids=t))"
+    "vectors.tokenizer = lambda model, preview=False: N(encode=lambda t: N(ids=t))"
 )
 
 TYPES = [

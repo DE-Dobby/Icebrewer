@@ -40,7 +40,7 @@ from .i18n import (  # noqa: E402
     step_names,
     translate_error,
 )
-from .state import StoreError, state_path  # noqa: E402
+from .state import StoreError, existing, state_path  # noqa: E402
 
 
 def unusable_profile_file():
@@ -84,6 +84,7 @@ try:
         memory,
         notify,
         preview,
+        start,
         storage,
     )
 except Exception:
@@ -181,31 +182,20 @@ def command(args):
 def dispatch(args):
     root = args.root.resolve()
     cmd = args.command
+    # These may start a project; the others read or change one which is there.
+    if cmd not in ("init", "run", "apply", "ui") and not (
+        cmd == "connections" and args.action == "add"
+    ):
+        existing(root)
     if cmd == "init":
         root = (root / args.directory).resolve()
         root.mkdir(parents=True, exist_ok=True)
-        names = ("orders.csv", "orders.yaml")
         marker = state_path(root, "example")
         if marker.exists() or marker.is_symlink():
             raise FileExistsError("Example already initialized")
-        for name in names:
-            if (root / name).exists() or (root / name).is_symlink():
-                raise FileExistsError(f"Refusing to overwrite {name}")
-        examples = Path(__file__).parent / "examples"
-        if not examples.is_dir() and (examples.parents[1] / "pyproject.toml").is_file():
-            examples = examples.parents[1] / "examples"
-        for name in names:
-            data = (examples / name).read_bytes()
-            if args.elt and name == "orders.yaml":
-                from .pipeline import dump, parse
-
-                example = parse(data.decode())
-                example["collect"]["orders"] = dict(
-                    path="orders.csv", save_raw="raw.orders"
-                )
-                data = dump(example).encode()
-            with (root / name).open("xb") as out:
-                out.write(data)
+        names = start.create(
+            root, language(getattr(args, "lang", None)), elt=args.elt
+        )
         marker.parent.mkdir(exist_ok=True)
         marker.touch(exist_ok=False)
         return names
@@ -213,10 +203,52 @@ def dispatch(args):
         from .lineage import run
 
         return run(root, target(args.target), args.column, present=not args.json)
-    if cmd == "search":
-        from .vectors import search
+    if cmd in ("search", "ask", "eval", "reembed"):
+        from .connect import find_catalog
 
-        return search(storage.catalog(root), args.table, args.query, args.limit)
+        find_catalog(root)
+    if cmd == "reembed":
+        from .vectors import reembed
+
+        return reembed(root, args.table, args.model, args.yes)
+    if cmd == "search":
+        from .retrieval import search
+
+        with memory.monitor(root):
+            return search(
+                storage.catalog(root),
+                args.table,
+                args.query,
+                args.limit,
+                args.snapshot,
+            )
+    if cmd == "ask":
+        from .answers import ask
+
+        with memory.monitor(root):
+            return ask(
+                storage.catalog(root),
+                root,
+                args.table,
+                args.question,
+                args.limit,
+            )
+    if cmd == "eval":
+        from .evaluation import evaluate
+
+        with memory.monitor(root):
+            return evaluate(
+                storage.catalog(root),
+                args.table,
+                args.questions,
+                args.top,
+                args.snapshot,
+                args.against,
+            )
+    if cmd == "mcp":
+        from .mcp import serve
+
+        return serve(root, args.tables, args.lang)
     if cmd == "notify":
         return notify.test(args.name, "en")
     if cmd == "connections":
@@ -231,10 +263,10 @@ def dispatch(args):
             path is None
             and state_path(root, "example").is_file()
             and not jobs.listing(root)
-            and (root / "orders.yaml").is_file()
-            and (root / "orders.csv").is_file()
+            and (root / start.JOB).is_file()
+            and (root / start.FOLDER / "orders.csv").is_file()
         ):
-            path = root / "orders.yaml"
+            path = root / start.JOB
         path = path.resolve() if path else None
         if args.publish_port is not None:
             return serve(
@@ -382,6 +414,10 @@ def build_parser(t, machine=False):
         "run",
         "verify",
         "search",
+        "ask",
+        "eval",
+        "reembed",
+        "mcp",
         "connections",
         "test-connection",
         "ui",
@@ -398,8 +434,11 @@ def build_parser(t, machine=False):
         cmd.add_argument(
             "--root", type=Path, default=argparse.SUPPRESS, help=t["helpRoot"]
         )
-        cmd.add_argument("--json", action="store_true", help=t["helpJson"])
-        if op in ("ui", "run", "verify", "apply", "export"):
+        if op == "mcp":  # It speaks JSON and nothing else.
+            cmd.set_defaults(json=False)
+        else:
+            cmd.add_argument("--json", action="store_true", help=t["helpJson"])
+        if op in ("ui", "run", "verify", "apply", "export", "reembed"):
             cmd.add_argument("--memory", help=t["helpMemory"])
         if op == "export":
             cmd.add_argument("table", help=t["table"])
@@ -445,6 +484,31 @@ def build_parser(t, machine=False):
             cmd.add_argument("table", help=t["table"])
             cmd.add_argument("query", help=t["searchQuery"])
             cmd.add_argument("--limit", type=int, default=5, help=t["searchLimit"])
+            cmd.add_argument("--snapshot", help=t["snapshot"])
+        if op == "ask":
+            cmd.add_argument("table", help=t["table"])
+            cmd.add_argument("question", help=t["searchQuery"])
+            cmd.add_argument("--limit", type=int, default=5, help=t["searchLimit"])
+        if op == "eval":
+            cmd.add_argument("table", help=t["table"])
+            cmd.add_argument("questions", type=Path, help=t["evalFile"])
+            cmd.add_argument("--top", type=int, default=3, help=t["evalTop"])
+            cmd.add_argument("--snapshot", help=t["snapshot"])
+            cmd.add_argument("--against", help=t["evalAgainst"])
+        if op == "reembed":
+            cmd.epilog = (
+                t["helpExample"] + " icebrewer reembed help.documents --model accurate"
+            )
+            cmd.add_argument("table", help=t["table"])
+            cmd.add_argument(
+                "--model", choices=["accurate", "fast"], help=t["helpModel"]
+            )
+            cmd.add_argument("--yes", action="store_true", help=t["helpReembedYes"])
+        if op == "mcp":
+            cmd.epilog = (
+                t["helpExample"] + " icebrewer mcp help.documents --root /path/to/help"
+            )
+            cmd.add_argument("tables", nargs="+", help=t["mcpTables"])
         if op == "verify":
             cmd.add_argument("--against", type=target, help=t["helpAgainst"])
             cmd.add_argument("--key", help=t["mergeKeys"])
@@ -566,26 +630,21 @@ def _main():
             )
             # The saved limit too where the command is about to use it. The
             # editor starts anyway, since that is where it is changed.
-            if args.command in ("run", "verify", "export") or (
+            checked = ("run", "verify", "export", "search", "ask", "eval", "reembed")
+            if args.command in checked or (
                 given and args.command in ("ui", "apply")
             ):
                 try:
-                    memory.settings(args.root)
+                    memory.usable(args.root)
                 except StoreError:
                     raise
-                except ValueError as exc:
-                    if given:
-                        raise
-                    if args.command == "run":
+                except ValueError:
+                    if args.command == "run" and not given:
                         # Nobody may be watching, so the job still says it failed.
                         jobs.notify_not_started(
                             args.root.resolve(), target(args.target), args.date
                         )
-                    raise ValueError(
-                        "The memory limit saved in .icebrewer/memory.txt cannot be "
-                        "used. Delete the file, change the limit in the editor or "
-                        "pass --memory auto"
-                    ) from exc
+                    raise
             kept = os.getenv("ICEBREWER_KEEP_BYTES")
             if args.command in ("run", "ui") and kept is not None:
                 try:

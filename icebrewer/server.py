@@ -1,4 +1,5 @@
 import atexit
+import base64
 import html
 import importlib
 import json
@@ -19,6 +20,7 @@ from threading import Lock
 
 from . import (
     browse,
+    chosen as parts_chosen,
     connections,
     database,
     drafts,
@@ -32,6 +34,7 @@ from . import (
     resume as recovery,
     run_date,
     snapshots,
+    start,
     storage,
     versions,
 )
@@ -87,15 +90,33 @@ FRAGMENTS = (
     "conditions.html",
     "combine.html",
     "table-step.html",
+    "documents.html",
     "summary.html",
     "panel-done.html",
     "run-date-dialog.html",
     "run-date.html",
+    "parts.html",
     "tidy.html",
     "checks.html",
+    "kept.html",
+    "searchstart.html",
     "sql-step.html",
     "lineage.html",
+    "answer.html",
 )
+
+
+def translate_reasons(steps, lang):
+    """Say in the editor's language why documents could not be read."""
+    for item in (steps if isinstance(steps, dict) else {}).values():
+        # A step definition has a setting of the same name, which is text.
+        documents, left = item.get("documents"), item.get("unreadable")
+        for entry in [
+            *(documents or {}).get("list", ()),
+            *(left if isinstance(left, list) else ()),
+        ]:
+            if "reason" in entry:
+                entry["reason"] = translate_error(entry["reason"], lang)
 
 
 def localize_drafts(result, lang):
@@ -267,6 +288,9 @@ def short_failure(message, lang):
     labels = strings(lang)
     if message.startswith("No file for run date "):
         return labels["badFile"]
+    # A part may be named "3. Cancel", so the sentence is not cut at its dot.
+    if " in this file. Choose the parts" in message:
+        return labels["partsBrief"]
     if "File changed while reading:" in message:
         return labels["readChanged"]
     if match := re.search(r"Expected at least ([0-9]+) rows, found ([0-9]+)", message):
@@ -563,11 +587,24 @@ def registered_elsewhere(root, path, name, prior):
     return said.format(job=name, file=file, local=path.resolve())
 
 
+def job_folder(root, path, body):
+    """The folder from which the job of a request names its files."""
+    choice = body.get("job")
+    if isinstance(choice, str):
+        item = jobs.lookup(root, jobs.identifier(choice))
+        return Path(item["path"]).parent
+    # A job which is new, and an editor started without one, are at the root.
+    return path.parent if path else root
+
+
 def request(path, action, body, root=None, *, observed=None):
     root = root or path.parent
     name = None
     if action.startswith("draft_"):
         return drafts.request(root, action, body)
+    if action == "example":
+        start.create(root, language(body.get("lang")))
+        return {"file": start.JOB}
     if action == "busy":
         return {"busy": memory.busy()}
     if action == "snapshot_rows":
@@ -637,6 +674,20 @@ def request(path, action, body, root=None, *, observed=None):
         return browse.listing(
             root, *(str(body.get(k, "")) for k in ("folder", "path", "query"))
         )
+    if action in ("outline", "page-image", "read-parts", "part-files"):
+        with memory.monitor(root):
+            # A file is named as in the job, from its folder.
+            base = job_folder(root, path, body)
+            if action == "outline":
+                return parts_chosen.outline(base, body["path"])
+            if action == "read-parts":
+                return parts_chosen.read_parts(base, body["path"], body.get("choice"))
+            if action == "part-files":
+                return parts_chosen.part_files(base, body["path"])
+            picture = parts_chosen.page_image(
+                base, body["path"], body["page"], body["width"]
+            )
+            return {"png": base64.b64encode(picture).decode()}
     if action == "files":
         return project_listing(root, str(body.get("query", "")))
     if action == "register":
@@ -706,10 +757,78 @@ def request(path, action, body, root=None, *, observed=None):
             size = memory.parse(settings["saved"], settings["total_bytes"])
             settings["saved_bytes"] = size
         return settings
-    if action == "search":
-        from .vectors import search
+    if action == "vector_table":
+        from .vectors import held
 
-        return {"hits": search(storage.catalog(root), body["table"], body["query"])}
+        with memory.monitor(root):
+            return held(storage.catalog(root), body["table"])
+    if action == "search":
+        from .retrieval import search, terms
+
+        with memory.monitor(root):
+            cat = storage.catalog(root)
+            hits = search(cat, body["table"], body["query"])
+        # The page marks the words which the search counted.
+        words = [[word, whole] for whole, word in terms(body["query"])]
+        return {"hits": hits, "words": words}
+    if action == "ai":
+        from .answers import PRESETS, chosen, described
+
+        ai = chosen(root)
+        return {"ai": ai and described(ai), "presets": PRESETS}
+    if action == "ai_models":
+        from .answers import listed
+
+        return listed(root, body)
+    if action == "answer":
+        from .answers import respond
+
+        return respond(root, body)
+    if action == "answer_stop":
+        from .answers import stop
+
+        return stop(body)
+    if action == "eval":
+        from . import evaluation
+
+        with memory.monitor(root):
+            # The file of questions is named as in the job, from its folder.
+            return evaluation.trial(
+                storage.catalog(root),
+                body["table"],
+                body["questions"],
+                job_folder(root, path, body),
+                body.get("top"),
+            )
+    if action in ("keep", "keep_undo", "kept_list"):
+        from . import kept
+
+        # The list is named as in the job, from the job's folder.
+        folder = job_folder(root, path, body)
+        if action == "kept_list":
+            return kept.about(root, folder, body.get("file"), body.get("question"))
+        change = kept.keep if action == "keep" else kept.take_back
+        with memory.monitor(root):
+            return change(
+                root,
+                folder,
+                body.get("question"),
+                body.get("document"),
+                body.get("file"),
+            )
+    if action == "doc_folder":
+        from . import searchstart
+
+        return searchstart.folder(
+            root,
+            job_folder(root, path, body),
+            str(body.get("folder", "")),
+            str(body.get("table", "")),
+        )
+    if action == "ai_tools":
+        from . import searchstart
+
+        return searchstart.ai_tools(root, str(body["table"]))
     if action == "append-risk" and body.get("registered"):
         item = jobs.lookup(root, body["job"])
         if jobs.applied(item) != body.get("revision"):
@@ -1380,6 +1499,10 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             "/list",
             # The jobs table shows nothing until it has this, even mid-run.
             "/files",
+            "/outline",
+            "/page-image",
+            "/read-parts",
+            "/part-files",
             "/open",
             "/past",
             "/revision",
@@ -1392,7 +1515,15 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             "/tables",
             "/table",
             "/table_name",
+            "/vector_table",
             "/browse",
+            # An answer takes up to two minutes, and its stop must get through.
+            "/ai",
+            "/ai_models",
+            "/answer",
+            "/answer_stop",
+            "/doc_folder",
+            "/ai_tools",
         ):
             yield
             return
@@ -1625,6 +1756,8 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                     if self.path == "/connections"
                     else str(exc)
                 }
+                if missing := parts_chosen.missing_parts(exc):
+                    result["missing_parts"] = missing
             localize_drafts(result, self.language())
             if result.get("error") in drafts.ERROR_CODES or self.path == "/draft_get":
                 # Editor-localized codes and opaque typed input must round-trip.
@@ -1696,7 +1829,15 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             for item in [result, *result.get("results", {}).values()]:
                 if item.get("error"):
                     item["error"] = translate_error(item["error"], lang, names)
-            if self.path == "/connections" and result.get("failure"):
+            for steps in (
+                result.get("results"),
+                result.get("steps"),
+                result.get("targets"),
+                (result.get("last_load") or {}).get("steps"),
+                (result.get("run") or {}).get("steps"),
+            ):
+                translate_reasons(steps, lang)
+            if self.path in ("/connections", "/ai_models") and result.get("failure"):
                 result["failure"] = translate_error(result["failure"], lang)
             if self.path == "/verify":
                 for item in result.get("targets", {}).values():

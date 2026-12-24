@@ -86,6 +86,12 @@ def digest(data):
     return sha256(data).hexdigest() if data is not None else "missing"
 
 
+def existing(root):
+    """A mistyped --root is said as such, before anything is made there."""
+    if not os.path.isdir(root):
+        raise ValueError(f"This project folder does not exist: {root}")
+
+
 def state_path(root, *parts):
     # An unreadable folder would look empty, as if the job were unknown.
     folder = os.path.join(root, ".icebrewer")

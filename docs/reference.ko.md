@@ -48,12 +48,15 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
 
 | 명령 | 용도 |
 | --- | --- |
-| `init [--elt] [DIRECTORY]` | 주문 예제를 만들어요. |
+| `init [--elt] [DIRECTORY]` | 가게 매출 예제를 만들어요. |
 | `lineage TARGET [COLUMN]` | 실행하지 않고 열의 출처를 추적해요. |
 | `notify test NAME` | 테스트 알림을 보내요. |
 | `run [--memory MEMORY] TARGET [--date DATE] [--transform-only] [--resume] [--parallel PARALLEL] [--run-id RUN_ID] [--only]` | 파일이나 등록한 작업을 실행해요. |
 | `verify [--memory MEMORY] TARGET [--date DATE] [--against AGAINST] [--key KEY] [--tolerance TOLERANCE] [--sample SAMPLE]` | 적재하지 않고 작업이나 파일을 미리 확인해요. |
-| `search TABLE QUERY [--limit LIMIT]` | Iceberg 벡터 테이블을 검색해요. |
+| `search TABLE QUERY [--limit LIMIT] [--snapshot SNAPSHOT]` | Iceberg 벡터 테이블을 검색해요. |
+| `eval TABLE QUESTIONS [--top TOP] [--snapshot SNAPSHOT] [--against AGAINST]` | 검색이 맞는 문서를 찾는지 재요. |
+| `reembed [--memory MEMORY] TABLE [--model {accurate,fast}] [--yes]` | 테이블의 벡터를 다른 모델로 다시 만들어요. `--yes`가 없으면 조각 수만 알려 줘요. |
+| `mcp TABLES` | AI 도구에 표준 입출력으로 문서 검색을 제공해요. |
 | `connections {list,add,test,remove} [NAME] [--stdin] [--yes]` | 연결을 조회, 추가, 테스트, 삭제해요. |
 | `test-connection NAME` | 이름을 지정한 데이터베이스 연결을 확인해요. |
 | `ui [--memory MEMORY] [FILE] [--publish-port PUBLISH_PORT] [--port PORT]` | 작업 목록을 열거나 YAML 파일을 편집해요. |
@@ -75,11 +78,11 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
   `ICEBREWER_MEMORY`와 프로젝트에 저장한 [메모리 한도](guide.ko.md#메모리-한도)보다 우선해요.
 - `TARGET`은 `.yaml`이나 `.yml`로 끝나는 YAML 경로 또는 등록한 작업 ID예요. 상대 YAML
   경로는 `--root`를 써도 현재 폴더에서 시작해요. `icebrewer --root sub init` 뒤에 상위
-  폴더에서는 `icebrewer --root sub run sub/orders.yaml`로 실행해요.
+  폴더에서는 `icebrewer --root sub run sub/shop_sales.yaml`로 실행해요.
   `TABLE`은 `namespace.table`이에요. 대상 열 하나를 추적하려면 `namespace.table.column`을
   적어요. [열 리니지](lineage.ko.md)를 보세요.
 - `init`은 기본으로 현재 폴더를 써요. 상대 폴더는 `--root` 아래에서 찾아요. 파일을
-  덮어쓰지 않고 `orders.csv`와 `orders.yaml`을 만들어요.
+  덮어쓰지 않고 `shop_sales.yaml`과 `example/`의 예제 파일 셋을 만들어요.
   초기화한 폴더에서는 작업을 등록하기 전까지 `ui`가 이 예제를 열어요. 기본 포트는
   8765예요. 빈 포트를 쓰려면 `--port 0`을 지정해요.
 - `apply`와 편집기의 **작업 저장**은 검사를 통과한 파일을 등록해요. 명령줄에서 YAML
@@ -103,7 +106,10 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
 - CSV 옵션 `delimiter`, `encoding`, `header`, `types`.
 - 변환 `dedupe`, `embed`, `filter`, `group_by`, `join`, `split`, `sql`, `union`.
 - 적재 방식 `append`, `create`, `overwrite`, `upsert`, `replace_date`.
-- 검사 `unique`, `min_rows`, `not_null`, `values`, `range`, `exists_in`.
+- 검사 `unique`, `min_rows`, `not_null`, `values`, `range`, `exists_in`, `search`.
+- `search: {questions: questions.csv, top: 3, min: 3}`는 질문 목록 중 `min`개 이상이
+  `top`위 안에서 맞는 문서를 찾지 못하면 적재를 멈춰요. [검색 재기](vectors.ko.md#검색-재기)를
+  보세요.
 - 단계에서 `columns`나 `skip`으로 [열을 바꿀](#열을-바꾸는-변환-단계) 수 있어요.
 
 ```yaml
@@ -138,7 +144,7 @@ YAML 파일 기준의 상대 경로를 적거나, `path`, CSV 옵션, 선택 항
 가진 호환되는 테이블을 바꾸려면 그 실행에만 `only_new: false`와 함께
 `overwrite_raw: true`를 지정하고 끝나면 `overwrite_raw`를 지우세요. 변환은 게시한 테이블
 전체를 읽어요(`read: all`). `init --elt`로 예제를 만들고
-`run orders.yaml --transform-only`로 저장한 스냅샷을 사용해요.
+`run shop_sales.yaml --transform-only`로 저장한 스냅샷을 사용해요.
 추가, 재시도, 덮어쓰기는 [ETL과 ELT](elt.ko.md)를 보세요.
 Iceberg에는 `table`과 선택 항목 `snapshot`을 써요. 데이터베이스 원본에는 `connection`과
 `table`이나 `query` 중 하나가 필요하고 `row_limit`은 선택이에요.
@@ -147,7 +153,8 @@ Iceberg에는 `table`과 선택 항목 `snapshot`을 써요. 데이터베이스 
 ### Transform
 
 단계마다 작업 하나를 골라요. `filter`(조건), `dedupe`(열이나 목록), `split`(크기와 선택
-항목 `overlap`), `embed`(열)는 `from`에 입력 ID를 적어요. `sql`에는 관계 이름으로 쓸 ID
+항목 `overlap`, [`cite`](vectors.ko.md#조각이-어디에서-왔는지)), `embed`(열)는 `from`에 입력 ID를 적어요. `split`은 문장을 500자까지, 크기가 더
+크면 그 길이까지 자르지 않고, 더 긴 문장은 잘라요. `sql`에는 관계 이름으로 쓸 ID
 하나나 목록을 적어요. `group_by`에는 묶는 식과, 이름에 SQL 식을 대응시킨 `metrics`를
 적어요. 전체 합계는 빈 문자열로 둬요.
 
@@ -219,7 +226,8 @@ DataFusion은 `date_trunc`를 1677년부터 2262년까지만 다루는 나노초
 테이블이어야 하고, overwrite는 내용을 바꿔요. `replace_date`는 `date_column`을 받아
 [기준일자](#기준일자)의 행만 바꿔요. 여러 새 파일에 같은 키가 있으면
 [SQL로 최신 버전을 고르세요](upsert.ko.md). [upsert](upsert.ko.md)는 `key`(열 하나나 목록)를
-쓰고, 묶음을 통째로 바꿀 때는 `replace_by`를 적어요. [품질 규칙](guide.ko.md#행-수와-검사)은
+쓰고, 묶음을 통째로 바꿀 때는 `replace_by`를, 입력에서 사라진 행을 지울 때는
+[`remove_missing`](upsert.ko.md#없어진-행-지우기)을 적어요. [품질 규칙](guide.ko.md#행-수와-검사)은
 `check` 아래에 적어요. 준비한 결과가 통과해야 게시해요. 어느 행에도 값이 없는 열은 어떤
 타입으로 들어오든 테이블 열의 타입을 따라요. `required`와 키 검사는 그대로 해요. 새
 테이블은 그 타입을 알 수 없으니 `types`나 `columns`를 지정하거나 그 열을 빼 주세요.
@@ -259,8 +267,9 @@ serve:
 ISO 형식의 날짜나 시각이어야 해요. `timestamptz`로 바꿀 문자열에는 `Z`나 오프셋이
 있어야 하고 `timestamp`로 바꿀 문자열에는 없어야 해요. float는 가장 짧은 십진
 표기를 거쳐 decimal이 돼요. 오류에는 열, 타입, 값 하나를 보여 주고 실행 기록과
-알림에는 오류 종류만 남겨요. UTC가 아닌 시간대의 열은
-`type: timestamptz`가 필요해요. `required: true`는 필수 열을 만들고, NULL이 있으면 게시하기 전에
+알림에는 오류 종류만 남겨요. `remove_missing`이 멈춘 경우만 예외로, 실행
+기록에 없어질 항목의 이름을 다섯 개까지 남겨요. 시간대가 있는 열은 `timestamptz`로 적재해요.
+시각은 그대로이고 시간대 이름은 남지 않아요. `required: true`는 필수 열을 만들고, NULL이 있으면 게시하기 전에
 적재를 멈춰요.
 
 이미 있는 테이블은 열, 타입, 필수 여부를 그대로 써요. `type`이 다르면 오류이고

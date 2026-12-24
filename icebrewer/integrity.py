@@ -2,17 +2,27 @@
 
 import json
 import math
+import re
 import sys
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
+from zoneinfo import available_timezones
 
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from . import combine, memory, run_date, snapshots
+from . import combine, evaluation, memory, run_date, snapshots
 
-RULES = ("unique", "min_rows", "not_null", "values", "range", "exists_in")
+RULES = (
+    "unique",
+    "min_rows",
+    "not_null",
+    "values",
+    "range",
+    "exists_in",
+    "search",
+)
 
 
 class Written(float):
@@ -213,6 +223,9 @@ class References:
         self.targets = {s["table"] for s in steps.values() if s["type"] == "load"}
         self.cache = {}
         self.sources = sources
+        # The folder of the job file, and whether vectors are only made later.
+        self.base = None
+        self.later = False
 
     def get(self, ref):
         if not isinstance(ref, str) or ref.count(".") != 2:
@@ -233,16 +246,49 @@ class References:
         return self.cache[name][key]
 
 
+def day(v):
+    """The day a check names for a date or timestamp column."""
+    if v == "$run_date":
+        bound = run_date.current()
+        if not bound:
+            raise ValueError(f"$run_date {run_date.NEEDS_RULE}")
+        return bound.date
+    if type(v) is date:  # An unquoted date in the YAML. A date and time is not one.
+        return v
+    if isinstance(v, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", v):
+        try:
+            return date.fromisoformat(v)
+        except ValueError:
+            pass
+    raise ValueError(f"Expected a date such as 2026-01-31 or $run_date, got {v}")
+
+
+def day_span(v, t):
+    """``[start, end)`` of that day in a timestamp column, as for the run date.
+
+    The last day of the calendar stands for "no end", so its end is None.
+    """
+    bound = run_date.current()
+    name = bound.timezone if bound else t.tz if t.tz in available_timezones() else "UTC"
+    found = day(v)
+    last = found == date.max
+    # The last day has no next midnight: its own is where the day before ends.
+    one = run_date.Bound(found - timedelta(1) if last else found, name)
+    start, end = (pa.scalar(x, type=t) for x in one.range(bool(t.tz)))
+    return (end, None) if last else (start, end)
+
+
 def literal(v, t, column):
     if pa.types.is_date(t):
-        if v != "$run_date":
+        try:
+            return pa.scalar(day(v), type=t)
+        except ValueError:
+            # What $run_date still needs is said by day() itself.
+            if v == "$run_date":
+                raise
             raise ValueError(
-                f"Column {column} is a date, which is checked with $run_date only, got {shown(v)}"
-            )
-        day = run_date.current()
-        if not day:
-            raise ValueError(f"$run_date {run_date.NEEDS_RULE}")
-        return pa.scalar(day.date, type=t)
+                f"Column {column}: Expected a date such as 2026-01-31 or $run_date, got {shown(v)}"
+            ) from None
     if pa.types.is_boolean(t):
         if type(v) is not bool:
             raise ValueError(
@@ -325,18 +371,18 @@ def bad_mask(kind, col, arg, refs, column=""):
     # A column without a value has no type, and nothing in it to refuse.
     if pa.types.is_null(t):
         return pa.chunked_array([pa.repeat(False, len(col))], pa.bool_())
+    timed = pa.types.is_timestamp(t)
     if exact(t) and kind in ("range", "values") and isinstance(arg, list):
         arg = [written(v) for v in arg]
     if kind == "range":
-        # A date column has a range only up to or from the run date.
-        dated = pa.types.is_date(t) and isinstance(arg, list) and "$run_date" in arg
         if not (
-            dated
+            timed
+            or pa.types.is_date(t)
             or pa.types.is_integer(t)
             or pa.types.is_floating(t)
             or pa.types.is_decimal(t)
         ):
-            raise ValueError(f"range requires a numeric column, got {t}")
+            raise ValueError(f"range requires a numeric or date column, got {t}")
         if not isinstance(arg, list) or len(arg) != 2:
             raise ValueError("Expected [minimum, maximum]")
         mask = pc.is_nan(col) if pa.types.is_floating(t) else pc.is_null(col)
@@ -354,20 +400,31 @@ def bad_mask(kind, col, arg, refs, column=""):
         if exact(t):
             lo, hi = fitted(lo, t, ROUND_CEILING), fitted(hi, t, ROUND_FLOOR)
         if lo is not None:
-            mask = pc.or_(mask, pc.less(col, literal(lo, t, column)))
+            first = day_span(lo, t)[0] if timed else literal(lo, t, column)
+            mask = pc.or_(mask, pc.less(col, first))
         if hi is not None:
-            mask = pc.or_(mask, pc.greater(col, literal(hi, t, column)))
-        if (
-            not exact(t)
-            and lo is not None
-            and hi is not None
-            and literal(hi, t, column).as_py() < literal(lo, t, column).as_py()
-        ):
-            raise ValueError("Reversed range")
+            # A day includes every time in it.
+            if not timed:
+                mask = pc.or_(mask, pc.greater(col, literal(hi, t, column)))
+            elif (end := day_span(hi, t)[1]) is not None:
+                mask = pc.or_(mask, pc.greater_equal(col, end))
+        if not exact(t) and lo is not None and hi is not None:
+            value = day if timed else lambda v: literal(v, t, column).as_py()
+            if value(hi) < value(lo):
+                raise ValueError("Reversed range")
     else:
         if kind == "values":
             if not isinstance(arg, list) or not arg:
                 raise ValueError("Expected allowed values")
+            if timed:
+                inside = pa.scalar(False)
+                for v in arg:
+                    start, end = day_span(v, t)
+                    this = pc.greater_equal(col, start)
+                    if end is not None:
+                        this = pc.and_(this, pc.less(col, end))
+                    inside = pc.or_(this, inside)
+                return pc.fill_null(pc.and_(col.is_valid(), pc.invert(inside)), False)
             # One which the type cannot hold is no value of the column.
             arg = [v for v in arg if not beyond(v, t)]
             if exact(t):
@@ -471,6 +528,13 @@ def evaluate(rule, full, new, refs, planning=False):
                 if not planning and len(full) < arg:
                     raise ValueError(f"Expected at least {arg} rows, found {len(full)}")
                 return
+            if kind == "search":
+                # Previews make no vectors, so nothing can be searched yet.
+                later = planning or refs.later
+                evaluation.check(item, arg, full, refs.base, later)
+                if later:
+                    item["later"] = True
+                return
             if not cols or not all(isinstance(c, str) and c for c in cols):
                 raise ValueError(f"{kind} must name a column")
             for c in cols:
@@ -497,6 +561,8 @@ def evaluate(rule, full, new, refs, planning=False):
                     existing_examples=examples,
                 )
                 raise ValueError(f"{reason}: {', '.join(cols)}")
+        except memory.LimitExceeded:
+            raise
         except (ValueError, KeyError, TypeError, OverflowError) as e:
             item.update(ok=False, error=str(e))
 
@@ -504,7 +570,7 @@ def evaluate(rule, full, new, refs, planning=False):
         if kind not in rule:
             continue
         arg = rule[kind]
-        if kind == "min_rows":
+        if kind in ("min_rows", "search"):
             check(kind, [], arg)
         elif kind == "unique":
             check(kind, arg if isinstance(arg, list) else [arg], None)

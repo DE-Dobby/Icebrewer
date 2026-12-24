@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .state import sqlite_store, state_path, utf8_text
-from . import engine, files
+from . import chosen, engine, files
 from .schema import check_schema
 from .pipeline import compile_graph, parse, require
 
@@ -107,7 +107,11 @@ def replay(baseline, original, steps, key, data, base, cat, sample=None):
             case "split":
                 from .documents import split
 
-                values[k] = split(values[deps[0]], s)
+                values[k] = split(
+                    values[deps[0]],
+                    dict(s, _parts=chosen.of_step(previous, k)),
+                    base,
+                )
             case "embed":
                 from .vectors import embed
 

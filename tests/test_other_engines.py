@@ -4,7 +4,8 @@ import json
 import os
 import subprocess
 import sys
-from datetime import date
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -35,8 +36,8 @@ from icebrewer import (
     pipeline,
     preview,
     run_date,
+    retrieval,
     storage,
-    vectors,
 )
 
 
@@ -211,6 +212,30 @@ def test_unsigned_numbers_in_lists_and_structs_keep_their_values(
     storage.load(cat, step, data, "run", {}, lambda *_: None)
     (row,) = cat.load_table("sales.orders").scan().to_arrow().to_pylist()
     assert (row["l"], row["s"], row["m"]) == ([large], {"a": large}, [("k", large)])
+
+
+@pytest.mark.parametrize("mode", ["append", "upsert"])
+def test_zones_and_narrow_decimals_load_without_being_told(
+    tmp_path, monkeypatch, mode
+):
+    monkeypatch.setenv("ICEBREWER_CATALOG", "local")
+    cat = storage.catalog(tmp_path)
+    moment = datetime(2026, 12, 24, 1, tzinfo=timezone.utc)
+    data = pa.table(
+        {
+            "id": [1],
+            "ts": pa.array([moment], pa.timestamp("us", "Asia/Seoul")),
+            "d32": pa.array([Decimal("1.25")], pa.decimal32(5, 2)),
+            "d64": pa.array([Decimal("2.5")], pa.decimal64(12, 1)),
+        }
+    )
+    step = dict(table="sales.orders", mode=mode, key="id")
+    for run in ("first", "second"):
+        storage.load(cat, step, data, run, {}, lambda *_: None)
+    rows = cat.load_table("sales.orders").scan().to_arrow().to_pylist()
+    assert len(rows) == (2 if mode == "append" else 1)
+    assert rows[0]["ts"] == moment
+    assert (rows[0]["d32"], rows[0]["d64"]) == (Decimal("1.25"), Decimal("2.5"))
 
 
 @pytest.mark.parametrize("mode", ["append", "upsert"])
@@ -394,7 +419,7 @@ def test_every_reader_names_the_table_of_a_missing_file(
         elif reader == "export":
             export.export_file(tmp_path, "s.src", tmp_path / "x.csv")
         elif reader == "search":
-            vectors.search(cat, "s.src", "words")
+            retrieval.search(cat, "s.src", "words")
         else:
             report = preview.verify(doc, tmp_path, tmp_path)
             raise FileNotFoundError(" ".join(report["errors"]))

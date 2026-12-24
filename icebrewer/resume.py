@@ -15,7 +15,7 @@ from uuid import uuid4
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from . import files, storage
+from . import evaluation, files, storage
 from .state import state_path
 
 TTL = 7 * 86400
@@ -129,7 +129,7 @@ def undelivered(entry):
 def lookup(state, steps, needed, root, cat=None):
     """Resolve only earlier attempts. Never share reads between running steps."""
     used = set().union(
-        *(files.ancestors(steps, k) for k in loaded_steps(state, steps))
+        *(files.ancestors(steps, k) for k in loaded_steps(state, steps, root))
     )
     prior = []
     for r in state["receipts"]:
@@ -205,8 +205,14 @@ def in_order(step):
     return {**step, **found} if found else step
 
 
-def signature(steps, k):
+def signature(steps, k, base=None):
     branch = {a: steps[a] for a in files.ancestors(steps, k)}
+    # Other questions are another check. They are named from the job's folder.
+    for a, step in branch.items():
+        if "search" in step:
+            path = evaluation.listed(base, step["search"]["questions"])
+            rule = dict(step["search"], sha256=evaluation.digest(path))
+            branch[a] = dict(step, search=rule)
     # Table options act only when a table is created, so a loaded target
     # stays loaded when they change.
     display = {
@@ -237,14 +243,14 @@ def signature(steps, k):
     return digest(branch)
 
 
-def loaded_steps(state, steps):
+def loaded_steps(state, steps, base):
     by_table = {name: key for key, name in targets(steps).items()}
     loaded = {}
     for old, rows in state["loaded"].items():
         key = by_table.get(state["targets"][old])
         if key is None:
             raise ValueError("upstream_changed")
-        if state["signatures"][old] != signature(steps, key):
+        if state["signatures"][old] != signature(steps, key, base):
             raise ValueError("upstream_changed")
         loaded[key] = rows
     return loaded
@@ -260,7 +266,7 @@ def required(steps, loaded):
     )
 
 
-def create(steps, transform_only):
+def create(steps, transform_only, base):
     return dict(
         created=time.time(),
         transform_only=transform_only,
@@ -268,7 +274,7 @@ def create(steps, transform_only):
         receipts=[],
         loaded={},
         targets=targets(steps),
-        signatures={k: signature(steps, k) for k in steps},
+        signatures={k: signature(steps, k, base) for k in steps},
     )
 
 
@@ -399,7 +405,7 @@ def reason(root, state, steps=None, source_root=None, *, replay=None, cat=None):
     inputs = state["inputs"]
     if steps is not None:
         try:
-            loaded = loaded_steps(state, steps)
+            loaded = loaded_steps(state, steps, source_root)
         except ValueError:
             return "upstream_changed"
         needed = required(steps, loaded)
@@ -492,7 +498,7 @@ class Journal:
         state = self.state
         reconcile(cat, state, run_id)
         state.pop("uncertain", None)
-        loaded = loaded_steps(state, self.steps)
+        loaded = loaded_steps(state, self.steps, self.source_root)
         if time.time() - state["created"] > TTL:
             self.prune()
             raise ValueError("expired")
@@ -503,7 +509,9 @@ class Journal:
         state.update(
             loaded=loaded,
             targets=targets(self.steps),
-            signatures={k: signature(self.steps, k) for k in self.steps},
+            signatures={
+                k: signature(self.steps, k, self.source_root) for k in self.steps
+            },
         )
         self.save()
         if not state["targets"]:

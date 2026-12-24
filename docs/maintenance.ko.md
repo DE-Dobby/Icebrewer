@@ -76,7 +76,7 @@ Docker 이미지를 삭제해도 마운트한 호스트 폴더는 남아요. 두
 - [저장한 원본 테이블](elt.ko.md)은 이후 단계가 실패해도 해당 카탈로그에 남아요.
   [내보낸 파일](export.ko.md)은 저장하거나 다운로드한 경로에 남아요.
   백업과 보관 계획에 이 데이터도 포함하세요.
-- YAML과 입력 파일. `init`으로 만든 `orders.yaml`과 `orders.csv`도 남아요.
+- YAML과 입력 파일. `init`이나 **예제로 시작**으로 만든 `shop_sales.yaml`과 `example/`도 남아요.
 - 프로젝트 루트(현재 폴더 또는 `--root`)의 `.icebrewer/`에는 `jobs.db`(작업과 실행 기록),
   `locks/`, 예제 표시 파일 `example`, 저장한 메모리 설정 `memory.txt`가 있을 수 있어요.
   로컬 카탈로그를 쓰면 `catalog.db`와 데이터 및 메타데이터가 담긴 `<namespace>/<table>/`도 있어요.

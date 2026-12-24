@@ -136,7 +136,7 @@ def unviewed(table):
     return table
 
 
-def compare(old, new, mode, key=None, tolerance=0, group=None):
+def compare(old, new, mode, key=None, tolerance=0, group=None, missing=False):
     if not math.isfinite(tolerance) or tolerance < 0:
         raise ValueError("Expected a finite non-negative tolerance")
     keys = [key] if isinstance(key, str) else key
@@ -182,7 +182,7 @@ def compare(old, new, mode, key=None, tolerance=0, group=None):
                 side.pop("vector", None)
         return result
     removed = len(old) - len(left)
-    if mode == "upsert":
+    if mode == "upsert" and not missing:
         removed = 0
         if group:
             selected = pc.is_in(

@@ -25,7 +25,7 @@ Icebrewer는 클러스터를 운영하지 않고 파일이나 데이터베이스
 들어가는 데이터를 혼자 다루는 분석가와 엔지니어에게 잘 맞아요. 변환은 DataFusion이,
 테이블 쓰기는 PyIceberg가 맡아요.
 
-0.1.1은 알파 버전이에요. 0.x 버전 사이에는 명령줄 옵션, 출력 형식, 편집기와 동작이 바뀔 수 있지만
+0.2.0은 알파 버전이에요. 0.x 버전 사이에는 명령줄 옵션, 출력 형식, 편집기와 동작이 바뀔 수 있지만
 버전 1 YAML은 계속 읽어요([호환성](docs/maintenance.ko.md)).
 [GitHub 이슈](https://github.com/DE-Dobby/Icebrewer/issues/new/choose)로 의견을 보내 주세요.
 
@@ -36,6 +36,7 @@ Icebrewer는 클러스터를 운영하지 않고 파일이나 데이터베이스
 - 게시하기 전에 검사해요. 검사를 통과하지 못한 테이블은 바뀌지 않아요.
 - 적재 전에 바뀔 행을 미리 보고 열이 어느 원본에서 왔는지 추적해요.
 - 실패한 실행을 이어서 실행하고, 스냅샷 기록을 살펴보고 이전 시점으로 되돌려요.
+- 내 컴퓨터의 모델로 [문서를 검색](docs/vectors.ko.md)해요. AI 도구에서도 검색해요(실험 단계).
 
 ## 설치하기
 
@@ -67,82 +68,105 @@ GitHub에서 설치할 때는 `uv tool install "icebrewer[postgres,mysql,s3] @ g
 export ICEBREWER_CATALOG=local
 icebrewer init my-pipeline
 cd my-pipeline
-icebrewer verify orders.yaml
-icebrewer run orders.yaml
-icebrewer history sales.orders
+icebrewer verify shop_sales.yaml
+icebrewer run shop_sales.yaml
+icebrewer history demo.order_lines
 ```
 
-마지막 줄을 실행하면 두 행이 담긴 스냅샷 하나가 보여요.
-편집기에서도 방금 실행한 [orders.yaml](examples/orders.yaml)을 그대로 열 수 있어요.
+`init`은 [작은 샘플 파일 세 개](examples/start/)를 `example/` 폴더에 두고 작업 파일
+`shop_sales.yaml`을 만들어요. 마지막 줄을 실행하면 42행이 담긴 스냅샷 하나가 보여요.
+편집기에서도 같은 파일을 열어요. 작업 목록이 비어 있으면 **예제로 시작**을 눌러 같은 파일을 만들 수도 있어요.
 
 ```sh
 icebrewer ui --port 0
 ```
 
-터미널에 나온 주소를 브라우저에서 열어 보세요. **sales.orders**를 누르면
-1번과 3번 주문을 담은 스냅샷이 보여요. 다시 **Run**(실행)을 눌러도 두 주문은 그대로예요. 파일을 고치기 전에 터미널에서 Ctrl+C로 서버를 꺼 주세요.
+터미널에 나온 주소를 브라우저에서 열어 보세요. **demo.order_lines**를 누르면 스냅샷이 보여요.
+같은 입력으로 다시 **Run**(실행)을 눌러도 행은 그대로예요. 파일을 고치기 전에 터미널에서 Ctrl+C로 서버를 꺼 주세요.
 
 기본 언어는 영어예요. 명령에 `--lang ko`를 붙이거나 `export ICEBREWER_LANG=ko`를 실행하면 한국어로 볼 수 있어요.
+`init`에 `--lang ko`를 붙이면 작업과 단계 이름도 한국어로 만들어요.
 처음부터 한국어로 열려면 `icebrewer ui --lang ko`를 실행하세요. 편집기에서는 **⚙ → Language**를, 작업 목록에서는 **Settings → English → Korean**을 누르세요. 브라우저가 선택을 기억해요.
 
 ## 내리기 · 주문을 읽고 걸러 내요
 
-2번 주문은 어디 갔을까요? CSV에는 세 건이 있지만
-`orders.yaml`의 SQL에서 금액이 0원보다 큰 주문만 남겨요.
+왜 42행일까요? `example/orders.csv`에는 주문이 48건 있고, 작업은 결제된 주문만 남겨요.
+그다음 주문마다 회원과 상품 정보를 붙여요.
 
 ```yaml
 collect:
-  orders: orders.csv
+  orders: example/orders.csv
+  members: example/members.json
+  products: example/products.csv
 transform:
   paid:
     from: orders
-    sql: SELECT * FROM orders WHERE amount > 0
+    filter: status = 'paid'
+  with_members:
+    join: [paid, members]
+    by: member_id
+    how: left
+  order_lines:
+    join: [with_members, products]
+    by: product_id
+    how: left
+  category_totals:
+    from: order_lines
+    group_by: category
+    metrics:
+      quantity: CAST(sum(quantity) AS BIGINT)
+      amount: CAST(sum(quantity * unit_price) AS BIGINT)
 ```
 
-DataFusion에서 SQL을 실행할 때는 입력 단계 이름을 테이블 이름으로 써요.
-[두 파일을 조인](docs/combine.ko.md)하거나 Iceberg 스냅샷을 읽을 수도 있어요.
+같은 행으로 분류별 합계 테이블 `demo.sales`도 만들어요.
+[SQL을 직접 쓰거나](docs/combine.ko.md) Iceberg 스냅샷을 읽을 수도 있어요.
 
 ## 맛보기 · 바뀔 내용을 미리 봐요
 
-적재하기 전에 바뀔 내용을 봐요. `orders.csv`에서 1번 주문의 금액을 10에서 15로 고치고
-맨 아래에 `4,40`을 한 줄 추가해요. `orders.yaml`의 기존 `serve` 설정은 같은 번호의 주문을 갱신하고 새 주문을 추가해요.
+적재하기 전에 바뀔 내용을 봐요. `example/orders.csv`에서 1001번 주문의 수량을 3에서 5로 고치고
+맨 아래에 `1049,2026-12-01,M01,P01,2,paid`를 한 줄 추가해요.
+`shop_sales.yaml`의 `serve` 설정은 번호가 같은 주문을 갱신하고 새 주문을 추가해요.
 
 ```yaml
 serve:
-  sales.orders:
-    from: paid
+  demo.order_lines:
+    from: order_lines
     mode: upsert
-    key: id
+    key: order_id
     check:
       title: Check order IDs
-      unique: id
-      min_rows: 2
+      unique: order_id
+      min_rows: 1
+  demo.sales:
+    from: category_totals
+    mode: overwrite
 ```
 
 ```sh
-icebrewer verify orders.yaml
-icebrewer lineage orders.yaml sales.orders.amount
+icebrewer verify shop_sales.yaml
+icebrewer lineage shop_sales.yaml demo.sales.amount
 ```
 
-한 건은 바뀌고 한 건은 새로 들어와요. 나머지 한 건은 그대로예요.
-주문 번호가 겹치지 않는지, 행이 두 개 이상인지도 확인해요.
+한 건은 바뀌고 한 건은 새로 들어와요. 나머지 41건은 그대로예요.
+주문 번호가 겹치지 않는지, 행이 하나 이상인지도 확인해요.
 아직 테이블에는 아무것도 쓰지 않았어요.
 
 `icebrewer ui --port 0`을 다시 실행하고 터미널에 나온 주소를 여세요.
-**Order import** 편집 화면이 바로 열려요. **Preview**(미리 보기)를 누르고
-**Column changes and samples**(열 변경 및 예시)를 펼치면 금액을 비교할 수 있어요.
-미리 보기를 닫고 **sales.orders**를 누르세요. **Column lineage**(열의 출처)에서
+**Jobs**(작업 목록)가 보이면 **Shop sales**를 누르세요. 편집기에서 실행한 적이 있으면 목록부터 열려요.
+**Preview**(미리 보기)를 누르고
+**Column changes and samples**(열 변경 및 예시)를 펼치면 값을 비교할 수 있어요.
+미리 보기를 닫고 **demo.sales**를 누르세요. **Column lineage**(열의 출처)에서
 `amount`를 고르면 금액이 어느 파일에서 왔는지 알 수 있어요. Ctrl+C로 서버를 꺼 주세요.
 
 ## 담기 · 적재하고 이전 상태로 되돌려요
 
 ```sh
-icebrewer run orders.yaml
-icebrewer history sales.orders
+icebrewer run shop_sales.yaml
+icebrewer history demo.order_lines
 icebrewer ui --port 0
 ```
 
-새 스냅샷에는 주문이 세 건 있어요. 터미널에 나온 주소를 열어 보세요. 다시 두 건으로 돌아가려면 **sales.orders**의
+새 스냅샷에는 43행이 있어요. 터미널에 나온 주소를 열고, 작업 목록이 보이면 **Shop sales**를 누르세요. 다시 42행으로 돌아가려면 **demo.order_lines**의
 **Snapshot**(스냅샷) 탭에서 이전 시점을 고르고 **Restore snapshot**(이 시점으로 되돌리기) 버튼을 눌러요.
 다 봤으면 Ctrl+C로 서버를 꺼 주세요. 나중에 복원하려면 스냅샷 기록을 남겨 두세요.
 
@@ -150,7 +174,7 @@ icebrewer ui --port 0
 
 각 테이블은 검사를 통과하면 바로 게시돼요. 실패한 단계의 하위 단계만 차단되고,
 일부 테이블만 적재한 실행은 `partial`로 끝나요. 실패한 단계를 고친 뒤
-`icebrewer run daily --resume`을 실행하면 같은 실행 ID로 남은 테이블을 마저 처리해요.
+`icebrewer run shop_sales.yaml --resume`을 실행하면 같은 실행 ID로 남은 테이블을 마저 처리해요.
 처음부터 실행하기 전에 게시된 테이블을 확인하세요. 추가 모드에서는 같은 행이 두 번 들어갈 수 있어요.
 [이전 결과를 다시 쓰는 조건, 입력 변경, 동시 실행](docs/guide.ko.md#실패한-실행-이어서-실행하기)은 사용 안내에 있어요.
 
@@ -172,7 +196,7 @@ icebrewer ui --port 0
 - [REST 카탈로그](docs/catalog.ko.md)에 게시하는 동안 다른 도구로 되돌리기. 마지막 반영 사이에
   다른 작업이 데이터를 썼다가 되돌리면 변경을 감지하지 못할 수 있어요.
 
-[문서 벡터 검색](docs/vectors.ko.md), [S3](docs/formats.ko.md),
+[문서 검색](docs/vectors.ko.md), [S3](docs/formats.ko.md),
 [실행 알림](docs/notify.ko.md)은 실험 단계예요. CLI와 편집기는 ONNX Runtime과
 Hugging Face Hub의 사용 통계 전송을 꺼요. [네트워크 연결, 업그레이드, 삭제와 0.x 호환성](docs/maintenance.ko.md)도 확인해 주세요.
 
@@ -187,7 +211,7 @@ Hugging Face Hub의 사용 통계 전송을 꺼요. [네트워크 연결, 업그
 더 읽을 안내: [ETL과 ELT](docs/elt.ko.md) · [테이블 내보내기](docs/export.ko.md) ·
 [연결](docs/connections.ko.md) · [Docker](docs/docker.ko.md) ·
 [키로 갱신·추가하기](docs/upsert.ko.md) · [열의 출처](docs/lineage.ko.md) ·
-[PostgreSQL과 MySQL](docs/database.ko.md)
+[PostgreSQL과 MySQL](docs/database.ko.md) · [문서 검색](docs/vectors.ko.md)
 
 ## 라이선스와 상표
 

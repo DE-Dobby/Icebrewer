@@ -127,7 +127,9 @@ def test_the_memory_limit_stops_a_lookup_and_is_said(tmp_path):
     # Below what this process holds already, so that the first read stops.
     with memory.override("1MB"):
         stopped = describe(tmp_path, steps, "rows")
-    assert stopped["error"].startswith("Memory limit 1000000 bytes reached at rows")
+    assert stopped["error"].startswith(
+        "Memory limit 1000000 bytes reached outside a job at rows"
+    )
     said = translate_error(stopped["error"], "ko")
     assert "메모리 한도" in said and "rows" in said
     # Nothing is left behind for the next one.

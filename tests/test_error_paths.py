@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from icebrewer import files, jobs, notify
+from icebrewer import files, jobs, notify, server
 
 
 @pytest.mark.parametrize(
@@ -20,6 +20,14 @@ def test_a_file_which_cannot_be_read_is_named_within_the_project(
         files.read(dict(type="file", path=name), tmp_path, lambda step: None)
     assert str(error.value).startswith(f"{name}: ")
     assert str(tmp_path) not in str(error.value).split(": ")[0]
+
+
+def test_a_chosen_part_with_a_dot_is_not_cut_on_the_card():
+    message = (
+        "docs/b.docx: Cannot find Terms > 3. Cancel in this file. "
+        "Choose the parts to read again"
+    )
+    assert server.short_failure(message, "en") == "Chosen part not found"
 
 
 @pytest.mark.skipif(

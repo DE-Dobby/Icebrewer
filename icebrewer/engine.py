@@ -17,6 +17,7 @@ import pyarrow as pa
 from datafusion import SQLOptions
 
 from . import (
+    chosen,
     combine,
     dates,
     database,
@@ -31,6 +32,8 @@ from . import (
     step_keys,
     storage,
     table_step,
+    unread,
+    vector_store,
 )
 from .formats import read_file
 from .state import SettingsError, StoreError, failure_code
@@ -365,6 +368,11 @@ def _step(s, inputs, stats):
 
 
 def verify(s, data, validate, refs=None):
+    # The search rule reads the table as it is loaded, so its step runs it.
+    if "search" in s:
+        s = {k: v for k, v in s.items() if k != "search"}
+        if not set(s).intersection(integrity.RULES):
+            return
     integrity.enforce(integrity.evaluate(s, data, data, refs, validate))
 
 
@@ -420,9 +428,15 @@ def _execute(
     else:
         cat = storage.catalog(catalog_root or root)
     run_id = None if validate else run_id or uuid4().hex
+    project = None if validate else catalog_root or root
+    if project:
+        vector_store.expire(project)
+    made = {}  # By Embed step, the model and the hashes of its texts.
+    published = set()
     data = {}
     sources = {}
     refs = integrity.References(cat, steps, sources)
+    refs.base = root
     # A resumed run reads files as the whole job does, not as the rest of it would.
     hints = files.reading_hints(steps, cat)
     if journal and retry:
@@ -445,7 +459,7 @@ def _execute(
                     raise
                 except (ValueError, KeyError):
                     pass  # Report missing references alongside other rule failures.
-    check_errors = []
+    check_errors, stopped = [], []
     pending = {}
     if results is None:
         results = {}
@@ -607,22 +621,37 @@ def _execute(
                 case "split":
                     from .documents import split
 
-                    value = split(data[deps[0]], s)
+                    value = split(
+                        data[deps[0]],
+                        dict(s, _parts=chosen.of_step(steps, k)),
+                        root,
+                    )
                     stats["pieces"] = len(value)
                 case "embed":
-                    from .vectors import embed
+                    from .vectors import MODELS, embed
 
                     value = (
                         resume.verify(journal.root, entry)
                         if "checksum" in entry
-                        else embed(data[deps[0]], steps, k, cat, stats, validate)
+                        else embed(
+                            data[deps[0]], steps, k, cat, stats, validate, project
+                        )
                     )
+                    if project and len(value):
+                        model = MODELS[value["vector_model"][0].as_py()]
+                        made[k] = model, {
+                            vector_store.digest(model, text)
+                            for text in value[s["embed"]].to_pylist()
+                        }
                     if journal and "checksum" not in entry and stats.get("embedded"):
                         journal.keep(k, value)
                 case "database":
                     value = journal.database(k, s) if journal else database.read(s)
                 case "file":
+                    s["_skipped"] = found = []
                     value = files.read(s, root, read_file)
+                    if found:
+                        results.setdefault(k, {})["unreadable"] = found
                     if journal:
                         journal.collected(k, s)
                 case "iceberg":
@@ -703,8 +732,12 @@ def _execute(
                                 for ancestor in files.ancestors(steps, parent)
                             )
                         ):
+                            from .vectors import followed
                             from .vectors import validate as validate_vectors
 
+                            if cat.table_exists(load["table"]):
+                                target = cat.load_table(load["table"])
+                                full = followed(full, target, target.schema().fields)
                             validate_vectors(full)
                         if steps[parent]["type"] == "check":
                             record(parent, table_step.incoming_view(load, full))
@@ -724,6 +757,10 @@ def _execute(
                                 results.setdefault(k, {})["checks"] = checks
                                 integrity.enforce(checks)
                             except ValueError as e:
+                                # Beside other steps: as it is, and nothing noted, so
+                                # that the table is tried again alone.
+                                if isinstance(e, memory.LimitExceeded) and memory.speculative():
+                                    raise
                                 results[parent].update(
                                     error=str(e), failure_code=failure_code(e)
                                 )
@@ -737,6 +774,7 @@ def _execute(
                         }
                         s["_on_repeat"] = on_repeat
                     s["_job"] = job
+                    s["_unreadable"] = unread.above(steps, k, results)
                     s["_left_out"] = left_out(steps, k)
                     value = storage.load(
                         cat,
@@ -812,9 +850,12 @@ def _execute(
                 out.update(
                     status="failed", error=str(exc), failure_code=failure_code(exc)
                 )
+                if missing := getattr(exc, "missing", None):
+                    out["missing"] = missing
             if validate:
                 raise ValueError(f"{k}: {exc}") from exc
             check_errors.append(f"{k}: {exc}")
+            stopped.append(exc)
         finally:
             # The converted rows are only for this target's check.
             s.pop("_shaped", None)
@@ -823,6 +864,18 @@ def _execute(
                 finished=datetime.now(timezone.utc).isoformat(),
             )
             update(k)
+
+    def forget_made(k):
+        """Once every table which an Embed step fills is published, its kept
+        vectors are no more needed."""
+        published.add(k)
+        for step in files.ancestors(steps, k):
+            if step in made and all(
+                other in published
+                for other, s in steps.items()
+                if s["type"] == "load" and step in files.ancestors(steps, other)
+            ):
+                vector_store.forget(project, *made[step])
 
     def publish(k, commit):
         # The checked row count is known before the pointer swap. Record
@@ -841,6 +894,7 @@ def _execute(
 
         memory.publish(steps[k]["table"], checked_commit)
         out["committed"] = out["rows"]
+        forget_made(k)
         if journal:
             # The table is loaded even where the receipt cannot be written.
             # The journal keeps it in memory for the run's last record, and a
@@ -873,10 +927,12 @@ def _execute(
         else memory.parallel(catalog_root or root, value=parallel)["limit"]
     )
     schedule(steps, data, run_step, limit)
-    if len(check_errors) > 1:
-        raise Several(joined(original, check_errors))
     if check_errors:
-        raise ValueError(check_errors[0])
+        # What stopped on a chosen part is kept, for the screen to name it.
+        cause = next((e for e in stopped if chosen.missing_parts(e)), None)
+        if len(check_errors) > 1:
+            raise Several(joined(original, check_errors)) from cause
+        raise ValueError(check_errors[0]) from cause
     return {"run_id": run_id, "sources": sources, "steps": results}
 
 

@@ -157,3 +157,31 @@ def test_job_that_fits_has_no_search_on_its_cards(tmp_path, browser):  # noqa: F
     chain(tmp_path, 3)
     with editor(tmp_path, browser, "en") as page:
         assert not page.is_visible("#findStep")
+
+
+def test_line_on_a_wide_canvas_goes_around_cards(tmp_path, browser):  # noqa: F811
+    # The cards of a row leave no lane between them, so the only one is past
+    # the last card, which here is beyond the narrowest canvas.
+    (tmp_path / "o.csv").write_text("order_id\n1\n")
+    (tmp_path / "orders.yaml").write_text(
+        "collect:\n"
+        + "".join(f"  s{i}: o.csv\n" for i in range(10))
+        + "transform:\n"
+        + "".join(f"  t{i}: {{from: s{i}, filter: order_id > 0}}\n" for i in range(10))
+        + "serve:\n"
+        + "".join(f"  qa.o{i}: {{from: t{i}, mode: overwrite}}\n" for i in range(9))
+        + "  qa.direct: {from: s9, mode: overwrite}\n"
+    )
+    with editor(tmp_path, browser, "en") as page:
+        crossed = page.evaluate(
+            """() => {
+              const i = E.findIndex(([a, b]) => a === "s9" && N[b].t === "load");
+              const line = document.querySelectorAll("#sv .eg .e")[i];
+              const points = [...Array(401).keys()].map(
+                k => line.getPointAtLength(line.getTotalLength() * k / 400));
+              return Object.keys(N).filter(k => !E[i].includes(k) && points.some(
+                p => p.x > N[k].x && p.x < N[k].x + W
+                  && p.y > viewY(N[k].y) && p.y < viewY(N[k].y) + H));
+            }"""
+        )
+    assert crossed == []

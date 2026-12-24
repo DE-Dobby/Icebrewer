@@ -9,13 +9,13 @@ Iceberg에 저장하고 그 스냅샷을 읽어 변환해요. 원본과 결과�
 ```sh
 icebrewer init --elt shop
 cd shop
-icebrewer verify orders.yaml
-icebrewer run orders.yaml
-icebrewer run orders.yaml --transform-only
+icebrewer verify shop_sales.yaml
+icebrewer run shop_sales.yaml
+icebrewer run shop_sales.yaml --transform-only
 ```
 
-예제는 모든 주문을 `raw.orders`에 저장하고 금액이 양수인 주문으로
-`sales.orders`를 교체해요. 편집기에서 원본 단계를 선택한 뒤 **설정**에서
+예제는 원본 세 개를 `raw.orders`, `raw.members`, `raw.products`에 저장한 뒤
+그 사본으로 `demo.order_lines`와 `demo.sales`를 만들어요. 편집기에서 원본 단계를 선택한 뒤 **설정**에서
 **원본을 Iceberg에 먼저 저장**을 켜고 테이블 이름을 입력하세요.
 미리 보기에서는 실제로 쓰지 않고 저장할 행 수를 보여 줘요.
 

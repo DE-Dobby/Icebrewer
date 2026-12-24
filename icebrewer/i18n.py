@@ -482,6 +482,19 @@ def translate_error(message, lang, names=None):
     ):
         where = t["stepAt" + match[1]].format(name=match[2])
         return f"{where}: {translate_error(match[3], lang)}"
+    if found := re.fullmatch(
+        re.escape(sentences["noneReadable"])
+        .replace(r"\{name\}", "(.+?)")
+        .replace(r"\{reason\}", "(.+)"),
+        message,
+    ):
+        return raised(lang)["noneReadable"].format(
+            name=found[1],
+            # A value without a word in it is nothing to translate.
+            reason=translate_error(found[2], lang)
+            if re.search("[A-Za-z]{2}", found[2])
+            else found[2],
+        )
     if message == "Interrupted":
         return t["interruptedReason"]
     # A sentence added to another one.
@@ -522,19 +535,19 @@ def translate_error(message, lang, names=None):
         r"Memory limit must be positive and at most (\d+) bytes", message
     ):
         return t["memTotal"].format(total=f"{int(match[1]) / 1e9:,.2f} GB")
-    if match := re.fullmatch(r"Memory limit (\d+) bytes reached at (.+)", message):
-        step, _, tables = match[2].partition(". Already published ")
+    pattern = r"Memory limit (\d+) bytes reached (outside a job )?at (.+)"
+    if match := re.fullmatch(pattern, message):
+        step, _, tables = match[3].partition(". Already published ")
+        said = t["memLimit"].format(
+            limit=f"{int(match[1]) / 1e9:,.9f}".rstrip("0").rstrip(".") + " GB",
+            step=step,
+        )
+        if match[2]:  # A search or an eval publishes nothing to speak of.
+            return said
         detail = (
             t["memPublished"].format(tables=tables) if tables else t["memUnpublished"]
         )
-        return (
-            t["memLimit"].format(
-                limit=f"{int(match[1]) / 1e9:,.9f}".rstrip("0").rstrip(".") + " GB",
-                step=step,
-            )
-            + " "
-            + detail
-        )
+        return said + " " + detail
     for key in ("csvWidth", "csvQuotes"):
         pattern = re.sub(r"{(\w+)}", r"(?P<\1>[0-9,]+)", en[key].replace(".", r"\."))
         if match := re.fullmatch(pattern, message):
@@ -597,7 +610,10 @@ def translate_error(message, lang, names=None):
             found.append((len("".join(parts[::2])), key, match, hint))
     if found:
         _, key, match, hint = max(found, key=lambda item: item[0])
-        text = t[key].format(**match.groupdict())
+        values = match.groupdict()
+        if key == "searchFailed" and values["top"] == "1" and lang == "ko":
+            key = "searchFailedFirst"
+        text = t[key].format(**values)
         return f"{text} · {hint}" if hint else text
     if sep and ("/" in prefix or "\\" in prefix):
         text = translate_error(detail, lang)
@@ -661,18 +677,69 @@ def cell(value):
     return " ".join(written_out(value).splitlines()).expandtabs()
 
 
+def width(text):
+    """How many terminal cells a text takes, two for a Korean syllable."""
+    return sum(
+        0
+        if unicodedata.combining(ch)
+        else 2
+        if unicodedata.east_asian_width(ch) in "WF"
+        else 1
+        for ch in text
+    )
+
+
+def wrapped(text, indent, columns=80):
+    """Lines of a text which fit a terminal, broken at spaces where there are any."""
+    room = columns - len(indent)
+    for paragraph in text.splitlines():
+        line = ""
+        # A control character of a document must not drive the terminal.
+        paragraph = "".join(
+            " " if unicodedata.category(ch) == "Cc" else ch
+            for ch in paragraph.expandtabs()
+        )
+        for word in re.split("( +)", paragraph.rstrip()):
+            if width(line + word) <= room:
+                line += word
+                continue
+            if line.strip():
+                yield indent + line.rstrip()
+                line, word = "", word.lstrip()
+            for ch in word:
+                if width(line + ch) > room:
+                    yield indent + line
+                    line = ""
+                line += ch
+        yield (indent + line).rstrip()
+
+
+def show_answer(data, t):
+    from .answers import plain
+    from .retrieval import source
+
+    read = data.get("read", len(data["pieces"]))
+    short = read < len(data["pieces"])
+    if short:
+        print(t["answerRead"].format(read=read, n=len(data["pieces"])))
+    if not data["found"]:
+        print(t["answerNone" if data["pieces"] else "answerNoPieces"])
+        return
+    for line in wrapped(plain(data["answer"]), ""):
+        print(line)
+    if not data["used"]:
+        print(t["answerUnsourced"])
+    print()
+    print(t["answerSources"])
+    for number in data["used"] or range(1, read + 1):
+        head = f"[{number}] "
+        place = source(data["pieces"][number - 1], t) or "—"
+        for i, line in enumerate(wrapped(place, " " * len(head))):
+            print(head + line.lstrip() if not i else line)
+
+
 def aligned(emit, headings, rows, right=()):
     """Pad by terminal cells, including double-width Korean text."""
-
-    def width(text):
-        return sum(
-            0
-            if unicodedata.combining(ch)
-            else 2
-            if unicodedata.east_asian_width(ch) in "WF"
-            else 1
-            for ch in text
-        )
 
     lines = [list(map(cell, row)) for row in [headings, *rows]]
     widths = [max(map(width, col)) for col in zip(*lines, strict=True)]
@@ -707,6 +774,65 @@ def step_names(steps):
     return names
 
 
+def show_eval(data, t):
+    """The two numbers, then the questions behind them."""
+
+    def said(text, indent):
+        for line in wrapped(text, indent):
+            print(line)
+
+    def names(documents):
+        return ", ".join(cell(d) for d in documents) or t["evalNothing"]
+
+    def place(value):
+        return t["evalAbsent"] if value is None else t["evalAt"].format(place=f"{value:,}")
+
+    top, against = data["top"], data.get("against")
+    said(t["evalQuestions"].format(**data), "")
+    for key, field in (("evalFirst", "first"), ("evalWithin", "within")):
+        values = dict(top=top, questions=data["questions"])
+        if key == "evalWithin" and top == 1:
+            key += "First"
+        if against:
+            line = t[key + "Both"].format(
+                **values, before=against[field], now=data[field]
+            )
+        else:
+            line = t[key].format(
+                **values, found=data[field]
+            )
+        said(line, "")
+    missed = [r for r in data["results"] if r["place"] is None or r["place"] > top]
+    if missed:
+        print()
+        said(t["evalMissedFirst" if top == 1 else "evalMissed"].format(top=top), "")
+    for r in missed:
+        said(r["question"], "  ")
+        expected = t["evalExpected"].format(documents=names(r["documents"]))
+        if r["missing"]:
+            expected += " · " + t["evalGone"]
+        elif r["place"] is not None:
+            expected += " · " + t["evalPlace"].format(place=f"{r['place']:,}")
+        said(expected, "    ")
+        said(t["evalFound"].format(documents=names(r["found"])), "    ")
+    if not against:
+        return
+    if not (against["better"] or against["worse"]):
+        print()
+        said(t["evalSame"], "")
+    for key, field in (("evalBetter", "better"), ("evalWorse", "worse")):
+        if against[field]:
+            print()
+            said(t[key], "")
+        for r in against[field]:
+            said(r["question"], "  ")
+            expected = t["evalExpected"].format(documents=names(r["documents"]))
+            moved = t["evalMoved"].format(
+                before=place(r["before"]), now=place(r["place"])
+            )
+            said(f"{expected} · {moved}", "    ")
+
+
 def display(data, cmd, lang):
     t = strings(lang)
 
@@ -737,12 +863,37 @@ def display(data, cmd, lang):
     if cmd == "init":
         print(t["initDone"])
         return
+    if cmd == "reembed":
+        key = "reembedDone" if data["done"] else "reembedPlan"
+        if data["former"] == data["model"]:
+            key = "reembedSame"
+        print(t[key].format(**data))
+        return
     if cmd == "search":
-        for row in data:
-            # A vector of zeros has no direction and so no distance.
-            near = row["distance"]
-            near = "—" if near is None else f"{near:.5f}"
-            print(near, row["path"] or "", row["text"], sep="\t")
+        from .retrieval import source
+
+        for nth, row in enumerate(data, 1):
+            if nth > 1:
+                print()
+            head = f"{nth}. "
+            indent = " " * len(head)
+            first = True
+            named = source(row, t) or "—"
+            if places := row.get("places"):
+                named += " · " + t["searchMeaning"].format(place=places["meaning"])
+                if places["words"]:
+                    named += " · " + t["searchWords"].format(place=places["words"])
+            for line in wrapped(named, indent):
+                print(head + line[len(indent) :] if first else line)
+                first = False
+            for line in wrapped((row["text"] or "").strip(), indent):
+                print(line)
+        return
+    if cmd == "ask":
+        show_answer(data, t)
+        return
+    if cmd == "eval":
+        show_eval(data, t)
         return
     if cmd == "notify":
         print(t["notifySent"])
@@ -873,6 +1024,8 @@ def display(data, cmd, lang):
                 "error",
                 "files",
                 "new_table",
+                "documents",
+                "unreadable",
             }
             s = {key: value for key, value in s.items() if key in diagnostics}
         if s.get("error") == "Interrupted":
@@ -885,6 +1038,23 @@ def display(data, cmd, lang):
                 t["skipVectors"],
                 number(a["skipped"]),
             )
+        if "anew" in a:
+            emit(t["embedAnew"].format(count=number(a["anew"])))
+        documents = s.get("documents")
+        left = s.get("unreadable", [])
+        if documents:
+            emit(
+                t["documentsLine"].format(
+                    **{k: number(v) for k, v in documents.items() if k != "list"}
+                )
+            )
+            left = [d for d in documents["list"] if d["state"] == "unreadable"]
+        elif left and "table" in s:
+            emit(t["documentsLeftOut"].format(count=number(len(left))))
+        else:
+            left = []
+        for d in left:
+            emit(f"  {d['name']}: {translate_error(d['reason'], lang)}")
         if "pieces" in a and cmd == "verify":
             for piece in s.get("preview", [])[:3]:
                 emit(number(piece["position"]), piece["text"])
@@ -1059,12 +1229,20 @@ def display(data, cmd, lang):
                     ],
                 )
         for c in s.get("checks", []):
+            called = {"min_rows": "minimum", "search": "searchCheck"}
             emit(
-                label({"min_rows": "minimum"}.get(c["rule"], c["rule"])),
+                label(called.get(c["rule"], c["rule"])),
                 *([",".join(c["columns"])] if c["columns"] else []),
-                label("success" if c["ok"] else "failed"),
+                t["checkedAtRun"]
+                if c.get("later")
+                else label("success" if c["ok"] else "failed"),
             )
-            if not c["ok"] and c["rule"] != "min_rows":
+            if c["rule"] == "search" and "found" in c:
+                emit(t["searchFoundFirst" if c["top"] == 1 else "searchFound"].format(**c))
+            if c["rule"] == "search" and not c["ok"] and "found" not in c:
+                if c.get("error"):
+                    emit(translate_error(c["error"], lang))
+            if not c["ok"] and c["rule"] not in ("min_rows", "search"):
                 if not (c["new"] or c["existing"]) and c.get("error"):
                     emit(translate_error(c["error"], lang))
                     continue

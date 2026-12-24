@@ -46,7 +46,7 @@ from pyiceberg.table.update.snapshot import ManageSnapshots
 from pyiceberg.types import IntegerType
 from pyiceberg.utils.config import Config
 
-from . import connections, files, formats, memory, replace_day, table_step, upsert
+from . import connections, files, formats, memory, replace_day, table_step, unread, upsert
 from .i18n import strings
 from .state import state_path, store_trouble
 
@@ -386,6 +386,10 @@ def held_as(dtype, column):
     if t.is_uint32(dtype) or t.is_uint64(dtype):
         # A column made from uint32 before 0.1.1 is an int. Keep filling it.
         return pa.int32() if isinstance(column, IntegerType) else pa.int64()
+    if t.is_timestamp(dtype) and dtype.tz not in (None, "UTC", "+00:00", "Etc/UTC", "Z"):
+        return pa.timestamp(dtype.unit, "UTC")  # The same instants.
+    if t.is_decimal(dtype) and dtype.bit_width < 128:
+        return pa.decimal128(dtype.precision, dtype.scale)
 
     def child(field, below):
         return field.with_type(held_as(field.type, below))
@@ -678,9 +682,15 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
         if run_id is not None:
             replace_day.check_rows(step, data)
     plan = None
+    if mode in ("overwrite", "replace_date") and exists:
+        unread.check_replaced(step, table, data)
     if mode == "upsert":
         plan = upsert.plan(table if exists else None, step, data)
         report.update(plan.counts)
+        if plan.documents:
+            report["documents"] = plan.documents
+    if step.get("_unreadable") and "documents" not in report:
+        report["unreadable"] = step["_unreadable"]
     # PyIceberg writes no manifest of version 3. Say so in the preview too.
     version = table.metadata.format_version if exists else 2
     if version > 2 and (plan is None or plan.remove or len(plan.write)):
@@ -819,7 +829,7 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
         return plan.full
     if selection:
         props[files.PROPERTY] = selection.save(table)
-    elif mode in ("append", "upsert", "replace_date"):
+    elif mode in ("append", "upsert", "replace_date") or step.get("_progress"):
         ref = table.properties.get(files.manifest_key(table)) or (
             base and base.summary and base.summary.get(files.PROPERTY)
         )
@@ -930,6 +940,17 @@ def published(table):
         table.snapshot_by_id(i)
         for i in dict.fromkeys(h.snapshot_id for h in table.history())
     ]
+
+
+def snapshot_id(table, snapshot):
+    """The published snapshot a reader asks for, the current one without one."""
+    if snapshot is None:
+        return table.metadata.current_snapshot_id
+    if not str(snapshot).isdecimal() or not any(
+        s and str(s.snapshot_id) == str(snapshot) for s in published(table)
+    ):
+        raise ValueError(f"Unknown snapshot: {snapshot}")
+    return int(snapshot)
 
 
 def rollback(cat, target, snapshot):

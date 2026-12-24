@@ -128,6 +128,8 @@ BashOperator(task_id="refresh", bash_command="icebrewer run raw --root /data/pro
 ## Editing a workflow
 
 After `init`, `icebrewer ui` opens the example until you register a job.
+An empty Jobs list offers **Start with an example**. It writes `shop_sales.yaml` and three
+sample files in `example/` without replacing files, and runs nothing.
 Use `icebrewer ui` to browse registered jobs or `icebrewer ui file.yaml` to edit a file.
 From the editor, choose **Jobs** → **New job**, enter a name and check the suggested filename. **Open** starts a blank editor. The first **Save job** or **Run** writes and registers the YAML file. **Project files** lists up to 30 unregistered definitions in the project folder. Opening one leaves it unregistered. Choose **Register** on its row to validate and register it without loading a table.
 Pass a different YAML path or use `--port` to change the port. The server
@@ -496,7 +498,10 @@ zone less `days_ago`, or the date you give.
 - Database tables: `date_column` reads that day alone. The database applies the
   condition, and `row_limit` counts that day's rows. A query uses `$run_date`
   instead. See [database sources](database.md#run-date).
-- Checks: in `values` and `range` of a date column, write `$run_date`.
+- Checks: in `values` and `range` of a date or timestamp column, write
+  `$run_date` or a date such as `2026-01-31`, with or without quotes. On a
+  timestamp column a date means its whole day, so a range up to `$run_date`
+  includes every time on that day.
 
 A timestamp column belongs to the day from 00:00 up to, not including, the next
 00:00. A column with a time zone uses the job's time zone, so a daylight-saving
@@ -562,7 +567,7 @@ several days, run once for each date.
 
 ## Pipeline reference
 
-See [Local document search](vectors.md) for split, embed and search.
+See [Search your documents](vectors.md) for split, embed, search and AI tools.
 This job reads the `daily_orders.csv` of the [daily example](../examples/daily.yaml).
 
 ```yaml
@@ -603,7 +608,7 @@ compatible table of another source, set `only_new: false` and
 | `transform` | SQL | `from` names one input or a list. Write a multiline query under `sql: \|` using those IDs as relation names. |
 | `transform` | Aggregate | `from`, `group_by` (empty string for one total, or a mapping of name to expression), and a `metrics` mapping such as `{orders: count(*)}`. The editor builds both from lists. |
 | `serve` | Iceberg target | The key is `namespace.table`. Specify `from` and `mode` of `create`, `append`, `overwrite`, [`upsert` with a key](upsert.md) or `replace_date` with a `date_column`. All five can initialize a missing table. |
-| `serve` | Optional `check` under a target | `unique`, `min_rows`, `not_null`, `values`, `range` and `exists_in`. See [row counts and checks](#row-counts-and-checks). The editor draws this as a node directly before the target. |
+| `serve` | Optional `check` under a target | `unique`, `min_rows`, `not_null`, `values`, `range`, `exists_in` and `search`. See [row counts and checks](#row-counts-and-checks). The editor draws this as a node directly before the target. |
 
 A target can also rename, convert, require or skip columns, and set the
 partition, sort order and compression of a new table. See
@@ -636,7 +641,7 @@ check:
 ```
 
 A list under `unique` defines one composite key. Ranges are inclusive with
-open ends marked by null.
+open ends marked by null. A range takes a numeric, date or timestamp column.
 NaN fails a range. Allowed values, ranges and
 reference checks ignore nulls. A reference table is pinned for the run and
 cannot also be a target. Failures show counts for incoming and existing rows.
@@ -760,7 +765,7 @@ job, so their run ID counts for every job.
 The default SQLite catalog, warehouse, registry and history share `.icebrewer/`
 under `--root` (the current directory by default). Relative YAML paths start
 in the current directory even with `--root`. For example, after
-`icebrewer --root sub init`, use `icebrewer --root sub run sub/orders.yaml`
+`icebrewer --root sub init`, use `icebrewer --root sub run sub/shop_sales.yaml`
 from the parent directory. Relative source paths use
 the YAML directory. Use
 `icebrewer rollback sales.orders SNAPSHOT_ID --root "$demo"`, replacing

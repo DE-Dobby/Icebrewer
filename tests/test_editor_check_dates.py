@@ -1,8 +1,9 @@
-"""The fields of the Checks panel for allowed values and ranges."""
+"""The Checks panel offers date columns for a range and for allowed values."""
 
 import pytest
 
 from icebrewer import i18n
+from icebrewer.pipeline import compile_graph, parse
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
 JOB = """collect: {orders: orders.csv}
@@ -10,6 +11,43 @@ serve:
   qa.out: {from: orders, mode: overwrite, check: {min_rows: 1}}
 run_date: {days_ago: 0, timezone: UTC}
 """
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_range_and_values_of_a_date_column(tmp_path, browser, lang):  # noqa: F811
+    (tmp_path / "orders.csv").write_text(
+        "n,d,at\n1,2026-01-01,2026-01-01 10:00:00\n2,2026-01-02,2026-01-02 11:00:00\n"
+    )
+    (tmp_path / "orders.yaml").write_text(JOB)
+    note = i18n.strings(lang)["checksDateNote"]
+    with editor(tmp_path, browser, lang) as page:
+        key = page.evaluate("Object.keys(N).find(k => N[k].t === 'chk')")
+        page.locator(f'.n[data-k="{key}"]').click()
+        page.click('#ins [data-b="cfg"]')
+
+        def add(kind, column):
+            page.locator('#ins [data-f="checks:add"]').click()
+            page.locator("#ins button, .mn button").filter(
+                has_text=i18n.strings(lang)[kind]
+            ).first.click()
+            search = page.locator('#ins [data-f$=":search"][data-f^="checks:col"]')
+            search.fill(column)
+            search.press("Enter")
+
+        add("checksKindRange", "d")
+        page.locator("#ins", has_text=note).wait_for()
+        page.locator('#ins [data-f^="checks:arg"]').fill("2026-01-01")
+        page.locator('#ins [data-f="checks:high"]').fill("$run_date")
+        add("checksKindValues", "d")
+        page.locator('#ins [data-f="checks:value:2026-01-01"]').check()
+        page.locator('#ins [data-f="checks:value:2026-01-02"]').check()
+        with page.expect_response("**/save") as written:
+            page.click("#save")
+        assert written.value.ok
+    steps = compile_graph(parse((tmp_path / "orders.yaml").read_text()))["steps"]
+    check = next(s for s in steps.values() if s["type"] == "check")
+    assert check["range"] == {"d": ["2026-01-01", "$run_date"]}
+    assert check["values"] == {"d": ["2026-01-01", "2026-01-02"]}
 
 
 def test_run_date_bounds_are_shown_without_quotes(tmp_path, browser):  # noqa: F811
@@ -31,7 +69,7 @@ def test_run_date_bounds_are_shown_without_quotes(tmp_path, browser):  # noqa: F
         assert step["values"] == {"code": ["1", "a, b", "paid"]}
 
 
-@pytest.mark.parametrize("column,value", [("s", "paid"), ("n", "1")])
+@pytest.mark.parametrize("column,value", [("s", "paid"), ("n", "1"), ("d", "2026-01-01")])
 def test_one_of_card_has_one_place_for_values(tmp_path, browser, column, value):  # noqa: F811
     t = i18n.strings("en")
     (tmp_path / "orders.csv").write_text("s,n,d\npaid,1,2026-01-01\nopen,2,2026-01-02\n")

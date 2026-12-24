@@ -911,6 +911,9 @@ def evaluate(step, rule, full, new, original, refs, planning=False):
     if not (step.get("columns") or step.get("skip")):
         return integrity.evaluate(rule, full, new, refs, planning)
     kept, skipped = split_rule(step, rule)
+    # Search reads the table as it is loaded, with the names which it has there.
+    search = kept.get("search")
+    kept = {k: v for k, v in kept.items() if k != "search"}
     results = []
     if set(kept).intersection(integrity.RULES):
         results = integrity.evaluate(
@@ -918,6 +921,9 @@ def evaluate(step, rule, full, new, original, refs, planning=False):
         )
     if skipped:
         results += integrity.evaluate(skipped, original, original, refs, planning)
+    if search is not None:
+        rule = dict(type="check", search=search)
+        results += integrity.evaluate(rule, full, new, refs, planning)
     return results
 
 

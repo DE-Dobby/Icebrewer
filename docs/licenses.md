@@ -22,6 +22,7 @@ The license text ships beside the files as `icebrewer/fonts/LICENSE.txt`.
 | NumPy | BSD-3-Clause, with 0BSD, MIT, Zlib and CC0-1.0 components in the tested package |
 | setuptools (build only) | MIT |
 | intfloat/multilingual-e5-small (optional model) | MIT per the vector guide |
+| Snowflake/snowflake-arctic-embed-l-v2.0 (optional model) | Apache-2.0 per the vector guide |
 
 The local editor serves the bundled font itself. Characters it does not
 cover, such as emoji, come from the fallbacks: a locally installed

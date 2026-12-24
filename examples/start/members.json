@@ -1,0 +1,22 @@
+[
+  {"member_id": "M01", "grade": "silver", "region": "south"},
+  {"member_id": "M02", "grade": "gold", "region": "north"},
+  {"member_id": "M03", "grade": "basic", "region": "north"},
+  {"member_id": "M04", "grade": "silver", "region": "north"},
+  {"member_id": "M05", "grade": "basic", "region": "north"},
+  {"member_id": "M06", "grade": "basic", "region": "west"},
+  {"member_id": "M07", "grade": "gold", "region": "north"},
+  {"member_id": "M08", "grade": "basic", "region": "north"},
+  {"member_id": "M09", "grade": "gold", "region": "north"},
+  {"member_id": "M10", "grade": "basic", "region": "south"},
+  {"member_id": "M11", "grade": "basic", "region": "west"},
+  {"member_id": "M12", "grade": "basic", "region": "south"},
+  {"member_id": "M13", "grade": "basic", "region": "south"},
+  {"member_id": "M14", "grade": "silver", "region": "west"},
+  {"member_id": "M15", "grade": "basic", "region": "north"},
+  {"member_id": "M16", "grade": "silver", "region": "south"},
+  {"member_id": "M17", "grade": "basic", "region": "south"},
+  {"member_id": "M18", "grade": "silver", "region": "north"},
+  {"member_id": "M19", "grade": "basic", "region": "north"},
+  {"member_id": "M20", "grade": "basic", "region": "west"}
+]

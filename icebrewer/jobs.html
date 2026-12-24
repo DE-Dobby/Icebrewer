@@ -136,6 +136,8 @@
     .menu .remove { color: #b0123f; }
 
     tr.empty td { color: #6d645f; text-align: center; padding: 40px 8px; border: 0; }
+    #startExample, #startSearch { margin-top: 4px; padding: 7px 16px; color: #a8380a; border-color: #e8b8a0; font-weight: 600; }
+    tr.empty .note { margin: 10px 0 0; font-size: 13px; color: #6d645f; }
     #fileNote { color: #6d645f; margin: 10px 8px; }
     #tip { position: fixed; z-index: 40; max-width: min(360px, 92vw); background: #221d1a;
       color: white; font-size: 12.5px; padding: 6px 10px; border-radius: 7px;
@@ -630,7 +632,6 @@
       const visible = all.filter(matches).sort(order);
       const byKey = new Map(all.map(m => [m.key, m]));
       const body = $("items");
-      body.querySelector("tr.empty")?.remove();
       let keys = visible.map(m => m.key);
       // A row must not move away from the pointer or the keyboard.
       if (!force && heldRow()) {
@@ -651,8 +652,33 @@
         fillRow(row, byKey.get(key));
         if (body.children[index] !== row) body.insertBefore(row, body.children[index] || null);
       });
-      if (!keys.length)
-        body.innerHTML = `<tr class="empty" role="row"><td role="cell" colspan="7"><p>${all.length || query ? "@@noMatchJob@@" : "@@noJobs@@"}</p></td></tr>`;
+      // Kept while unchanged, so a repaint does not take the focus from its button.
+      const empty = keys.length ? "" : all.length || query ? "<p>@@noMatchJob@@</p>" :
+        `<p>@@noJobs@@</p><button type="button" id="startExample">@@startExample@@</button><div class="note">@@startNote@@</div><button type="button" id="startSearch">@@dsTitle@@</button>`;
+      const shown = body.querySelector("tr.empty");
+      if (shown && shown.dataset.html !== empty) shown.remove();
+      if (empty && !body.querySelector("tr.empty")) {
+        body.innerHTML = `<tr class="empty" role="row"><td role="cell" colspan="7">${empty}</td></tr>`;
+        body.firstElementChild.dataset.html = empty;
+        const search = $("startSearch");
+        if (search) search.onclick = () => location.href = "/?file=search.yaml&new&docsearch=1";
+        const button = $("startExample");
+        if (button) button.onclick = async () => {
+          button.disabled = true;
+          actionError = "";
+          showErrors();
+          try {
+            const made = await project("example", {lang: "@@lang@@"});
+            location.href = "/?file=" + encodeURIComponent(made.file);
+          } catch (e) {
+            actionError = e.message;
+            showErrors();
+            button.disabled = false;
+            // Disabling it dropped the keyboard focus.
+            if (document.activeElement === document.body) button.focus({preventScroll: true});
+          }
+        };
+      }
       $("jobs").classList.toggle("saved", all.some(m => m.kind === "job" && m.draft));
       const more = fileData.total > fileData.files.length;
       $("fileNote").hidden = !more;

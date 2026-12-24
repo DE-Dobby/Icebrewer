@@ -269,7 +269,7 @@ def apply(
 
                 with (
                     connections.project(root),
-                    memory.monitor(root),
+                    memory.monitor(root, job=True),
                     run_date.bound(doc["run_date"], date),
                 ):
                     engine.execute(doc, path.parent, validate=True, catalog_root=root)
@@ -852,6 +852,9 @@ def step_record(step, value, rule, observed=None):
                 key: v
                 for key, v in c.items()
                 if key in ("rule", "columns", "ok", "new", "existing")
+                # What search found names documents and questions, no rows.
+                or c["rule"] == "search"
+                and key in ("top", "min", "total", "found", "failed")
             }
             for c in value.get("checks", [])
         ],
@@ -870,7 +873,16 @@ def step_record(step, value, rule, observed=None):
     record.update(changes(value))
     if error:
         record["failure_code"] = value.get("failure_code", "unknown")
-    for field in ("raw", "raw_status", "raw_rows", "snapshot", "check_of"):
+    for field in (
+        "raw",
+        "raw_status",
+        "raw_rows",
+        "snapshot",
+        "check_of",
+        "missing",
+        "documents",
+        "unreadable",
+    ):
         if field in value:
             record[field] = value[field]
     if observed is not None:
@@ -1045,7 +1057,9 @@ def execute_one(root, item, run_id, results, chain):
                 rule = fixed_date(live, name, doc, run_id, chain, state=state)
             else:
                 rule = fixed_date(live, name, doc, run_id, chain)
-                state = recovery.create(doc["steps"], chain.transform_only)
+                state = recovery.create(
+                    doc["steps"], chain.transform_only, Path(item["path"]).parent
+                )
                 state["job_file"] = recovery.job_file(root, Path(item["path"]))
                 state["append_targets"] = append_targets(doc["steps"])
                 if rule:
@@ -1164,7 +1178,7 @@ def execute_one(root, item, run_id, results, chain):
             chain_steps = {}
             try:
                 try:
-                    with connections.project(root), memory.monitor(root) as meter:
+                    with connections.project(root), memory.monitor(root, job=True) as meter:
                         result = engine.execute(
                             doc,
                             Path(item["path"]).parent,

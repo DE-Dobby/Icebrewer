@@ -124,6 +124,8 @@ BashOperator(task_id="refresh", bash_command="icebrewer run raw --root /data/pro
 ## 편집기
 
 `init` 직후에는 첫 작업을 등록할 때까지 `icebrewer ui`로 예제를 열어요.
+작업 목록이 비어 있으면 **예제로 시작**을 누를 수 있어요. 기존 파일은 바꾸지 않고 `shop_sales.yaml`과
+`example/` 폴더의 샘플 파일 세 개를 만들며, 실행하지는 않아요.
 등록한 작업이 있으면 `icebrewer ui`는 작업 목록을, `icebrewer ui file.yaml`은 파일을 열어요.
 편집기에서 **작업 목록** → **새 작업**을 누르고 이름을 입력한 뒤 파일 이름을 확인하세요. **열기**를 누르면 빈 편집기가 열려요. 처음 **작업 저장**이나 **실행**을 할 때 YAML 파일을 만들고 등록해요. **프로젝트 파일**에는 프로젝트 폴더의 미등록 작업이 최대 30개 보여요. 열기만 하면 등록되지 않아요. 파일 옆의 **등록**을 누르면 적재 없이 작업을 검증하고 등록해요.
 서버 주소는 127.0.0.1이고 포트는 `--port`로 정해요. 신뢰할 수 있는 파일을 탭 하나에서 편집하세요.
@@ -446,7 +448,10 @@ order_id,order_date,amount
 - 데이터베이스 테이블: `date_column`을 지정하면 그날 행만 읽어요. 조건은
   데이터베이스에서 적용하고 `row_limit`도 그날 행을 세요. 쿼리에서는 대신
   `$run_date`를 써요. [데이터베이스 원본](database.ko.md#기준일자)을 보세요.
-- 검사: 날짜 열의 `values`와 `range`에 `$run_date`를 쓸 수 있어요.
+- 검사: 날짜 열과 타임스탬프 열의 `values`와 `range`에는 `$run_date`나
+  `2026-01-31` 같은 날짜를 따옴표 없이 또는 따옴표로 감싸 적어요. 타임스탬프
+  열에서 날짜는 그날 전체를 뜻해서, `$run_date`까지의 범위는 그날의 모든 시각을
+  포함해요.
 
 타임스탬프 열은 그날 00:00부터 다음 날 00:00 전까지를 하루로 봐요. 시간대가 있는 열은
 작업의 시간대를 따르니 서머타임이 바뀌는 날은 23시간이나 25시간이에요. 시간대가 없는
@@ -505,7 +510,7 @@ icebrewer run daily.yaml --date 2026-03-10
 
 ## YAML 작성법
 
-글 나누기와 벡터 변환은 [로컬 문서 검색](vectors.ko.md)을 참고하세요.
+글 나누기, 벡터 변환, 검색, AI 도구 연결은 [문서 검색](vectors.ko.md)을 참고하세요.
 아래 작업은 [일별 예제](../examples/daily.yaml)의 `daily_orders.csv`를 읽어요.
 
 ```yaml
@@ -543,7 +548,7 @@ YAML 1.2에서는 `yes`, `no`, `on`, `off`가 문자열이에요. 숫자, 날짜
 | `transform` | SQL | `from`은 입력 하나 또는 목록이에요. `sql: \|` 아래에 입력 ID를 써서 여러 줄로 작성해요. |
 | `transform` | 집계 | `from`, `group_by`(전체 합계는 빈 문자열, 또는 이름과 식의 매핑), `metrics: {orders: count(*)}`. 편집기에서는 목록에서 골라요. |
 | `serve` | 적재 | `namespace.table` 아래에 `from`과 `mode`를 적어요. create, append, overwrite, [키로 갱신·추가하는 upsert](upsert.ko.md), `date_column`이 있는 replace_date 모두 없는 테이블을 만들 수 있어요. |
-| `serve` | 검사 | 대상 아래에 `check`를 두고 `unique`, `min_rows`, `not_null`, `values`, `range`, `exists_in`을 적어요. 화면에는 적재 직전 단계로 나타나요. |
+| `serve` | 검사 | 대상 아래에 `check`를 두고 `unique`, `min_rows`, `not_null`, `values`, `range`, `exists_in`, `search`를 적어요. 화면에는 적재 직전 단계로 나타나요. |
 
 적재 대상에서 열 이름과 타입을 바꾸거나, 필수로 지정하거나, 뺄 수 있어요. 새
 테이블의 파티션, 정렬, 압축도 정할 수 있어요.
@@ -572,7 +577,7 @@ check:
 ```
 
 `unique`에 열을 여러 개 적으면 조합이 고유해야 하고 빈 값은 허용하지 않아요.
-범위는 양 끝을 포함하고 null은 제한이 없는 쪽을 뜻해요. NaN은 범위 검사에서 실패해요.
+범위는 양 끝을 포함하고 null은 제한이 없는 쪽을 뜻해요. 숫자, 날짜, 타임스탬프 열에 쓸 수 있어요. NaN은 범위 검사에서 실패해요.
 허용 값, 범위, 참조 검사는 빈 값을 건너뛰어요. 참조 테이블은 실행할 때 스냅샷을 고정하며
 같은 작업의 적재 대상일 수 없어요. 실패하면 새 행과 기존 행을 구분해 보여 줘요.
 
@@ -678,7 +683,7 @@ ID를 생략하거나 **실행**을 다시 누르면 새 ID를 발급해요. 실
 기본 SQLite 카탈로그, 저장소, 작업 목록, 기록은 `--root` 아래 `.icebrewer/`에 있어요.
 기본 위치는 현재 폴더예요. `--root`를 지정해도 YAML 파일의 상대 경로는 현재 폴더를
 기준으로 해요. 예를 들어 상위 폴더에서 `icebrewer --root sub init`을 실행했다면
-같은 위치에서 `icebrewer --root sub run sub/orders.yaml`로 실행해요.
+같은 위치에서 `icebrewer --root sub run sub/shop_sales.yaml`로 실행해요.
 입력 파일의 상대 경로는 YAML 파일이 있는 폴더를 기준으로 해요.
 기록에 표시된 ID를 넣어 `icebrewer rollback sales.orders SNAPSHOT_ID --root "$demo"`로 되돌려요.
 

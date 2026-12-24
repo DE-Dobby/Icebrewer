@@ -81,7 +81,7 @@ function fileKind(name){
   const type=types[parts.at(-1)]||parts.at(-1);
   return codec?type+" ("+codec+")":type;
 }
-function chooseFile(current,use){
+function chooseFile(current,use,folderOnly=false){
   const dialog=$("chooser"), list=$("chooserList"), filter=$("chooserFilter"), note=$("chooserNote");
   let data, request=0, timer;
   const element=(tag,text,className)=>{
@@ -124,7 +124,8 @@ function chooseFile(current,use){
       const go=element("span",entry.dir?"›":"","c-go");
       go.setAttribute("aria-hidden","true");
       row.append(go);
-      if(entry.value===undefined){row.disabled=true;row.title="@@browseBadName@@"}
+      if(folderOnly&&!entry.dir)row.disabled=true;
+      else if(entry.value===undefined){row.disabled=true;row.title="@@browseBadName@@"}
       else{
         named(row,(entry.dir?"@@browseOpen@@":"@@browseChoose@@").replace("{name}",()=>entry.name));
         row.onclick=()=>entry.dir?open(entry.value):pick(entry.value);
@@ -164,6 +165,16 @@ function chooseFile(current,use){
     nav.scrollTop=nav.scrollHeight;
   }
   function footer(){
+    if(folderOnly){
+      const button=element("button","@@dsThisFolder@@","bt p");
+      button.type="button";
+      button.id="chooserFolder";
+      // As the job would write it: from the project folder when it is inside.
+      const inside=data.folder===data.project?".":data.folder.startsWith(data.project+"/")?data.folder.slice(data.project.length+1):data.folder;
+      button.onclick=()=>pick(inside);
+      $("chooserPatterns").replaceChildren(button);
+      return;
+    }
     $("chooserPatterns").replaceChildren(...data.patterns.map(pattern=>{
       const button=element("button","@@browseAll@@".replace("{type}",()=>pattern.type).replace("{count}",num(pattern.count)),"bt");
       button.type="button";

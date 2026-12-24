@@ -153,12 +153,17 @@ def transform(step, schemas):
                 pa.field(c, pa.string() if c in {"piece_id", "text"} else pa.int64())
             )
             out[c] = merge(text, ref(left, "document_id")) if c == "piece_id" else text
+        if step.get("cite"):
+            for c, dtype in (("heading", pa.string()), ("page", pa.int64())):
+                schema = schema.append(pa.field(c, dtype))
+                out[c] = text
         controls = text.control()
         out = {c: merge(f, text.control()) for c, f in out.items()}
     elif kind == "embed":
-        from .vectors import META, TYPE
+        from .vectors import NEW, TYPE
 
-        for c, v in dict(**META, vector_column=step["embed"]).items():
+        # Which model it is does not change the columns or their types.
+        for c, v in dict(**NEW.meta, vector_column=step["embed"]).items():
             schema = schema.append(pa.field(c, pa.scalar(v).type))
             out[c] = Flow()
         schema = schema.append(pa.field("vector", TYPE))
@@ -507,7 +512,15 @@ def run(root, target, column=None, *, steps=None, observed=None, present=False):
                     or (
                         kind == "split"
                         and col
-                        in ("text", "piece_id", "position", "char_start", "char_end")
+                        in (
+                            "text",
+                            "piece_id",
+                            "position",
+                            "char_start",
+                            "char_end",
+                            "heading",
+                            "page",
+                        )
                     )
                 ]
             results[key] = trace_step(

@@ -1,0 +1,11 @@
+product_id,product_name,category,unit_price
+P01,Mug,kitchen,12
+P02,Glass jar,kitchen,8
+P03,Tea towel,kitchen,6
+P04,Notebook,stationery,5
+P05,Pencil set,stationery,4
+P06,Desk tray,stationery,15
+P07,Candle,living,11
+P08,Cushion,living,22
+P09,Door mat,living,18
+P10,Plant pot,living,14

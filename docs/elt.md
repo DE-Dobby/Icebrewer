@@ -9,13 +9,13 @@ that published snapshot. Raw copies and final results are tables, not views.
 ```sh
 icebrewer init --elt shop
 cd shop
-icebrewer verify orders.yaml
-icebrewer run orders.yaml
-icebrewer run orders.yaml --transform-only
+icebrewer verify shop_sales.yaml
+icebrewer run shop_sales.yaml
+icebrewer run shop_sales.yaml --transform-only
 ```
 
-The example stores every order in `raw.orders` and replaces `sales.orders`
-with orders whose amount is positive. In the editor, select the source, open
+The example stores its three sources in `raw.orders`, `raw.members` and `raw.products`,
+then builds `demo.order_lines` and `demo.sales` from those copies. In the editor, select the source, open
 **Settings**, enable **Save the source to Iceberg first** and enter a table
 name. Preview shows how many rows would be saved without writing them.
 

@@ -674,11 +674,11 @@ def test_no_shift_when_a_field_turns_red(tmp_path, browser, lang):  # noqa: F811
         page.locator("#ins .fs details summary").click()
         below = page.locator('#ins [data-c="2"], #ins .rawBox').first
         below.wait_for(state="attached")
-        before = page.locator(".rawBox").bounding_box()
+        before = page.locator("#ins .rawBox:not(.citeBox)").bounding_box()
         page.locator('#ins [data-c="0"]').focus()
         page.locator('#ins [data-c="0"]').press("Tab")
         page.locator('#ins [data-c="0"][aria-invalid=true]').wait_for()
-        assert page.locator(".rawBox").bounding_box() == before
+        assert page.locator("#ins .rawBox:not(.citeBox)").bounding_box() == before
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -709,6 +709,9 @@ def test_applied_note_waits_for_pointer_and_focus(tmp_path, browser, lang):  # n
         page.clock.install()
         settings(page, "orders")
         page.fill('#ins [data-c="0"]', "other.csv")
+        # A draft write still unanswered when the clock jumps times out, and the
+        # notice of that pushes the note out from under the pointer.
+        kept(page)
         card(page, "paid").click()
         note = page.locator("#applied")
         assert note.inner_text().split() == [*t["stepApplied"].split(), t["stepUndo"]]

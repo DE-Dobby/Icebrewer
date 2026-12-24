@@ -6,7 +6,7 @@ Use one YAML file to collect, transform and load data into Apache Iceberg
 without a cluster. Icebrewer runs DataFusion and PyIceberg locally.
 The browser editor and CLI work with the same file.
 
-0.1.1 is an Alpha release. The command line, output formats, editor and behaviour can change
+0.2.0 is an Alpha release. The command line, output formats, editor and behaviour can change
 between 0.x versions, while version 1 YAML stays readable
 ([compatibility](https://github.com/DE-Dobby/Icebrewer/blob/main/docs/maintenance.md)).
 Feedback in [GitHub issues](https://github.com/DE-Dobby/Icebrewer/issues/new/choose) is welcome.
@@ -21,14 +21,14 @@ uv tool install icebrewer
 export ICEBREWER_CATALOG=local
 icebrewer init my-pipeline
 cd my-pipeline
-icebrewer verify orders.yaml
-icebrewer run orders.yaml
-icebrewer history sales.orders
+icebrewer verify shop_sales.yaml
+icebrewer run shop_sales.yaml
+icebrewer history demo.order_lines
 icebrewer ui --port 0
 ```
 
-The first run keeps two of three orders. Open the printed local address
-to inspect the snapshot and trace a column. The example upserts by `id`, so rerunning it keeps the same two orders. Stop the server with Ctrl+C.
+The first run loads 42 paid orders out of 48. Open the printed local address
+to inspect the snapshot and trace a column. The example upserts by `order_id`, so rerunning it keeps the same orders. Stop the server with Ctrl+C.
 
 Use only trusted projects and SQL. Inputs, intermediate tables and staged
 results must fit together in memory on one machine. The local editor is

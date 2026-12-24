@@ -18,18 +18,18 @@ ib() {
     -v "$PWD:$PWD" -w "$PWD" icebrewer:local "$@"
 }
 ib init
-ib verify orders.yaml
-ib run orders.yaml
-ib apply orders.yaml
+ib verify shop_sales.yaml
+ib run shop_sales.yaml
+ib apply shop_sales.yaml
 ib list
-ib logs orders
-ib history sales.orders
-ib lineage orders.yaml
+ib logs shop_sales
+ib history demo.order_lines
+ib lineage shop_sales.yaml
 ```
 
 진입점은 `icebrewer`예요. 이미지 이름 앞에는 Docker 옵션을, 뒤에는 CLI
 인수를 넣으세요. 한국어로 보려면 `-e ICEBREWER_LANG=ko`를 추가하거나
-`ib --lang ko list`를 실행하세요. `ib run orders.yaml`을 다시 실행해 보세요. 예제는 `id`로 주문을 갱신하거나 추가하고 ID 중복과 최소 두 행을 검사해요. `ib apply orders.yaml`로 등록하면 목록에
+`ib --lang ko list`를 실행하세요. `ib run shop_sales.yaml`을 다시 실행해 보세요. 예제는 `order_id`로 `demo.order_lines`를 갱신하거나 추가하고 ID 중복을 검사해요. `ib apply shop_sales.yaml`로 등록하면 목록에
 나와요. 컨테이너 종료 코드는 CLI와 같아요. 포그라운드에서는 Ctrl+C로,
 다른 터미널에서는 `docker stop`에 컨테이너 이름을 붙여 종료하세요.
 
@@ -41,14 +41,14 @@ Docker Desktop이나 Colima에서 컨테이너 한도를 지정하지 않으면 
 가상 머신 메모리의 70%를 사용해요. 편집기의 **메모리 한도**에서 감지한
 전체 용량과 자동 한도를 확인할 수 있어요.
 
-한 번만 더 낮게 설정하려면 `ib run orders.yaml --memory 2GiB`를 사용하세요.
+한 번만 더 낮게 설정하려면 `ib run shop_sales.yaml --memory 2GiB`를 사용하세요.
 CLI 옵션, `ICEBREWER_MEMORY`, 프로젝트에 저장한 값, 자동 설정 순으로
 우선해요. Docker 환경 변수는 이미지 이름 앞에 `-e ICEBREWER_MEMORY=2GiB`로
 전달하세요. 감지한 전체 용량을 초과하는 값은 거부돼요.
 
 Icebrewer는 프로세스 메모리를 주기적으로 측정해요. 네이티브 라이브러리가
 한 번에 많은 메모리를 할당하면 다음 검사 전에 커널이 종료할 수 있어요.
-벡터나 큰 조인 작업에는 여유를 두세요. `ib logs orders`에서 최대 사용량을
+벡터나 큰 조인 작업에는 여유를 두세요. `ib logs shop_sales`에서 최대 사용량을
 확인하고 필요하면 컨테이너 크기를 늘리세요. [가이드](guide.ko.md)를 참고하세요.
 
 ## 프로젝트 공유
@@ -65,7 +65,7 @@ Rocky Linux에서 SELinux가 강제 모드라면 한 컨테이너만 사용하�
 
 기본 UID는 10001이에요. Linux와 macOS에서는 위처럼 사용자와 그룹의
 숫자 ID를 넘기면 본인 소유로 파일이 만들어져요. 쓰지 못하면 폴더 소유자와
-권한을 확인하세요. 읽기 전용 검증에는 `-v "$PWD:$PWD:ro"`를 사용하세요.
+권한을 확인하세요. 읽기 전용 검증에는 `-v "${PWD}:${PWD}:ro"`를 사용하세요.
 실행과 작업 편집에는 쓰기 권한이 필요해요.
 
 공유 폴더가 모든 검사에서 파일 내용과 정보 모두를 이전 상태로 보여 주면 변경을 감지할 수 없으니 호스트에서 수정한 내용이 컨테이너에 반영된 뒤 적재하거나 이어서 실행하세요.
@@ -78,7 +78,7 @@ Linux 커널이 하나이고 로컬 파일 시스템이 원자적인 하드 링�
 해요. 이전 버전, 여러 가상 머신, 네트워크 드라이브, 같은 테이블에 접근하는
 서로 다른 작업은 안전하지 않아요. SQLite 잠금도 공유되지 않을 수 있어요.
 
-강제 종료 후에는 먼저 실행했던 쪽에서 `ib logs orders`를 실행하세요. 남은
+강제 종료 후에는 먼저 실행했던 쪽에서 `ib logs shop_sales`를 실행하세요. 남은
 표시 파일을 회수하고 실행 중인 기록을 중단 상태로 바꿀 수 있어요. 다른
 운영체제의 표시 파일이 남으면 모든 접근을 멈추고 양쪽에서
 작업이 종료됐는지 확인한 후 해당 작업의 오래된 `.owner` 파일만 삭제하세요.
@@ -89,7 +89,7 @@ Linux 커널이 하나이고 로컬 파일 시스템이 원자적인 하드 링�
 ```sh
 docker run --rm -it --memory 3g --user "$(id -u):$(id -g)" \
   -v "$PWD:$PWD" -w "$PWD" -p 127.0.0.1:18990:8765 \
-  icebrewer:local ui orders.yaml --publish-port 18990
+  icebrewer:local ui shop_sales.yaml --publish-port 18990
 ```
 
 [편집기 열기](http://127.0.0.1:18990/). 숫자 주소로 접속하세요.
@@ -146,8 +146,9 @@ Colima나 Docker Desktop에서는 `host.docker.internal`로 호스트에
 ## Compose와 외부 예약 실행
 
 프로젝트에서 `GUIDES`를 소스의 docs 폴더로 지정하세요. [편집기만 실행](compose.editor.yaml)하거나
-cron 등에서 동일한 환경 변수와 반복 실행 가능한 `daily.yaml`로
-[일회성 작업](compose.run.yaml)을 호출하세요. 예제는 Docker 메모리를
+cron 등에서 위와 같은 환경 변수로 [일회성 작업](compose.run.yaml)을 호출하세요.
+이 파일은 다시 실행해도 안전한 `shop_sales.yaml`을 실행해요. 반복 실행할 수 있는 내 작업은
+`command`에 적어 주세요. 예제는 Docker 메모리를
 3 GiB로 제한하고 `ICEBREWER_MEMORY`가 설정되어 있으면 전달해요.
 
 ```sh
@@ -167,11 +168,11 @@ docker compose -f "$GUIDES/compose.run.yaml" run --rm -T daily
 from airflow.providers.docker.operators.docker import DockerOperator
 from docker.types import Mount
 
-project = "/srv/orders"
-daily = DockerOperator(
-    task_id="daily_orders",
+project = "/srv/shop"
+shop_sales = DockerOperator(
+    task_id="shop_sales",
     image="icebrewer:local",
-    command=["run", "daily.yaml"],
+    command=["run", "shop_sales.yaml"],
     user="1000:1000",
     mem_limit="3g",
     environment={"ICEBREWER_MEMORY": "2GiB"},

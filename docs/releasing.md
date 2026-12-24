@@ -60,18 +60,21 @@ context. Review the stage names, wheel mount and LICENSE copy when changing
 that file.
 
 1. Update `project.version` in `pyproject.toml`. Give the matching CHANGELOG
-   section a heading like `## 0.1.0 (YYYY-MM-DD)` with the actual release
+   section a heading like `## 0.2.0 (YYYY-MM-DD)` with the actual release
    date. Remove `(unreleased)` and review the text through the next level-two
    heading. This becomes the GitHub release description.
-2. Merge to main. A push tests macOS with Python 3.11 and 3.14 only, so also
-   open Actions → CI → Run workflow on main, which tests all four versions.
-   Wait for that run on that commit, including Docker checks.
+2. Merge to main and wait for CI on that commit, including Docker checks.
+   Nothing on macOS runs by itself. Start the macOS workflow by hand on the
+   commit to be released, with `gh workflow run macOS --ref <branch>` or
+   Actions → macOS → Run workflow. All four jobs must have passed before the
+   tag. A job which was cancelled because no Mac was free has not passed: run
+   it again.
    From a clean checkout of that commit, run the following with Python 3.11+
    and the new version. Inspect the extracted text and remove the generated
    notes before tagging.
 
    ```sh
-   version=0.1.0
+   version=0.2.0
    GITHUB_REF_NAME="v$version" python .github/release.py
    cat notes.md
    rm notes.md

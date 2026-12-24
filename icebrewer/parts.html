@@ -1,0 +1,558 @@
+<style>
+/* Which part of each document a file step reads. Choices are in N[key].parts,
+   {path: choice}; a file without one is read whole. */
+.ptList{display:grid;gap:6px;min-width:0}
+.ptRow{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;border-top:1px solid var(--ln);padding-top:6px}
+.ptRow b{font-weight:600;display:block;overflow-wrap:anywhere}
+.ptRow small{color:var(--mu);font-size:12px;overflow-wrap:anywhere}
+.ptChip{font-size:12px;font-weight:600;border-radius:99px;padding:1px 9px;background:#f3efec;color:#5d5651;white-space:nowrap}
+.ptChip.some{background:#fdeee6;color:#a8360a}
+.ptChip.bad{background:#fde7ec;color:#a30f38}
+.ptList button,.ptStop button,#ptDialog button{border:1px solid #d5cbc5;background:#fff;border-radius:8px;padding:5px 12px;font-weight:600}
+#ptDialog button.p{background:#c4450f;border-color:#c4450f;color:#fff}
+#ptDialog button:disabled{opacity:.45}
+.ptStop{border:1.5px solid #e7a6b5;background:#fff6f8;border-radius:10px;padding:10px 12px;display:grid;gap:6px;justify-items:start;overflow-wrap:anywhere}
+.ptStop b{color:#a30f38}
+/* One height: a box must not move under the pointer when the text arrives. */
+#ptDialog{width:min(760px,calc(100vw - 24px));height:min(900px,calc(100dvh - 24px));max-height:none;border:1px solid var(--ln);border-radius:14px;padding:0;overflow:hidden;overflow-wrap:anywhere;word-break:keep-all}
+#ptDialog[open]{display:flex;flex-direction:column}
+#ptDialog::backdrop{background:#2a211c66}
+.ptTop,.ptBottom{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:10px 16px;flex:none}
+.ptTop{border-bottom:1px solid var(--ln)}
+.ptTop h3{margin:0;font-size:16px;min-width:0}
+.ptBottom{border-top:1px solid var(--ln);justify-content:flex-end;flex-wrap:wrap}
+.ptBody{overflow:auto;padding:12px 16px;display:grid;gap:10px;align-content:start;min-height:0;flex:1}
+.ptNote{margin:0;color:var(--mu);font-size:13px}
+.ptSeg{display:flex;background:#f3efec;border-radius:10px;padding:3px;gap:3px}
+#ptDialog .ptSeg button{flex:1;border:0;background:none;color:#6b645f}
+#ptDialog .ptSeg button[aria-pressed=true]{background:#fff;color:#221d1a;box-shadow:0 1px 3px #0002}
+.ptBar{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap}
+#ptDialog .ptBar input[type=number]{width:5.5em;margin:0}
+/* The page keeps its shape at every width and zoom; boxes are shares of it. */
+.ptPage{position:relative;margin:0 auto;width:100%;border:1px solid #d8d0cb;background:#fff;touch-action:none;user-select:none;-webkit-user-select:none;cursor:crosshair}
+.ptPage canvas{display:block;width:100%;height:100%;pointer-events:none}
+.ptPicture{width:100%;height:100%}
+.ptBox{position:absolute;border:2px solid #e24a0b;background:#e24a0b1f;cursor:move;box-sizing:border-box}
+.ptBox:focus-visible{outline:3px solid #1f5a96;outline-offset:2px}
+.ptBox i{position:absolute;width:14px;height:14px;border-radius:50%;background:#e24a0b}
+/* A finger needs more than the dot it sees. */
+.ptBox i::after{content:"";position:absolute;inset:-12px}
+.ptBox i[data-c=nw]{left:-8px;top:-8px;cursor:nwse-resize}
+.ptBox i[data-c=ne]{right:-8px;top:-8px;cursor:nesw-resize}
+.ptBox i[data-c=sw]{left:-8px;bottom:-8px;cursor:nesw-resize}
+.ptBox i[data-c=se]{right:-8px;bottom:-8px;cursor:nwse-resize}
+.ptBlocks{display:grid;gap:4px}
+#ptDialog label.ptBlock{display:flex;gap:10px;align-items:flex-start;margin:0;padding:8px 10px;border-radius:8px;font-weight:400;content-visibility:auto;contain-intrinsic-size:auto 44px}
+#ptDialog .some label.ptBlock:not(.on){color:#8a817b}
+#ptDialog label.ptBlock.on{background:#fff5ee;color:var(--tx)}
+#ptDialog .ptBlock input,#ptDialog .ptCheck input{width:18px;height:18px;flex:none;margin:2px 0 0;accent-color:#c4450f;box-shadow:none}
+.ptBlock span{min-width:0;white-space:pre-wrap}
+.ptBlock table{border-collapse:collapse;margin-top:4px;font-size:13px}
+.ptBlock td{border:1px solid #ddd6d1;padding:2px 8px}
+.ptSlides{display:flex;gap:6px;overflow-x:auto;padding:2px;flex:none}
+#ptDialog .ptSlides button{flex:none;min-width:3.4em}
+#ptDialog .ptSlides button.on{background:#fff5ee;color:#b0380a;border-color:#e24a0b}
+#ptDialog .ptSlides button[aria-current=true]{box-shadow:0 0 0 2px #3b302b}
+.ptSlide{position:relative;margin:0 auto;width:100%;border:1px solid #d8d0cb;background:#fff;container-type:inline-size}
+#ptDialog .ptSlide button{position:absolute;box-sizing:border-box;border:1.5px dashed #b9b0aa;background:#fff;color:#8a817b;border-radius:4px;padding:2px 4px;text-align:left;font-weight:400;overflow:hidden;font-size:clamp(9px,2.2cqw,15px);line-height:1.3;white-space:pre-wrap}
+#ptDialog .ptSlide button[aria-pressed=true]{border:2px solid #e24a0b;background:#fff5ee;color:#221d1a}
+#ptDialog label.ptCheck{display:flex;gap:8px;align-items:flex-start;margin:0;font-weight:500}
+.ptNotes{margin:0;font-size:13px;white-space:pre-wrap;background:#f8f6f4;border-radius:8px;padding:8px}
+.ptText{border:1px solid #d8d0cb;border-radius:8px;padding:10px;max-height:38vh;overflow:auto;white-space:pre-wrap;font-size:14px;line-height:1.6;caret-color:#e24a0b}
+.ptText mark{background:#fddfd0;color:inherit}
+.ptChosen{display:flex;gap:6px;flex-wrap:wrap;margin:0;padding:0;list-style:none}
+.ptChosen li{display:flex;gap:6px;align-items:center;background:#fdeee6;color:#7c2a07;border-radius:99px;padding:2px 4px 2px 12px;max-width:100%;font-size:13px}
+.ptChosen span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#ptDialog .ptChosen button{border:0;background:none;padding:2px 8px}
+.ptHeads{display:grid;gap:2px;max-height:24vh;overflow:auto}
+.ptRead h4{margin:0 0 4px;font-size:13px;color:var(--mu)}
+.ptRead pre{margin:0;border:1.5px solid #e6e0dc;border-radius:10px;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:14px;max-height:26vh;overflow:auto}
+.ptWarn{margin:0;color:#a30f38;font-weight:600;font-size:13px}
+</style>
+<dialog id="ptDialog" aria-labelledby="ptTitle"></dialog>
+<script>
+// The program reads the files and draws the pages; nothing is made up here.
+const partsApi=(()=>{
+  async function ask(action,body){
+    const answer=await editorRead(action,{job,...body});
+    if(answer.error)throw Error(answer.error);
+    return answer;
+  }
+  return {
+    async files(pattern){return (await ask("part-files",{path:pattern})).files},
+    outline:path=>ask("outline",{path}),
+    async page(path,page,width){
+      const {png}=await ask("page-image",{path,page,width});
+      const bytes=Uint8Array.from(atob(png),c=>c.charCodeAt(0));
+      const bitmap=await createImageBitmap(new Blob([bytes],{type:"image/png"}));
+      // A canvas, because the editor allows no picture from data in the page.
+      const canvas=Object.assign(document.createElement("canvas"),{width:bitmap.width,height:bitmap.height});
+      canvas.getContext("2d").drawImage(bitmap,0,0);
+      bitmap.close();
+      return canvas;
+    },
+    read:(path,choice)=>ask("read-parts",{path,choice}),
+  };
+})();
+
+const PT_DOCUMENT=/\.(md|markdown|txt|pdf|docx|pptx)$/i;
+const ptName=path=>path.split(/[\\/]/).pop();
+const ptNode=(tag,props={},...children)=>{
+  const node=Object.assign(document.createElement(tag),props);
+  node.append(...children.filter(c=>c!=null&&c!==false));
+  return node;
+};
+const ptButton=(label,onclick,props={})=>ptNode("button",{type:"button",textContent:label,onclick,...props});
+// What the list says beside a file.
+function ptSummary(choice){
+  if(!choice)return "@@ptAllText@@";
+  if(choice.box)return "@@ptInBox@@";
+  if(choice.pages)return fill("@@ptPagesChosen@@",{n:num(Object.keys(choice.pages).length)});
+  if(choice.blocks)return fill("@@ptBlocksChosen@@",{n:num(choice.blocks.length)});
+  if(choice.slides)return fill("@@ptSlidesChosen@@",{n:num(Object.keys(choice.slides).length)});
+  return fill("@@ptPartsChosen@@",{n:num(choice.parts.length)});
+}
+function ptStore(key,path,choice){
+  const n=N[key], parts={...(n.parts||{})};
+  if(choice)parts[path]=choice; else delete parts[path];
+  if(Object.keys(parts).length)n.parts=parts; else delete n.parts;
+  if(ptStopped?.file===path)ptStopped=null;
+  checkpoint();
+  draw();
+}
+async function ptList(box,key){
+  const n=N[key];
+  let files;
+  try{files=await partsApi.files(n.c[0][1])}
+  catch(error){box.replaceChildren(ptNode("p",{className:"ptWarn",textContent:error.message}));return}
+  if(!box.isConnected)return;
+  const chosen=n.parts||{};
+  const all=[...files.filter(path=>PT_DOCUMENT.test(path)),...Object.keys(chosen).filter(path=>!files.includes(path))];
+  box.closest(".ptSection").hidden=!all.length;
+  // Thousands of files stay quick: the chosen ones first, then the first few.
+  all.sort((a,b)=>!!chosen[b]-!!chosen[a]);
+  const row=path=>{
+    const gone=!files.includes(path);
+    return ptNode("div",{className:"ptRow"},
+      ptNode("span",{},ptNode("b",{textContent:ptName(path),title:path}),ptNode("small",{textContent:gone?"@@ptGone@@":chosen[path]?ptSummary(chosen[path]):""})),
+      ptNode("span",{className:"ptChip"+(gone?" bad":chosen[path]?" some":""),textContent:gone?"@@ptNoFile@@":chosen[path]?"@@ptSome@@":"@@ptWhole@@"}),
+      gone?ptButton("@@ptForget@@",()=>ptStore(key,path,null)):ptButton("@@ptChoose@@",()=>ptOpen(key,path),{ariaLabel:"@@ptChoose@@ "+ptName(path)}));
+  };
+  let shown=30;
+  const paint=()=>{
+    box.replaceChildren(...all.slice(0,shown).map(row));
+    if(all.length>shown)box.append(ptButton(fill("@@ptMore@@",{n:num(all.length-shown)}),()=>{shown+=200;paint()}));
+  };
+  paint();
+}
+
+// One open chooser: a working copy, written to the step only by the last button.
+let ptNow=null;
+async function ptOpen(key,path){
+  const dialog=$("ptDialog");
+  const now=ptNow={key,path,choice:structuredClone(N[key].parts?.[path]??null),turn:0};
+  const body=ptNode("div",{className:"ptBody"});
+  const read=ptNode("div",{className:"ptRead",ariaLive:"polite"});
+  const use=ptButton("@@ptUse@@",()=>{ptStore(key,path,now.choice);dialog.close()},{className:"p"});
+  const whole=ptButton("@@ptReadWhole@@",()=>{now.choice=null;paint();changed()});
+  dialog.replaceChildren(
+    ptNode("div",{className:"ptTop"},ptNode("h3",{id:"ptTitle",textContent:ptName(path)}),ptButton("@@ptClose@@",()=>dialog.close())),
+    body, ptNode("div",{className:"ptBottom"},whole,use));
+  dialog.showModal();
+  let outline, paint=()=>{}, timer;
+  const changed=()=>{
+    whole.disabled=!now.choice;
+    use.textContent=now.choice?"@@ptUse@@":"@@ptUseWhole@@";
+    clearTimeout(timer);
+    const turn=++now.turn;
+    read.replaceChildren(ptNode("h4",{textContent:fill("@@ptReadFrom@@",{file:ptName(path)})}),ptNode("p",{className:"ptNote",textContent:"@@ptReading@@"}));
+    // The text is always what the program reads, never put together here.
+    timer=setTimeout(async()=>{
+      let got,failed;
+      try{got=await partsApi.read(path,now.choice)}catch(error){failed=error.message}
+      if(ptNow!==now||turn!==now.turn)return;
+      read.lastChild.remove();
+      if(failed){read.append(ptNode("p",{className:"ptWarn",textContent:failed}));return}
+      for(const name of got.missing)read.append(ptNode("p",{className:"ptWarn",textContent:fill("@@ptMissing@@",{part:name})}));
+      const text=got.text.length>20000?got.text.slice(0,20000)+"\n…":got.text;
+      read.append(text.trim()?ptNode("pre",{textContent:text,tabIndex:0}):ptNode("p",{className:"ptWarn",textContent:"@@ptNothing@@"}));
+    },200);
+  };
+  body.append(ptNode("p",{className:"ptNote",textContent:"@@ptReading@@"}));
+  try{outline=await partsApi.outline(path)}
+  catch(error){
+    if(ptNow!==now)return;
+    body.replaceChildren(ptNode("p",{className:"ptWarn",textContent:error.message}));
+    use.disabled=whole.disabled=true;
+    return;
+  }
+  if(ptNow!==now)return;
+  const view=ptNode("div",{className:"ptBlocks",style:"display:grid;gap:10px;min-width:0"});
+  body.replaceChildren(view,read);
+  paint={pdf:ptPdf,docx:ptDocx,pptx:ptPptx,text:ptText}[outline.kind](view,outline,now,changed);
+  paint();
+  changed();
+}
+
+function ptPdf(view,outline,now,changed){
+  let page=1, perPage=!!now.choice?.pages?.[1];
+  const clamp=v=>Math.min(1,Math.max(0,v)), round=v=>Math.round(v*10000)/10000;
+  const own=()=>now.choice?.pages?.[page];
+  const common=()=>now.choice?.box?[now.choice.box]:[];
+  // A page follows the box of every page until it gets boxes of its own.
+  const boxes=()=>perPage?own()??common():common();
+  function set(list){
+    const box=now.choice?.box, pages={...(now.choice?.pages||{})};
+    let every=box;
+    if(!perPage)every=list.at(-1);
+    // An empty list leaves the page out, where the other pages have a box.
+    else if(list.length||box)pages[page]=list;
+    else delete pages[page];
+    const next={...(every&&{box:every}),...(Object.keys(pages).length&&{pages})};
+    now.choice=Object.keys(next).length?next:null;
+  }
+  const sheet=ptNode("div",{className:"ptPage"});
+  const [w,h]=outline.size;
+  // Whole page in sight: never taller than most of the window.
+  sheet.style.aspectRatio=`${w}/${h}`;
+  sheet.style.maxWidth=`calc(48vh * ${w/h})`;
+  const picture=ptNode("div",{className:"ptPicture"});
+  sheet.append(picture);
+  let drawn=0;
+  function paintBoxes(focus){
+    sheet.querySelectorAll(".ptBox").forEach(b=>b.remove());
+    if(!picture.isConnected)sheet.prepend(picture);
+    boxes().forEach(([l,t,r,b],i)=>{
+      const box=ptNode("div",{className:"ptBox",tabIndex:0,role:"group",ariaLabel:fill("@@ptBoxName@@",{n:i+1,l:Math.round(l*100),t:Math.round(t*100),r:Math.round(r*100),b:Math.round(b*100)})});
+      box.dataset.i=i;
+      Object.assign(box.style,{left:l*100+"%",top:t*100+"%",width:(r-l)*100+"%",height:(b-t)*100+"%"});
+      for(const c of ["nw","ne","sw","se"]){const dot=ptNode("i");dot.dataset.c=c;box.append(dot)}
+      box.onkeydown=event=>{
+        const arrow={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[event.key];
+        const list=boxes().map(x=>[...x]);
+        if(event.key==="Delete"||event.key==="Backspace"){event.preventDefault();list.splice(i,1);set(list);all();add.focus();return}
+        if(!arrow)return;
+        event.preventDefault();
+        const x=list[i], step=event.altKey?.002:.01;
+        const [dx,dy]=[arrow[0]*step,arrow[1]*step];
+        if(event.shiftKey){x[2]=round(Math.max(x[0]+.01,clamp(x[2]+dx)));x[3]=round(Math.max(x[1]+.01,clamp(x[3]+dy)))}
+        else{
+          const mx=Math.min(1-x[2],Math.max(-x[0],dx)), my=Math.min(1-x[3],Math.max(-x[1],dy));
+          list[i]=[x[0]+mx,x[1]+my,x[2]+mx,x[3]+my].map(round);
+        }
+        set(list);paintBoxes(i);changed();
+      };
+      sheet.append(box);
+      if(i===focus)box.focus({preventScroll:true});
+    });
+    remove.disabled=!boxes().length;
+  }
+  // Mouse, pen and touch alike: draw on the page, move a box, pull a corner.
+  sheet.onpointerdown=event=>{
+    if(event.button)return;
+    event.preventDefault();
+    const frame=sheet.getBoundingClientRect();
+    const at=e=>[clamp((e.clientX-frame.left)/frame.width),clamp((e.clientY-frame.top)/frame.height)];
+    const [x0,y0]=at(event), hit=event.target.closest(".ptBox"), corner=event.target.dataset.c;
+    const before=boxes().map(x=>[...x]);
+    let index=hit?+hit.dataset.i:perPage?before.length:0, moved=false;
+    const start=hit?before[index]:null;
+    const move=e=>{
+      const [x,y]=at(e);
+      if(!moved&&Math.hypot((x-x0)*frame.width,(y-y0)*frame.height)<4)return;
+      moved=true;
+      let box;
+      if(!start)box=[Math.min(x0,x),Math.min(y0,y),Math.max(x0,x),Math.max(y0,y)];
+      else if(corner){
+        const [l,t,r,b]=start, fx=corner[1]==="w"?r:l, fy=corner[0]==="n"?b:t;
+        const px=(corner[1]==="w"?l:r)+x-x0, py=(corner[0]==="n"?t:b)+y-y0;
+        box=[Math.min(fx,clamp(px)),Math.min(fy,clamp(py)),Math.max(fx,clamp(px)),Math.max(fy,clamp(py))];
+      }else{
+        const [l,t,r,b]=start, dx=Math.min(1-r,Math.max(-l,x-x0)), dy=Math.min(1-b,Math.max(-t,y-y0));
+        box=[l+dx,t+dy,r+dx,b+dy];
+      }
+      // A sliver is a slip of the hand.
+      if(box[2]-box[0]<.01||box[3]-box[1]<.01)return;
+      const list=perPage?before.map(x=>[...x]):[];
+      list[perPage?index:0]=box.map(round);
+      set(list);paintBoxes();
+    };
+    const up=()=>{
+      removeEventListener("pointermove",move);removeEventListener("pointerup",up);removeEventListener("pointercancel",up);
+      if(moved){all();sheet.querySelector(`.ptBox[data-i="${perPage?index:0}"]`)?.focus({preventScroll:true});changed()}
+      else if(hit)hit.focus({preventScroll:true});
+    };
+    addEventListener("pointermove",move);addEventListener("pointerup",up);addEventListener("pointercancel",up);
+  };
+  const same=ptButton("@@ptEveryPage@@",()=>mode(false)), only=ptButton("@@ptThisPage@@",()=>mode(true));
+  const note=ptNode("p",{className:"ptNote"});
+  // Changing the way of drawing changes nothing that was chosen.
+  function mode(each){perPage=each;all()}
+  const follow=ptButton("@@ptFollow@@",()=>{
+    const pages={...now.choice.pages};
+    delete pages[page];
+    const next={...(now.choice.box&&{box:now.choice.box}),...(Object.keys(pages).length&&{pages})};
+    now.choice=Object.keys(next).length?next:null;
+    all();changed();same.focus();
+  });
+  const state=ptNode("p",{className:"ptWarn"});
+  const add=ptButton("@@ptAddBox@@",()=>{
+    const list=perPage?boxes().map(x=>[...x]):[];
+    list.push([.1,.1,.9,.9]);set(list);all();changed();paintBoxes(boxes().length-1);
+  });
+  const remove=ptButton("@@ptRemoveBox@@",()=>{set(boxes().slice(0,-1));all();changed()});
+  const number=ptNode("input",{type:"number",min:1,max:outline.pages,ariaLabel:"@@ptPageNumber@@"});
+  const go=to=>{page=Math.min(outline.pages,Math.max(1,Math.trunc(to)||1));perPage=!!own()||perPage;all()};
+  const prev=ptButton("@@ptPrev@@",()=>go(page-1)), next=ptButton("@@ptNext@@",()=>go(page+1));
+  number.onchange=()=>go(number.value);
+  const chosen=ptNode("p",{className:"ptNote"});
+  view.append(ptNode("div",{className:"ptSeg"},same,only),note,state,sheet,
+    ptNode("div",{className:"ptBar"},add,remove,follow),
+    ptNode("div",{className:"ptBar"},prev,number,ptNode("span",{textContent:fill("@@ptOfPages@@",{n:num(outline.pages)})}),next),chosen);
+  function all(){
+    same.ariaPressed=String(!perPage);only.ariaPressed=String(perPage);
+    note.textContent=perPage?"@@ptThisPageNote@@":"@@ptEveryPageNote@@";
+    number.value=page;prev.disabled=page<=1;next.disabled=page>=outline.pages;
+    follow.hidden=own()===undefined;
+    state.textContent=own()===undefined?"":!perPage?"@@ptOwnBoxes@@":own().length?"":"@@ptLeftOut@@";
+    state.hidden=!state.textContent;
+    // Only the page in sight is drawn, so a long file stays quick.
+    if(drawn!==page){
+      const asked=drawn=page;
+      picture.replaceChildren();
+      const width=Math.round(Math.min(2000,Math.max(100,(sheet.clientWidth||700)*devicePixelRatio)));
+      partsApi.page(now.path,asked,width).then(canvas=>{
+        if(drawn!==asked)return;
+        // Pages of one file may differ in shape.
+        sheet.style.aspectRatio=`${canvas.width}/${canvas.height}`;
+        sheet.style.maxWidth=`calc(48vh * ${canvas.width/canvas.height})`;
+        picture.replaceChildren(canvas);
+      },error=>{if(drawn===asked)picture.replaceChildren(ptNode("p",{className:"ptWarn",textContent:error.message}))});
+    }
+    const marked=Object.keys(now.choice?.pages||{}).map(Number);
+    chosen.textContent=marked.length?fill("@@ptPagesWithBox@@",{pages:marked.slice(0,40).join(", ")+(marked.length>40?" …":"")}):"";
+    paintBoxes();
+  }
+  return ()=>{perPage=!!own();all()};
+}
+
+function ptDocx(view,outline,now,changed){
+  const list=ptNode("div",{className:"ptBlocks"});
+  const lost=ptNode("div");
+  view.append(ptNode("p",{className:"ptNote",textContent:"@@ptWordNote@@"}),lost,list);
+  return function paint(){
+    const chosen=new Set(now.choice?.blocks||[]), here=new Set(outline.blocks.map(b=>b.id));
+    const gone=[...chosen].filter(id=>!here.has(id));
+    lost.replaceChildren(...(gone.length?[ptNode("p",{className:"ptWarn",textContent:fill("@@ptGoneBlocks@@",{n:num(gone.length)})}),
+      ptButton("@@ptForget@@",()=>{set(new Set([...chosen].filter(id=>here.has(id))))})]:[]));
+    function set(ids){
+      now.choice=ids.size?{blocks:[...ids]}:null;
+      paint();changed();
+    }
+    // Nothing chosen reads everything, so nothing looks left out.
+    list.classList.toggle("some",!!now.choice);
+    let under=0;
+    list.replaceChildren(...outline.blocks.map(block=>{
+      if(under&&block.type==="heading"&&block.level<=under)under=0;
+      const taken=!!under, on=taken||chosen.has(block.id);
+      if(!under&&block.type==="heading"&&chosen.has(block.id))under=block.level;
+      const check=ptNode("input",{type:"checkbox",checked:on,disabled:taken,title:taken?"@@ptUnderHeading@@":""});
+      check.dataset.id=block.id;
+      check.onchange=()=>{
+        const ids=new Set(chosen);
+        if(check.checked){
+          ids.add(block.id);
+          // What stands under a heading comes with it.
+          if(block.type==="heading")for(let i=outline.blocks.indexOf(block)+1;i<outline.blocks.length;i++){
+            const next=outline.blocks[i];
+            if(next.type==="heading"&&next.level<=block.level)break;
+            ids.delete(next.id);
+          }
+        }else ids.delete(block.id);
+        set(ids);
+        list.querySelector(`input[data-id="${CSS.escape(block.id)}"]`).focus();
+      };
+      let text;
+      if(block.type==="table")text=ptNode("span",{},ptNode("b",{textContent:"@@ptTable@@"}),
+        ptNode("table",{},...block.rows.slice(0,8).map(r=>ptNode("tr",{},...r.map(c=>ptNode("td",{textContent:c}))))),block.rows.length>8?"…":"");
+      else text=ptNode(block.type==="heading"?"b":"span",{textContent:block.text});
+      const row=ptNode("label",{className:"ptBlock"+(on?" on":"")},check,text);
+      if(block.type==="heading")row.style.paddingLeft=10+(block.level-1)*14+"px";
+      return row;
+    }));
+  };
+}
+
+function ptPptx(view,outline,now,changed){
+  let current=outline.slides[0]?.id;
+  const [w,h]=outline.size;
+  const strip=ptNode("div",{className:"ptSlides",role:"group",ariaLabel:"@@ptSlides@@"});
+  const head=ptNode("div",{className:"ptBar"}), stage=ptNode("div",{className:"ptSlide"});
+  const notes=ptNode("p",{className:"ptNotes"}), lost=ptNode("div");
+  stage.style.aspectRatio=`${w}/${h}`;
+  stage.style.maxWidth=`calc(50vh * ${w/h})`;
+  const withNotes=ptNode("input",{type:"checkbox"});
+  withNotes.onchange=()=>{now.choice.notes=withNotes.checked;paint();changed()};
+  const set=slides=>{
+    now.choice=Object.keys(slides).length?{slides,notes:now.choice?.notes??true}:null;
+    paint();changed();
+  };
+  const buttons=outline.slides.map(slide=>ptButton("",()=>{current=slide.id;paint()}));
+  strip.append(...buttons);
+  view.append(ptNode("p",{className:"ptNote",textContent:"@@ptSlideNote@@"}),lost,strip,head,stage,notes,
+    ptNode("label",{className:"ptCheck"},withNotes,ptNode("span",{textContent:"@@ptWithNotes@@"})));
+  function paint(){
+    const slides=now.choice?.slides||{};
+    const gone=Object.keys(slides).filter(id=>!outline.slides.some(s=>s.id===id));
+    lost.replaceChildren(...(gone.length?[ptNode("p",{className:"ptWarn",textContent:fill("@@ptGoneSlides@@",{n:num(gone.length)})}),
+      ptButton("@@ptForget@@",()=>set(Object.fromEntries(Object.entries(slides).filter(([id])=>!gone.includes(id)))))]:[]));
+    outline.slides.forEach((slide,i)=>{
+      const b=buttons[i], on=!!slides[slide.id];
+      b.textContent=slide.number+(on?" ✓":"");
+      b.className=on?"on":"";
+      b.ariaCurrent=String(slide.id===current);
+      b.ariaLabel=fill(on?"@@ptSlideOn@@":"@@ptSlideOff@@",{n:slide.number});
+    });
+    const slide=outline.slides.find(s=>s.id===current);
+    const on=!!slides[current], without=slides[current]?.without||[];
+    const pick=ptNode("input",{type:"checkbox",checked:on});
+    pick.onchange=()=>{
+      const next={...slides};
+      if(pick.checked)next[current]={without:[]}; else delete next[current];
+      set(next);head.querySelector("input").focus();
+    };
+    head.replaceChildren(ptNode("label",{className:"ptCheck"},pick,ptNode("span",{textContent:fill("@@ptReadSlide@@",{n:slide.number})})),
+      ptButton("@@ptAllSlides@@",()=>set(Object.fromEntries(outline.slides.map(s=>[s.id,slides[s.id]||{without:[]}])))));
+    stage.replaceChildren(...slide.boxes.map(box=>{
+      const read=on&&!without.includes(box.id);
+      const b=ptButton(box.text,()=>{
+        // On a slide not yet chosen, a press chooses it with this box alone.
+        const left=on?without:slide.boxes.map(x=>x.id).filter(id=>id!==box.id);
+        const next=on?(left.includes(box.id)?left.filter(id=>id!==box.id):[...left,box.id]):left;
+        set({...slides,[current]:{without:next}});
+        stage.querySelector(`[data-id="${CSS.escape(box.id)}"]`).focus();
+      },{ariaPressed:String(read),title:box.text});
+      b.dataset.id=box.id;
+      Object.assign(b.style,{left:box.x/w*100+"%",top:box.y/h*100+"%",width:box.w/w*100+"%",height:box.h/h*100+"%"});
+      return b;
+    }));
+    notes.textContent=slide.notes?fill("@@ptNotesAre@@",{notes:slide.notes}):"";
+    notes.hidden=!slide.notes;
+    withNotes.disabled=!now.choice;
+    withNotes.checked=now.choice?.notes??true;
+  }
+  return paint;
+}
+
+function ptText(view,outline,now,changed){
+  const parts=()=>now.choice?.parts||[];
+  const set=list=>{now.choice=list.length?{parts:list}:null;paint();changed()};
+  // Editable only so that a keyboard can select in it; nothing can change it.
+  const area=ptNode("div",{className:"ptText",role:"textbox",ariaMultiLine:"true",ariaReadOnly:"true",ariaLabel:"@@ptFileText@@",contentEditable:"true",spellcheck:false,inputMode:"none"});
+  for(const type of ["beforeinput","paste","drop","cut","dragstart"])area.addEventListener(type,e=>e.preventDefault());
+  const selected=()=>{
+    const selection=getSelection();
+    if(!selection.rangeCount)return null;
+    const range=selection.getRangeAt(0);
+    if(!area.contains(range.startContainer)||!area.contains(range.endContainer))return null;
+    const lead=range.cloneRange();
+    lead.selectNodeContents(area);lead.setEnd(range.startContainer,range.startOffset);
+    const start=lead.toString().length, text=range.toString();
+    if(!text.trim())return null;
+    const all=outline.text;
+    return {text,before:all.slice(Math.max(0,start-32),start),after:all.slice(start+text.length,start+text.length+32)};
+  };
+  const add=ptButton("@@ptAddText@@",()=>{const part=selected();if(part)set([...parts(),part])},{disabled:true});
+  // A press on the button must not take the selection away first.
+  add.onpointerdown=event=>event.preventDefault();
+  const watch=()=>{if(!area.isConnected)return document.removeEventListener("selectionchange",watch);add.disabled=!selected()};
+  document.addEventListener("selectionchange",watch);
+  const chosen=ptNode("ul",{className:"ptChosen"}), heads=ptNode("div",{className:"ptHeads"});
+  view.append(ptNode("p",{className:"ptNote",textContent:"@@ptDragNote@@"}),area,ptNode("div",{className:"ptBar"},add),chosen);
+  if(outline.headings.length)view.append(ptNode("p",{className:"ptNote",textContent:"@@ptByHeading@@"}),heads);
+  // The program counts characters, the page UTF-16 units.
+  const units=count=>{let i=0;while(count-->0&&i<outline.text.length)i+=outline.text.codePointAt(i)>0xffff?2:1;return i};
+  function spanOf(part){
+    if(part.heading!=null){
+      const found=outline.headings.find(h=>h.path===part.heading);
+      return found&&[units(found.start),units(found.end)];
+    }
+    let at=outline.text.indexOf(part.before+part.text+part.after);
+    if(at>=0)at+=part.before.length; else at=outline.text.indexOf(part.text);
+    return at<0?null:[at,at+part.text.length];
+  }
+  function paint(){
+    const spans=parts().map(spanOf).filter(Boolean).sort((a,b)=>a[0]-b[0]);
+    const nodes=[];let at=0;
+    for(const [start,end] of spans){
+      if(end<=at)continue;
+      nodes.push(outline.text.slice(at,Math.max(at,start)),ptNode("mark",{textContent:outline.text.slice(Math.max(at,start),end)}));
+      at=end;
+    }
+    area.replaceChildren(...nodes,outline.text.slice(at));
+    chosen.replaceChildren(...parts().map((part,i)=>{
+      const name=part.heading??part.text.replace(/\s+/g," ");
+      return ptNode("li",{},ptNode("span",{textContent:(spanOf(part)?"":"@@ptNotFound@@ ")+name,title:name}),
+        ptButton("✕",()=>set(parts().filter((_,j)=>j!==i)),{ariaLabel:fill("@@ptRemovePart@@",{part:name.slice(0,60)})}));
+    }));
+    heads.replaceChildren(...outline.headings.map(h=>{
+      const check=ptNode("input",{type:"checkbox",checked:parts().some(p=>p.heading===h.path)});
+      check.onchange=()=>{
+        set(check.checked?[...parts(),{heading:h.path}]:parts().filter(p=>p.heading!==h.path));
+        heads.querySelector(`input[data-path="${CSS.escape(h.path)}"]`).focus();
+      };
+      check.dataset.path=h.path;
+      return ptNode("label",{className:"ptCheck"},check,ptNode("span",{textContent:h.path}));
+    }));
+  }
+  return paint;
+}
+
+// A run which stopped on a chosen part: which file, which part, choose again.
+let ptStopped=null;
+// A run tells a failed step inside its answer, without the parts it missed.
+// The program is asked for them, so that no sentence has to be taken apart.
+async function ptStoppedRun(answer){
+  ptStop(answer.missing_parts);
+  const step=answer.failure?.step, chosen=!answer.missing_parts&&answer.error&&N[step]?.parts;
+  if(!chosen)return;
+  const files=Object.keys(chosen).sort((a,b)=>answer.error.includes(b)-answer.error.includes(a));
+  for(const file of files){
+    const read=await editorRead("read-parts",{job,path:file,choice:chosen[file]}).catch(()=>null);
+    if(read?.missing?.length)return ptStop({file,parts:read.missing});
+  }
+}
+function ptStop(found){
+  ptStopped=found||null;
+  const key=found&&Object.keys(N).find(k=>N[k].parts?.[found.file]);
+  // Its error may name another step than the one which reads the file.
+  if(!key)return;
+  sel=key;es=null;tab="cfg";draw();
+  // Low windows show little of a panel: bring the box into sight.
+  document.querySelector(".ptStop")?.scrollIntoView({block:"center"});
+}
+function ptStopBox(key){
+  const {file,parts}=ptStopped;
+  return ptNode("div",{className:"ptStop",role:"alert"},
+    ...parts.map(part=>ptNode("b",{textContent:fill("@@ptStopped@@",{file:ptName(file),part})})),
+    ptNode("span",{textContent:"@@ptStopKept@@"}),
+    ptButton("@@ptAgain@@",()=>ptOpen(key,file)));
+}
+
+// The list in the settings of a file step which reads documents.
+{
+  const earlier=stepEditors.file;
+  stepEditors.file=(panel,n)=>{
+    earlier?.(panel,n);
+    const key=sel, path=n.c[0][1].trim();
+    if(!/(\.(md|markdown|txt|pdf|docx|pptx)|\*)$/i.test(path)&&!n.parts)return;
+    const list=ptNode("div",{className:"ptList"});
+    const section=ptNode("div",{className:"sf ptSection"},ptNode("p",{className:"sfHead",textContent:"@@ptHead@@"}),ptNode("p",{className:"sfNote",textContent:"@@ptIntro@@"}),
+      ptStopped&&n.parts?.[ptStopped.file]?ptStopBox(key):null,list);
+    panel.querySelector(".fs")?.after(section);
+    ptList(list,key);
+    // Another path names other files.
+    panel.querySelector('[data-c="0"]')?.addEventListener("change",()=>ptList(list,key));
+  };
+}
+</script>

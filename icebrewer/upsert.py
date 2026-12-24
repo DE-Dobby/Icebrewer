@@ -4,6 +4,7 @@ import math
 import re
 from bisect import bisect_left
 from dataclasses import dataclass
+from fractions import Fraction
 from io import StringIO
 
 import pyarrow as pa
@@ -21,7 +22,7 @@ from pyiceberg.io.pyarrow import (
     schema_to_pyarrow,
 )
 
-from . import memory, table_step
+from . import memory, table_step, unread
 from .integrity import normalized
 
 
@@ -38,6 +39,76 @@ def keys(step):
     if "replace_by" in step and step["replace_by"] not in columns:
         raise ValueError("replace_by must be one of the upsert key columns")
     return columns
+
+
+def brake(step):
+    """The share of the groups which remove_missing may remove, None for any."""
+    value = step["remove_missing"]
+    if isinstance(value, bool):
+        return None
+    found = isinstance(value, str) and re.fullmatch(r"([0-9]+(\.[0-9]+)?) ?%", value)
+    if not found or Fraction(found[1]) > 100:
+        raise ValueError(
+            "remove_missing must be true, false or a share from 0% to 100%, "
+            "such as 20%"
+        )
+    return Fraction(found[1]) / 100
+
+
+def check_removal(step, old, incoming, columns, stale, kept=()):
+    """Stop when the input looks too incomplete to remove what it lacks."""
+    target = step.get("table")
+    if not len(incoming):
+        raise ValueError(
+            f"The input of {target} has no rows, which remove_missing never accepts. "
+            "Check the input of the job. Nothing was changed"
+        )
+    share = brake(step)
+    if share is None or not stale:
+        return
+    if group := step.get("replace_by"):
+        values = normalized(old[group])
+        held = pc.unique(values)
+        lost = held.filter(
+            pc.invert(pc.is_in(held, value_set=normalized(incoming[group])))
+        )
+        if kept:
+            # A document which cannot be read is still there.
+            here = values.take(pa.array(sorted(kept), pa.int64()))
+            lost = lost.filter(pc.invert(pc.is_in(lost, value_set=here)))
+        total, gone = len(held), len(lost)
+    else:
+        total, gone = len(old), len(stale)
+    may = math.floor(share * total)
+    # One may always go where that leaves something, as in a folder of three.
+    if not may and share and total > 1:
+        may = 1
+    if gone <= may:
+        return
+    # A path says more about a document than its hashed ID.
+    path = table_step.renames(step).get("path", "path")
+    named = [path] if path in old.column_names else ([group] if group else columns)
+    if group:
+        rows = pc.index_in(lost, value_set=values).to_pylist()
+    else:
+        rows = sorted(stale)
+    examples = old.select(named).take(pa.array(rows, pa.int64())).to_pylist()
+    # A document has many rows but one name.
+    every = list(dict.fromkeys(" ".join(str(v) for v in r.values()) for r in examples))
+    names = every[:5]
+    listed = ", ".join(names) + (", …" if len(every) > 5 else "")
+    error = ValueError(
+        f"remove_missing would remove {gone} of {total} values of "
+        f"{group or ', '.join(columns)} from {target}, "
+        f"more than {step['remove_missing']}: {listed}. "
+        "Nothing was changed. If they are really gone, raise the share or set "
+        "remove_missing: true for one run"
+    )
+    # The editor shows these beside the message.
+    error.missing = dict(
+        total=total, count=gone, limit=str(step["remove_missing"]), names=names
+    )
+    raise error
 
 
 def validate_keys(data, columns, side):
@@ -93,6 +164,7 @@ class Plan:
     remove: list
     counts: dict
     changes: list
+    documents: dict | None = None
 
     def stage(self, table, tx, branch, props):
         if not self.remove:
@@ -109,13 +181,15 @@ class Plan:
         ).overwrite() as op:
             for file in self.remove:
                 op.delete_data_file(file)
-            for file in _dataframe_to_data_files(
-                table_metadata=tx.table_metadata,
-                io=table.io,
-                df=table_step.arrange(tx.table_metadata, self.write),
-                write_uuid=op.commit_uuid,
-            ):
-                op.append_data_file(file)
+            # Removing whole files may leave nothing to write.
+            if len(self.write):
+                for file in _dataframe_to_data_files(
+                    table_metadata=tx.table_metadata,
+                    io=table.io,
+                    df=table_step.arrange(tx.table_metadata, self.write),
+                    write_uuid=op.commit_uuid,
+                ):
+                    op.append_data_file(file)
 
 
 def unnumbered(field_type):
@@ -267,15 +341,25 @@ def plan(table, step, incoming):
 
     updated = len(remove_rows)
     stale = set()
-    if group := step.get("replace_by"):
+    group = step.get("replace_by")
+    kept = unread.protected(step, old, incoming)
+    if step.get("remove_missing"):
+        memory.check(extra_bytes=100 * len(old))
+        stale = set(range(len(old))).difference(matches.values(), kept)
+        check_removal(step, old, incoming, columns, stale, kept)
+    elif group:
         # The key includes the group. Identify obsolete pieces separately
-        # from updates, then replace every piece of each changed document.
+        # from updates.
         selected = pc.is_in(
             normalized(old[group]), value_set=normalized(incoming[group])
         )
         stale = set(pc.indices_nonzero(selected).to_pylist()).difference(
-            matches.values()
+            matches.values(), kept
         )
+    documents = None
+    if group:
+        documents = unread.states(step, old, incoming, changed, stale)
+        # Replace every piece of each changed document.
         touched = pa.concat_arrays(
             [
                 normalized(incoming[group])
@@ -286,14 +370,18 @@ def plan(table, step, incoming):
                 .combine_chunks(),
             ]
         )
-        remove_rows = pc.indices_nonzero(
-            pc.is_in(normalized(old[group]), value_set=touched)
-        ).to_pylist()
+        remove_rows = set(
+            pc.indices_nonzero(
+                pc.is_in(normalized(old[group]), value_set=touched)
+            ).to_pylist()
+        ).difference(kept)
         changed = pc.indices_nonzero(
             pc.is_in(normalized(incoming[group]), value_set=touched)
         ).to_pylist()
-        for i in sorted(stale)[: 5 - len(examples)]:
-            examples.append({"before": old.slice(i, 1).to_pylist()[0], "after": None})
+    else:
+        remove_rows |= stale
+    for i in sorted(stale)[: 5 - len(examples)]:
+        examples.append({"before": old.slice(i, 1).to_pylist()[0], "after": None})
 
     remove = []
     rewrite = []
@@ -333,4 +421,4 @@ def plan(table, step, incoming):
                 write.field(i).with_type(pa.string_view()),
                 write.column(i).cast(pa.string_view()),
             )
-    return Plan(full, write, remove, counts, examples)
+    return Plan(full, write, remove, counts, examples, documents)

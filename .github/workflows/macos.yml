@@ -1,17 +1,10 @@
-# The tests of ci.yml on macOS, in a workflow of its own: GitHub has few Mac runners,
-# and a job which never got one must not turn the CI badge of main red.
+# The tests of ci.yml on macOS. Nothing here runs by itself: it is started by hand
+# on the commit to be released (docs/releasing.md).
 name: macOS
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  # A newer push to a pull request replaces its run. Every commit of main is checked.
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: true
 
 jobs:
   test:
@@ -20,8 +13,6 @@ jobs:
       matrix:
         os: [macos-latest]
         python: ["3.11", "3.12", "3.13", "3.14"]
-        # GitHub has few Mac runners. Only a run started by hand tests 3.12 and 3.13 on macOS.
-        exclude: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[]' || '[{"os":"macos-latest","python":"3.12"},{"os":"macos-latest","python":"3.13"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -44,6 +35,6 @@ jobs:
           cd "$(mktemp -d)"
           icebrewer --version
           icebrewer init
-          icebrewer verify orders.yaml
-          icebrewer run orders.yaml --run-id first
-          icebrewer history sales.orders
+          icebrewer verify shop_sales.yaml
+          icebrewer run shop_sales.yaml --run-id first
+          icebrewer history demo.order_lines

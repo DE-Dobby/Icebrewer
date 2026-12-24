@@ -193,11 +193,11 @@ def test_example_cli(tmp_path, monkeypatch, capsys, lang):
         return capsys.readouterr().out
 
     call("init", "--elt")
-    assert i18n.strings(lang)["rawPreview"] in call("verify", "orders.yaml")
-    assert i18n.strings(lang)["rawSaved"] in call("run", "orders.yaml")
-    (tmp_path / "orders.csv").unlink()
+    assert i18n.strings(lang)["rawPreview"] in call("verify", "shop_sales.yaml")
+    assert i18n.strings(lang)["rawSaved"] in call("run", "shop_sales.yaml")
+    (tmp_path / "example/orders.csv").unlink()
     assert i18n.strings(lang)["rawUsed"] in call(
-        "run", "orders.yaml", "--transform-only"
+        "run", "shop_sales.yaml", "--transform-only"
     )
 
 

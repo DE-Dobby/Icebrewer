@@ -582,8 +582,8 @@ def test_unresolved_alias_cannot_hide_previous_inventory(tmp_path):
 def test_recreated_input(tmp_path):
     from icebrewer import i18n
 
-    assert "run from the start" in i18n.translate_error("source_changed", "en")
-    assert "처음부터" in i18n.translate_error("source_changed", "ko")
+    assert "Start a new run" in i18n.translate_error("source_changed", "en")
+    assert "새로 실행" in i18n.translate_error("source_changed", "ko")
     cat = storage.catalog(tmp_path)
     cat.create_namespace("d")
     t = cat.create_table("d.source", pa.schema([("id", pa.int64())]))

@@ -103,7 +103,7 @@ def test_editor_menus(tmp_path, browser, lang):
         press("Enter")
         menu = page.get_by_role("menu")
         assert menu.get_by_role("group").count() == 4
-        assert menu.get_by_role("menuitem").count() == 10
+        assert menu.get_by_role("menuitem").count() == 11
         assert (
             page.locator("#menuHint small").inner_text()
             == i18n.strings(lang)["tidyHelp"]

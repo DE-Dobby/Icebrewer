@@ -102,7 +102,7 @@ function mountConnections(root,done){
  if(done)root.querySelector("main").classList.add("inline");
 const $=id=>root.getElementById(id);
 const origins={env:"@@originenv@@",aws:"@@originaws@@",profile:"@@originprofile@@"};
-const kinds={postgres:"@@kindPostgreSQL@@",mysql:"@@kindMySQL@@",s3:"@@kindS3@@",catalog:"@@connCatalog@@"};
+const kinds={postgres:"@@kindPostgreSQL@@",mysql:"@@kindMySQL@@",s3:"@@kindS3@@",catalog:"@@connCatalog@@",ai:"AI"};
 const database=k=>k==="postgres"||k==="mysql";
 const adding=!!done||location.search==="?add";
 const draft=!done&&(adding||location.search==="?back") && JSON.parse(sessionStorage.getItem("connectionReturn")||"null");
@@ -165,7 +165,8 @@ function show(data){
    if(name===data.catalog)actions.append(node("strong","@@connCurrent@@"));
    else button("@@connUse@@",async()=>show(await api({action:"use",name,origin})));
   }
-  if(origin==="saved")button("@@connEdit@@",()=>openForm(item));
+  // An AI is changed where its answers are asked for.
+  if(origin==="saved" && kind!=="ai")button("@@connEdit@@",()=>openForm(item));
   if(origin!=="local")button("@@connTry@@",async()=>{
    state.textContent="@@connSaving@@";
    await api({action:"test",name,origin});

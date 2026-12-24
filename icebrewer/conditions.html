@@ -277,6 +277,7 @@ function conditionEditor(panel,n){
 function condRender(){
   const box=$("conditions"), n=N[sel], key=sel;
   if(!box||n?.t!=="filt")return;
+  if(holdsSyllable(box,"conditions",condRender))return;
   const focused=box.contains(document.activeElement)?document.activeElement.dataset.f:null;
   const label=$("ins").querySelector('[data-c="0"]').closest("label");
   const parent=stepParent(key);

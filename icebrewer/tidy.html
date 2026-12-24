@@ -479,6 +479,7 @@ function tidyTrim(n,from){
 function tidyRender(){
   const box=$("tidy"), n=N[sel], key=sel;
   if(!box||n?.t!=="cols")return;
+  if(holdsSyllable(box,"tidy",tidyRender))return;
   const focused=box.contains(document.activeElement)?document.activeElement:null;
   const focus=focused&&{id:focused.dataset.f,start:focused.selectionStart,end:focused.selectionEnd};
   const scroll=box.querySelector(".tidyList")?.scrollTop;

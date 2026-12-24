@@ -852,6 +852,12 @@
       .sf input {flex:1;min-width:0;border:1px solid var(--ln);border-radius:8px;padding:6px 12px}
       /* Not .sf: the step editors lay that out as a column. */
       #searchForm {display:flex;gap:8px}
+      .hit {display:grid;grid-template-columns:22px minmax(0,1fr);gap:8px;padding:9px 0;border-bottom:1px solid var(--ln)}
+      .hit > b {display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--o2);color:var(--od);font-size:12px}
+      .hit small {display:block;color:var(--mu);font-size:12px;font-weight:600;overflow-wrap:anywhere}
+      .app .hitText {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;width:100%;border:0;background:none;padding:0;text-align:left;font:inherit;line-height:1.65;color:inherit;overflow-wrap:anywhere}
+      .app .hitText[aria-expanded=true] {display:block;white-space:pre-line}
+      .hit mark {background:var(--o2);color:inherit;border-radius:3px;font-weight:600}
       #searchForm input {flex:1;min-width:0;border:1px solid var(--ln);border-radius:8px;padding:6px 12px}
       .hr,.piece {padding:6px 0;border-bottom:1px solid var(--ln);overflow-wrap:anywhere}
       .hr {display:grid;grid-template-columns:42px minmax(0,1fr);gap:0 12px}
@@ -885,6 +891,19 @@
       .exportBar .error {overflow-wrap:anywhere}
       .rawBox { padding:12px; border-radius:10px; border:1px solid var(--o3); background:var(--o1); margin:14px 0 }
       .rawBox .toggle {display:flex; align-items:center; justify-content:space-between; color:var(--tx);font-weight:600}
+      .rawBox small {display:block;font-size:12px}
+      .fs .citeBox {margin:0}
+      .fs .models {border:0; margin:12px 0; padding:0; min-width:0; word-break:keep-all; overflow-wrap:anywhere}
+      .fs .models legend {padding:0; margin-bottom:6px; font-weight:600}
+      .fs .models .modelChoice {display:flex; gap:10px; align-items:flex-start; border:1.5px solid #e4dad4; border-radius:12px; padding:11px 12px; margin:0 0 8px; cursor:pointer; color:var(--tx)}
+      .fs .models .modelChoice:has(:checked) {border-color:var(--o); background:var(--o1)}
+      .fs .models .modelChoice input {flex:none; width:16px; height:16px; min-height:0; margin:2px 0 0; padding:0; accent-color:var(--o)}
+      .fs .models .modelLine {display:block}
+      .fs .models.held .modelSize, .fs .models.held .modelLine {display:none}
+      .fs .models small {display:block; font-size:12px}
+      .fs .models .modelTag {display:inline-block; background:#fde6d9; color:#b93a06; border-radius:6px; padding:0 7px; margin-left:6px; font:normal 700 11px/1.7 inherit; font-style:normal; white-space:nowrap}
+      .fs .models .modelAnew {background:#fff3d6; border-radius:10px; padding:11px 13px; overflow-wrap:anywhere}
+      #ins .fs label:has(+ .citeBox) .fieldError:empty {display:none}
       .rawBox input[type=checkbox] {appearance:none; flex:none; width:35px; height:21px; min-height:0; margin:0; padding:3px; border:none; border-radius:20px; background:#999; cursor:pointer}
       .rawBox input[type=checkbox]:checked {background:var(--o)}
       .rawBox input[type=checkbox]:before {content:"";display:block;background:white;height:15px;width:15px;border-radius:50%}
@@ -1033,6 +1052,8 @@
       </div>
       <!-- assist.html -->
       <!-- table-step.html -->
+      <!-- documents.html -->
+      <!-- searchstart.html -->
     </div>
     <!-- lineage.html -->
     <!-- studio.html -->
@@ -1046,7 +1067,9 @@
     <!-- summary.html -->
     <!-- tidy.html -->
     <!-- checks.html -->
+    <!-- kept.html -->
     <!-- sql-step.html -->
+    <!-- answer.html -->
     <script>
       const W = 230,
         H = 84,
@@ -1095,8 +1118,8 @@
           0,
           "@@chooseTable@@",
         ],
-        split: ["@@transform@@", "@@splitText@@", [["@@splitSize@@", "500"], ["@@overlapSentences@@", "1"]], 1, "500"],
-        embed: ["@@transform@@", "@@embedText@@", [["@@textField@@", "text"]], 1, "e5-small"],
+        split: ["@@transform@@", "@@splitText@@", [["@@splitSize@@", "500"], ["@@overlapSentences@@", "1"], ["@@splitCite@@", "true"]], 1, "500"],
+        embed: ["@@transform@@", "@@embedText@@", [["@@textField@@", "text"], ["@@embedModel@@", "accurate"]], 1, "text"],
         cols: ["@@transform@@", "@@tidyStep@@", [], 1, "@@tidyStep@@"],
         filt: [
           "@@transform@@",
@@ -1191,8 +1214,8 @@
         file: ["file", "path", "only_new", "delimiter", "encoding", "header"],
         db: ["database", "connection", "table", "query", "row_limit"],
         ice: ["iceberg", "table", "snapshot"],
-        split: ["split", "split", "overlap"],
-        embed: ["embed", "embed"],
+        split: ["split", "split", "overlap", "cite"],
+        embed: ["embed", "embed", "model"],
         filt: ["filter", "condition"],
         cols: ["tidy"],
         union: ["union", "fill_missing"],
@@ -1401,7 +1424,7 @@
         list.innerHTML = groups.map(([title, items]) =>
           `<section role="group" aria-label="${title}">${items.map(([k,label,hint,value]) =>
             `<button role="menuitem" tabindex="-1" ${actions ? 'id="'+k+'"' : 'data-t="'+k+'" aria-describedby="hint-'+k+'"'}
-              data-label="${label}" data-key="${k}">${actions?ic(k):station(k,"new")}<span>${label}${hint ? '<small id="hint-'+k+'" hidden>'+hint+'</small>' : ''}</span>${value ? '<small>'+value+'</small>' : ''}</button>`
+              data-label="${label}" data-key="${k}">${actions?ic(k):station(k==="docsearch"?"file":k,"new")}<span>${label}${hint ? '<small id="hint-'+k+'" hidden>'+hint+'</small>' : ''}</span>${value ? '<small>'+value+'</small>' : ''}</button>`
           ).join("")}</section>`
         ).join("");
         document.querySelector(".app").append(list);
@@ -1507,14 +1530,18 @@
       function menu(cx, cy, gs, f, opener) {
         const groups = {
           "@@collect@@": [["@@collect@@",["file","db","ice"]]],
-          "@@transform@@": [["@@cleanSteps@@",["cols","filt","dd","chk"]],["@@combineSteps@@ · @@summariseSteps@@",["join","union","agg"]],["@@customSteps@@",["sql"]],["@@searchSteps@@",["split","embed"]]],
+          "@@transform@@": [["@@cleanSteps@@",["cols","filt","dd","chk"]],["@@combineSteps@@ · @@summariseSteps@@",["join","union","agg"]],["@@customSteps@@",["sql"]],["@@searchSteps@@",["docsearch","split","embed"]]],
           "@@serve@@": [["@@serve@@",["load"]]]
         };
-        const titles = {file:"@@filesTitle@@",ice:"@@iceTitle@@",dd:"@@removeDups@@",embed:"@@vectorise@@"};
-        const hints = {file:"@@helpFileStep@@",db:"@@helpDbStep@@",ice:"@@helpIceStep@@",filt:"@@helpFilterStep@@",cols:"@@tidyHelp@@",dd:"@@helpDdStep@@",chk:"@@helpCheckStep@@",join:"@@helpJoinStep@@",union:"@@helpUnionStep@@",agg:"@@helpAggStep@@",sql:"@@helpSqlStep@@",split:"@@helpSplitStep@@",embed:"@@helpEmbedStep@@",load:"@@helpLoadStep@@"};
+        const titles = {docsearch:"@@dsTitle@@",file:"@@filesTitle@@",ice:"@@iceTitle@@",dd:"@@removeDups@@",embed:"@@vectorise@@"};
+        const hints = {docsearch:"@@dsHint@@",file:"@@helpFileStep@@",db:"@@helpDbStep@@",ice:"@@helpIceStep@@",filt:"@@helpFilterStep@@",cols:"@@tidyHelp@@",dd:"@@helpDdStep@@",chk:"@@helpCheckStep@@",join:"@@helpJoinStep@@",union:"@@helpUnionStep@@",agg:"@@helpAggStep@@",sql:"@@helpSqlStep@@",split:"@@helpSplitStep@@",embed:"@@helpEmbedStep@@",load:"@@helpLoadStep@@"};
         const rows = gs.flatMap(g => groups[g]).map(([title,types]) =>
-          [title, types.map(k => [k, titles[k] || T[k][1], hints[k]])]);
+          [title,
+          // It starts a chain of its own, so no step offers it as its next.
+          types.filter(k => k !== "docsearch" || opener.classList.contains("lb"))
+            .map(k => [k, titles[k] || T[k][1], hints[k]])]);
         popup(opener, cx, cy, rows, t => {
+          if (t === "docsearch") return dsOpen();
           f(t);
           focusNewStep();
         });
@@ -1555,7 +1582,7 @@
         if (Y - y > H && obstacles.length) {
           const lanes = [x, X, ...obstacles.flatMap(n => [n.x - 16, n.x + W + 16])];
           const lane = lanes
-            .filter(v => v >= 0 && v <= 2000)
+            .filter(v => v >= 0 && v <= canvasW)
             .sort((u,v) => Math.abs(u-x) - Math.abs(v-x))
             .find(v => obstacles.every(n => v <= n.x-12 || v >= n.x+W+12));
           if (lane != null) {
@@ -1613,6 +1640,8 @@
             const ext=value.match(/\.(csv|jsonl?|parquet|avro|orc|tsv|xlsx|pdf|txt)(?:\.(?:gz|zst|bz2|xz))?$/i);
             kind=ext ? ext[1].toUpperCase() : "@@cardFile@@";
             detail=value.replace(/\{run_date(?::[^}]*)?\}/g,"@@rdName@@").split(/[\\/]/).pop() || n.s;
+            // A list of endings is long, and says only that documents are read.
+            detail=detail.replace(/\*\.\{[a-z0-9,]+\}$/i,"@@cardDocuments@@");
             break;
           }
           case "db":
@@ -1624,7 +1653,7 @@
           case "embed": kind="@@cardEmbed@@"; break;
           case "split": kind="@@cardSplit@@"; detail="@@cardChars@@".replace("{count}",()=>value); break;
           case "chk": {
-            const total=v.filter(x=>x!=="").length+(n.rules?.length||0);
+            const total=v.filter(x=>x!=="").length+(n.rules?.length||0)+(n.search?1:0);
             detail=total===1?"@@oneRule@@":"@@rules@@".replace("{count}",num(total));
             break;
           }
@@ -1762,12 +1791,31 @@
       }
       // Measure after leaving the summary too. Hidden labels have zero height.
       function fitCardNames(){
+        // As fitName does for one, but for all names together: all writes of a
+        // round come before its reads, so the page is laid out once a round
+        // and not once a name.
+        const long=[];
         for(const card of cv.querySelectorAll(".n")) {
           const name=N[card.dataset.k].n, b=card.querySelector("b");
           // A new zoom level may have room for more of the name.
           b.innerHTML=esc(name).replace(/[._]/g,"$&<wbr>");
           // Zoomed out, only very long names lose their middle; the rest end in an ellipsis.
-          if(name.length>(cv.classList.contains("far")?26:12))fitName(b,name);
+          if(name.length>(cv.classList.contains("far")?26:12))long.push({b,name});
+        }
+        let cut=long.map(({b,name})=>{
+          const chars=Array.from(name);
+          b.title=name;
+          // One line can be a few pixels taller than its box when zoomed out.
+          return {b,chars,end:Math.min(12,Math.floor(chars.length/2)),
+            wraps:getComputedStyle(b).whiteSpace!=="nowrap"};
+        });
+        while(cut.length){
+          cut=cut.filter(({b,end,wraps})=>end>1 &&
+            (wraps&&b.scrollHeight>b.clientHeight+1||b.scrollWidth>b.clientWidth+1));
+          for(const c of cut){
+            c.b.textContent=c.chars.slice(0,c.end).join("")+"…"+c.chars.slice(-c.end).join("");
+            c.end--;
+          }
         }
       }
       const csvPath = path => /\.(?:csv|tsv)(?:\.(?:gz|zst|bz2|xz))?$/i.test(path);
@@ -1946,6 +1994,7 @@
             field.setAttribute("list","knownColumns");
           if(required.includes(i) || field.id==="rawTable" || field.hasAttribute("data-rule"))
             field.required=true;
+          if(field.type==="checkbox" || field.type==="radio") continue;
           const hint=document.createElement("small");
           hint.className="fieldError";
           hint.id="hint"+fields.indexOf(field);
@@ -1953,6 +2002,50 @@
           field.setAttribute("aria-describedby",hint.id);
         }
         if(folded.children.length>1) form.append(folded);
+      }
+      // The scripts which search takes apart into pairs: retrieval.JOINED.
+      const JOINED = [[0x0E00,0x0EFF],[0x1000,0x109F],[0x1100,0x11FF],[0x1780,0x17FF],[0x19E0,0x19FF],
+        [0x2E80,0x2FDF],[0x3005,0x3007],[0x3021,0x3029],[0x3040,0x30FF],[0x3130,0x318F],[0x31F0,0x31FF],
+        [0x3400,0x4DBF],[0x4E00,0x9FFF],[0xA960,0xA97F],[0xA9E0,0xA9FF],[0xAA60,0xAA7F],[0xAC00,0xD7FF],
+        [0xF900,0xFAFF],[0x1AFF0,0x1B16F],[0x20000,0x3FFFF]];
+      // A letter, mark or digit of another script next to a word makes it go on.
+      const goesOn = `(?![${JOINED.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("")}])[\\p{L}\\p{M}\\p{N}_]`;
+      const wordBefore = new RegExp(goesOn + "$", "u"), wordAfter = new RegExp("^" + goesOn, "u");
+      // words is what the search counted: [characters, whole word].
+      function marked(text, words) {
+        // Search reads the text normalized and without case, which changes its
+        // length. from and to say which part of the text each character came from.
+        let low = "";
+        const from = [], to = [];
+        for (const {segment, index} of new Intl.Segmenter().segment(text)) {
+          const same = segment.normalize("NFKC").toLowerCase();
+          for (let i = 0; i < same.length; i++) {
+            from.push(index);
+            to.push(index + segment.length);
+          }
+          low += same;
+        }
+        const found = [];
+        for (const [word, whole] of words)
+          for (let at = low.indexOf(word); at >= 0; at = low.indexOf(word, at + 1)) {
+            const end = at + word.length;
+            // Two units, so that a character outside the BMP is seen whole.
+            if (!whole || !wordBefore.test(low.slice(Math.max(0, at - 2), at)) && !wordAfter.test(low.slice(end, end + 2)))
+              found.push([from[at], to[end - 1]]);
+          }
+        let html = "", done = 0;
+        for (let [a, b] of found.sort((x, y) => x[0] - y[0])) {
+          if (b <= done) continue;
+          a = Math.max(a, done);
+          html += esc(text.slice(done, a)) + `<mark>${esc(text.slice(a, b))}</mark>`;
+          done = b;
+        }
+        return (html + esc(text.slice(done))).replaceAll("</mark><mark>", "");
+      }
+      function hitHTML(h, place, words) {
+        const source = [h.path, ...(h.heading ? h.heading.split(" > ") : []),
+          h.page == null ? null : (/\.pptx$/i.test(h.path)?"@@searchSlide@@":"@@searchPage@@").replace("{page}", h.page)].filter(Boolean).join(" › ");
+        return `<div class="hit" data-n="${place}"><b>${place}</b><div><small>${esc(source)}</small><button type="button" class="hitText" aria-expanded="false">${marked(h.text, words)}</button>${keptFoot(h)}</div></div>`;
       }
       async function snapshotRows(box, table, snapshot) {
         try {
@@ -2050,6 +2143,26 @@
         note.textContent="@@editedPending@@ · @@attempt@@ · "+previous;
         $("ins").querySelector("[data-bar]")?.after(note);
       }
+      // A field whose syllable is still open is not drawn again under the person:
+      // that doubles the syllable. The drawing waits until the syllable is done.
+      let syllable=null;
+      const waiting=new Map();
+      document.addEventListener("compositionstart",e=>
+        syllable={field:e.target,step:N[sel]},true);
+      document.addEventListener("compositionend",()=>{
+        syllable=null;
+        if(waiting.size)setTimeout(()=>{
+          const due=[...waiting.values()];
+          waiting.clear();
+          due.forEach(draw=>draw());
+        });
+      },true);
+      function holdsSyllable(box,name,again){
+        if(!syllable||!box?.contains(syllable.field)||document.activeElement!==syllable.field||
+          syllable.step!==N[sel])return false;
+        waiting.set(name,again);
+        return true;
+      }
       // A save makes the inspector inert, then replaces its controls.
       // Restore the field only on the same step and never steal a later focus.
       function rememberField(){
@@ -2063,6 +2176,8 @@
         const index=matching().indexOf(el);
         const column=$("csvTypes")?.open ? $("csvColumn").value : null;
         const key=sel, start=el.selectionStart, end=el.selectionEnd, direction=el.selectionDirection;
+        // Read now: a field already taken out of the page has no scroll left.
+        const top=el.scrollTop, left=el.scrollLeft;
         return ()=>{
           if(sel!==key||document.activeElement!==document.body||document.querySelector("dialog[open]"))return;
           if(column!==null && $("csvTypes")){
@@ -2074,11 +2189,12 @@
           if(!field||field.disabled)return;
           field.focus({preventScroll:true});
           if(start!=null && field.selectionStart!=null)field.setSelectionRange(start,end,direction);
-          field.scrollTop=el.scrollTop;
-          field.scrollLeft=el.scrollLeft;
+          field.scrollTop=top;
+          field.scrollLeft=left;
         };
       }
       function insp(){
+        if(holdsSyllable($("ins"),"panel",insp))return;
         const restore=rememberField();
         renderInspector();
         restore?.();
@@ -2106,7 +2222,7 @@
 
         if (tab == "search" && searchable)
           q = `<form id="searchForm"><input required aria-label="@@searchQuery@@" placeholder="@@searchQuery@@"><button class="bt p">@@findText@@</button></form>
-            <p class="mu">@@distanceHint@@</p><div id="hits" aria-live="polite"></div>`;
+            <p class="mu" id="hitsHint" hidden>@@distanceHint@@</p><div id="hits" aria-live="polite"></div>`;
         else if (tab == "cfg")
           q = `${E.some((e) => e[1] == sel) ? `<p class="mu" id="stepInputs">${esc("@@stepInputs@@".replace("{names}", () => E.filter((e) => e[1] == sel).map((e) => N[e[0]].n).join(", ")))}</p>` : ""}<div class="fs">${(sn || ["chk","join","union"].includes(n.t) ? [] : n.c)
             .map(([label, val], i) => {
@@ -2123,6 +2239,14 @@
                   : i == 1 && n.t == "file"
                   ? {"": "@@allFiles@@", true: "@@newFiles@@"}
                   : null;
+              if (n.t == "embed" && i == 1) {
+                const choice = (value, title, line, full, size, tag) => `<label class="modelChoice"><input type="radio" name="embedModel" data-c="1" value="${value}" ${val === value ? "checked" : ""}><span><b>${title}</b>${tag}<span class="modelLine">${line}</span><small class="mu">${full}<span class="modelSize"> · ${size}</span></small></span></label>`;
+                return `<fieldset class="models w"><legend>@@embedModel@@</legend>${
+                  choice("accurate", "@@embedAccurate@@", "@@embedAccurateHint@@", "Arctic Embed L 2.0", "@@embedAccurateSize@@", `<em class="modelTag modelDefault">@@embedDefault@@</em>`)}${
+                  choice("fast", "@@embedFast@@", "@@embedFastHint@@", "multilingual E5 small", "@@embedFastSize@@", "")}<div class="modelAnew" role="status" hidden></div></fieldset>`;
+              }
+              if (n.t == "split" && i == 2)
+                return `<div class="rawBox citeBox w"><label class="toggle">${label}<input type="checkbox" role="switch" data-c="2" ${String(val) == "true" ? "checked" : ""}></label><small class="mu">@@splitCiteHint@@</small></div>`;
               let field = opts
                 ? `<select data-c="${i}">${Object.entries(opts)
                     .map(
@@ -2141,7 +2265,7 @@
         // A table that was not written this time still has its earlier snapshots.
         else if (S[sel]==="blocked" && !(sn && n.sn)) q="";
         else if (S[sel]==="already" && !(sn && n.sn)) q="<p>@@stepAlreadyDone@@</p>";
-        else if (!n.v && !n.sn && !n.error && stepRows(n.record)==null) q = '<p class="mu">@@empty@@</p>';
+        else if (!n.v && !n.sn && !n.error && stepRows(n.record)==null && !(n.t=="split"&&tab=="main")) q = '<p class="mu">@@empty@@</p>';
         else if (n.sn) {
           const p = pick ?? n.cur,
             x = n.sn[p];
@@ -2179,19 +2303,19 @@
           const way = sn ? "" : chainList(chainSteps(N[chainFor(sel)]?.record || {}));
           const stats = selected && !selected.current ? "" : way + details(n.record, true);
           const heading = (sn && stats) || way ? `<b>${previewGraph ? "@@preview@@" : "@@lastRun@@"}</b>` : "";
-          q = heading + stats + (selected || rawCopy ? exportBar(rawCopy) : "") + q;
+          q = heading + (sn && !(selected && !selected.current) ? documentsHTML(n.record) : "") + stats + (selected || rawCopy ? exportBar(rawCopy) : "") + q;
           if (selected && !showSample) q += '<div class="sc" id="snapshotRows" role="status">@@snapshotLoading@@</div>';
         }
         if (n.error)
           q = `<p class="error">${esc(n.error)}</p>` + q;
         const repeated=repeatedKey(n.error);
-        if (tab == "main" && n.v && n.record?.account?.pieces != null)
-          q += n.record.preview.map(p => `<details class="piece"><summary>${num(p.position + 1)} · ${esc(p.path || p.document_id)} · ${num(p.char_start)}–${num(p.char_end)}</summary>${esc(p.text)}</details>`).join("");
-        else if (tab == "main" && n.v && showSample)
+        if (tab == "main" && n.v && showSample && n.t != "split")
           q += `<div class="sc"><table><tr>${n.h.map((x) => `<th><button class="trace" title="@@lineTitle@@">${esc(x)}</button></th>`).join("")}</tr>${n.v.map((r) => `<tr>${r.map((x) => `<td>${esc(x)}</td>`).join("")}</tr>`).join("")}</table></div>`;
         b.innerHTML = `<div data-bar><div class="ih"><input id="nm" aria-label="@@stepName@@" value="${esc(n.n)}"><span class="sp"></span><button class="tx" id="del">@@remove@@</button></div><div class="tabs" role="tablist">${searchable ? `<button role="tab" data-b="search" aria-selected="${tab == "search"}">@@trySearch@@</button>` : ""}<button role="tab" data-b="main" aria-selected="${tab == "main"}">${sn ? "@@snapshot@@" : "@@result@@"}</button><button role="tab" data-b="cfg" aria-selected="${tab == "cfg"}">@@settings@@</button></div></div>${q}`;
         watchBar(b.firstElementChild);
         showPreviousError();
+        if (n.t === "split" && (tab === "main" || tab === "cfg")) pieceCards(b, sel);
+        if (tab === "search" && searchable) aiTools(b, n);
         if (sn) offerDedupe(b.querySelector("p.error"), sel, repeated);
         if(tab==="main" && showSample && n.record?.preview?.length) expandSample(n,n.record.preview,selected?.rows??stepRows(n.record));
         if ($("snapshotRows")) snapshotRows($("snapshotRows"), n.c[0][1], selected.id);
@@ -2204,6 +2328,7 @@
           b.querySelector("[data-bar]").insertAdjacentHTML("afterend",`<p>@@exactRows@@ · ${numRows(stepRows(n.record))}</p>${!n.v?"<small>@@sampleHint@@</small>":""}`);
         if ($("exportTable")) $("exportTable").onclick = () =>
           rawCopy ? downloadSnapshot(n.raw,n.record.snapshot) : downloadSnapshot(n.c[0][1],n.sn[pick ?? n.cur].id);
+        if (tab == "main" && sn) documentsPaint(sel, n.record);
         if (tab == "main") setupLineage(b);
         // Once open, the middle stays open while the user walks the chain.
         const fold = b.querySelector(".chain details");
@@ -2217,21 +2342,27 @@
         });
         if (tab == "cfg" && sn) tableStepSetup(n);
         if (tab == "cfg") { configurePanel(b,n); stepEditors[n.t]?.(b,n); }
+        if ($("searchForm")) { answerMount($("searchForm")); keptList(sel); }
+        if (tab == "cfg" && n.t == "file") documentsSetting(b,n);
+        if (n.t === "embed") modelState(b, sel, n);
         if ($("searchForm")) $("searchForm").onsubmit = async (event) => {
           event.preventDefault();
-          const form = event.target, hits = $("hits");
+          const form = event.target, hits = $("hits"), query = form.elements[0].value, load = sel;
+          answerStart();
           hits.textContent = "@@running@@";
           form.querySelector("button").disabled = true;
           try {
             const response = await fetch("/search", {
               method: "POST", headers: {"Content-Type": "application/json"},
-              body: JSON.stringify({table: n.c[0][1], query: form.elements[0].value}),
+              body: JSON.stringify({table: n.c[0][1], query}),
             });
             const data = await readData(response);
             if (data.error) throw Error(data.error);
-            hits.innerHTML = data.hits.map(h =>
-              `<div class="hr"><b>${h.distance==null?"—":h.distance.toFixed(3)}</b><span>${esc(h.text)}</span><small>${esc(h.path || "")}</small></div>`
-            ).join("") || "@@empty@@";
+            hits.innerHTML = data.hits.map((h, i) => hitHTML(h, i + 1, data.words)).join("") || "@@empty@@";
+            keptWire(hits, data.hits, query, load);
+            hits.querySelectorAll(".hitText").forEach(x => x.onclick = () =>
+              x.setAttribute("aria-expanded", x.getAttribute("aria-expanded") !== "true"));
+            answerFound(query, data.hits, hits);
           } catch (e) {
             hits.textContent = e.message;
           } finally {
@@ -2266,7 +2397,7 @@
                 });
                 return;
               }
-                            n.c[+x.dataset.c][1] = x.value;
+                            n.c[+x.dataset.c][1] = x.type === "checkbox" ? (x.checked ? "true" : "") : x.value;
               // A new source that the user has not renamed follows its file or table name.
               if (grp(sel) === "@@collect@@" && (n.n === T[n.t][1] || n.n === n.autoTitle) && sourceTitle(n)) {
                 n.n = n.autoTitle = sourceTitle(n);
@@ -2360,6 +2491,44 @@
         clearTimeout(undoTimer);
         undoTimer=setTimeout(()=>$("removedEdit").hidden=true,6000);
       }
+      // Which model the table has which this step fills, and what another one costs.
+      async function modelState(b, key, n) {
+        const box = b.querySelector(".models");
+        if (!box) return;
+        const loads = Object.keys(N).filter(k => N[k].t === "load" && reach(key, k) && N[k].c[0][1]);
+        let table, held = {};
+        try {
+          for (const k of loads) {
+            const response = await fetch("/vector_table", {
+              method: "POST", headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({table: N[k].c[0][1]}),
+            });
+            const data = await readData(response);
+            if (data.error) return;
+            if (data.model) { table = k; held = data; break; }
+          }
+        } catch { return; }
+        const radios = [...box.querySelectorAll("input")];
+        const now = held.model;
+        if (now) {
+          box.classList.add("held");
+          box.querySelector(".modelDefault").remove();
+          radios.find(x => x.value === now).nextElementSibling.querySelector("b")
+            .insertAdjacentHTML("afterend", `<em class="modelTag">@@embedNow@@</em>`);
+        }
+        const said = () => {
+          const wanted = n.c[1][1], anew = box.querySelector(".modelAnew");
+          anew.hidden = !now || !wanted || wanted === now;
+          if (anew.hidden) return;
+          const name = N[table].c[0][1];
+          anew.innerHTML = `<b>${esc("@@embedAnew@@".replace("{count}", () => num(held.pieces)))}</b><br>` +
+            esc(N[table].c[1][1] === "overwrite" ? "@@embedAnewHow@@"
+              : "@@embedAnewCommand@@".replace("{command}", () => `icebrewer reembed ${name} --model ${wanted}`));
+        };
+        if (!n.c[1][1]) radios.find(x => x.value === (now || "accurate")).checked = true;
+        radios.forEach(x => x.addEventListener("change", said));
+        said();
+      }
       const reach = (a, b) =>
         a == b || E.some((e) => e[0] == a && reach(e[1], b));
       function link(a, b) {
@@ -2449,7 +2618,7 @@
         };
       }
       const stepNames = {cols:"tidy", file:"file", db:"database", ice:"iceberg", filt:"filtered", dd:"unique_rows",
-        chk:"checked", join:"joined", union:"combined", agg:"summary", sql:"query", split:"passages",
+        chk:"checked", join:"joined", union:"combined", agg:"summary", sql:"query", split:"pieces",
         embed:"vectors", load:"publish"};
       function freeId(base, current) {
         let key = base, i = 2;
@@ -2522,6 +2691,7 @@
           y,
           c: T[t][2].map((f) => [...f]),
           rules: [],
+          unreadable: t === "file" ? "skip" : undefined,
         };
         if(t==="load" && from && Object.keys(N).some(k=>N[k].raw && reach(k,from))) N[k].c[1][1]="overwrite";
         if (t == "sql" && from) N[k].c[0][1] = "SELECT * FROM " + from;
@@ -2610,6 +2780,7 @@
         values: "@@values@@",
         range: "@@range@@",
         exists_in: "@@exists_in@@",
+        search: "@@searchCheck@@",
       };
       const measures = {
         removed: "@@removed@@",
@@ -2681,6 +2852,8 @@
         return parts.join(" · ");
       }
       function checkSummary(c) {
+        if (c.rule === "search" && c.found !== undefined) return "<br>" + esc((c.top === 1 ? "@@searchFoundFirst@@" : "@@searchFound@@")
+          .replace(/\{(\w+)\}/g, (_, name) => c[name]));
         if (c.ok || c.rule === "min_rows") return "";
         if (!c.new && !c.existing && c.error) return "<br>" + esc(c.error);
         const plain = v => v === null ? "—" : Array.isArray(v) ? v.map(plain).join(" / ")
@@ -2740,6 +2913,7 @@
         return (
           (r.raw_status ? "<p>" + esc(rawNote(r)) + "</p>" : "") +
           (a.embedded != null ? `<p>@@embedded@@ ${itemCount(a.embedded)} · @@skipVectors@@ ${itemCount(a.skipped)}</p>` : "") +
+          (a.anew != null ? `<p><b>${"@@embedAnew@@".replace("{count}", () => num(a.anew))}</b></p>` : "") +
           line +
           (Object.keys(a.inputs || {}).length
             ? `<p>@@input@@ · ${Object.entries(a.inputs)
@@ -2772,7 +2946,7 @@
           (r.checks || [])
             .map(
               (c) =>
-                `<p>${ruleLabels[c.rule]} ${esc(c.columns.join(", "))} · ${c.ok ? "@@success@@" : "@@failed@@"}${checkSummary(c)}</p>`,
+                `<p>${ruleLabels[c.rule]} ${esc(c.columns.join(", "))} · ${c.later ? "@@checkedAtRun@@" : c.ok ? "@@success@@" : "@@failed@@"}${checkSummary(c)}</p>`,
             )
             .join("")
         );
@@ -2895,7 +3069,7 @@
               }
               if ((v === "" && f !== "group_by") || (!draft && n.t == "file" && i >= 2 && !csvPath(s.path))) return;
               if (f == "delimiter" && v == "\\t") v = "\t";
-              s[f] = f == "only_new" || f == "header" ? String(v) == "true"
+              s[f] = f == "only_new" || f == "header" || f == "cite" ? String(v) == "true"
                 : Object.hasOwn(integerFields,f)
                   ? /^\d+$/.test(v) ? literal(String(v).replace(/^0+(?=\d)/,"")) : {invalidNumber:v}
                   : v;
@@ -2906,6 +3080,13 @@
               else s.key=n.pairs.length===1 && a===b && !n.mappedKey ? a : nameMap(n.pairs);
             }
             if(n.t==="join" && n.take) s.take=n.take;
+            // Which part of each document is read.
+            if(n.t==="file"){ if(n.parts) s.parts=n.parts; else delete s.parts; }
+            // Only documents are left out, and neither with only_new nor a raw copy.
+            if(n.unreadable && (draft || n.unreadable==="stop" || docPath(s.path) && !s.only_new && !n.raw))
+              s.unreadable=n.unreadable;
+            // Like the key, it goes into YAML only with upsert.
+            if(n.removeMissing!==undefined && (draft || s.mode==="upsert")) s.remove_missing=n.removeMissing;
             // Aggregate names that are not text, and dedupe's key list and keep.
             if(n.groupMap) s.group_by=nameMap(n.groupMap);
             if(n.metricMap) s.metrics=nameMap(n.metricMap);
@@ -2923,6 +3104,7 @@
               if (n.overwriteRaw != null) s.overwrite_raw = n.overwriteRaw;
             }
             if (n.t == "chk") writeRules(s, n);
+            if (n.t == "chk" && n.search) s.search = n.search;
             if (n.t == "load") writeTableSettings(s, n, draft);
             if (n.dateColumn && (draft || n.t==="db" || s.mode==="replace_date")) s.date_column=n.dateColumn;
             if (n.t == "cols") tidyWrite(s, n);
@@ -2958,12 +3140,13 @@
             t,
             c,
             build:s.build, take:s.take, dateColumn:s.date_column,
-            groupMap, metricMap, keep:s.keep,
+            groupMap, metricMap, keep:s.keep, removeMissing:s.remove_missing, parts:s.parts, unreadable:s.unreadable,
             mappedKey:s.pendingPairs ? s.mappedKey : !!pairs, listKey:Array.isArray(s.unique ?? s.key), pairs, types:s.types, read:s.read, raw:s.save_raw, overwriteRaw:s.overwrite_raw,
             n: s.name != null && s.name === otherNames[t] ? T[t][1]
               : s.name ?? (t == "load" ? s.table || T[t][1] : s.table ?? (t == "chk" ? "@@checksTitle@@" : k)),
             defaultTitle: (t == "chk" || t == "load") && s.name==null,
             rules: t == "chk" ? readRules(s) : [],
+            search: s.search && {...s.search},
             x: s.x,
             y: s.y,
             s: T[t][4],
@@ -3391,8 +3574,8 @@
       const previousEdits=[], futureEdits=[];
       let present, typing, undoTimer;
       function configuration() {
-        const nodes=Object.entries(N).map(([k,{t,c,n,s,x,y,rules,insert,pairs,listKey,mappedKey,raw,read,types,overwriteRaw,autoRaw,defaultTitle,suggestId,columns,skip,table_options,pendingColumns,byGroup,build,take,groupMap,metricMap,keep,dateColumn,autoTitle}]) =>
-          [k,{t,c,n,s:t==="chk"?null:s,x,y,rules,insert,pairs,listKey,mappedKey,raw,read,types,overwriteRaw,autoRaw,defaultTitle,suggestId,columns,skip,table_options,pendingColumns,byGroup,build,take,groupMap,metricMap,keep,dateColumn,autoTitle}]);
+        const nodes=Object.entries(N).map(([k,{t,c,n,s,x,y,rules,insert,pairs,listKey,mappedKey,raw,read,types,overwriteRaw,autoRaw,defaultTitle,suggestId,columns,skip,table_options,pendingColumns,byGroup,build,take,groupMap,metricMap,keep,dateColumn,autoTitle,removeMissing,unreadable,search,parts}]) =>
+          [k,{t,c,n,s:t==="chk"?null:s,x,y,rules,insert,pairs,listKey,mappedKey,raw,read,types,overwriteRaw,autoRaw,defaultTitle,suggestId,columns,skip,table_options,pendingColumns,byGroup,build,take,groupMap,metricMap,keep,dateColumn,autoTitle,removeMissing,unreadable,search,parts}]);
         return JSON.stringify(runDate ? [nodes,E,runDate] : [nodes,E]);
       }
       function checkpoint(field) {
@@ -3434,10 +3617,16 @@
         (redo?previousEdits:futureEdits).push(present);
         const [nodes,edges,rule]=parseData(source.pop());
         runDate=rule??null;
+        const before=N;
         N=nameMap(nodes);
         E=edges;
         S=Object.create(null);
-        if (!N[sel]) sel=null;
+        // A new source's ID follows its file or table name. The step which the
+        // change renamed is still the open one, in the same place.
+        if (!N[sel]) {
+          const open=before[sel];
+          sel=open && Object.keys(N).find(k=>!before[k] && N[k].t===open.t && N[k].x===open.x && N[k].y===open.y) || null;
+        }
         es=pick=typing=null;
         clearResults();
         $("removedEdit").hidden=true;
@@ -3512,7 +3701,7 @@
         cv.classList.add("previewing");
         $("targets").innerHTML =
           Object.values(d.targets)
-            .map((t) => {
+            .map((t, nth) => {
               if (!d.ok)
                 return t.checks?.length ? `<section><h3>${esc(t.table)}</h3>${details({checks:t.checks})}</section>` : "";
               const schema = Object.entries(t.schema || {});
@@ -3540,6 +3729,7 @@
               const inputs = Object.values(t.account?.inputs || {});
               const shown = inDays && inputs.every(v=>v===t.incoming) ? {...t.account, inputs:{}} : t.account;
               return `<section><h3>${esc(t.table)} · ${modes[t.mode]} ${t.new_table ? "· @@newTable@@" : ""}</h3>${comparison(t)}
+          ${documentsHTML(t,"previewDocuments"+nth)}
           ${rdDayTable(t.day)}
           ${head ? `<details><summary>@@batchPreview@@</summary><div class="sc"><table><tr>${head}</tr>${rows}</table></div></details>` : ""}
           ${inDays ? "" : `<div class="stats">${stats.map(([label, v]) => `<span>${label} <b>${num(v)}</b></span>`).join("")}</div>`}
@@ -3570,6 +3760,7 @@
               `<h4>${esc(N[k]?.n || k)}</h4>${details(r)}
               ${r.account?.pieces ? r.preview.slice(0,3).map(p => `<p>${esc(p.text)}</p>`).join("") : ""}`,
             );
+        Object.values(d.targets).forEach((t,nth) => documentsPaint("preview "+t.table, t, "previewDocuments"+nth));
         $("report").showModal();
       }
       // Preview is disabled while it runs, so the dialog has nothing to return focus to.
@@ -3995,6 +4186,7 @@
           $("live").hidden = false;
           $("live").innerHTML = '<h3 id="liveHeading">@@running@@</h3>';
         }
+        let answered=null;
         try {
           if(op==="save" || op==="run"){
             // Run does not take a draft token. Renew it before publishing an
@@ -4019,6 +4211,7 @@
             payload.draft = draftPair();
             d = await send();
           }
+          if(op==="run" || op==="preview") answered=d;
           if(op==="open" && initialDraft && !d.steps && !job.fresh){
             const suggestion=await editorRead("suggest",{name:job.filename});
             if(suggestion.filename){
@@ -4257,6 +4450,8 @@
           document.querySelector(".vb").inert = $("ins").inert = false;
           draw();
           restore?.();
+          // After all is drawn, so that the step stays on the part to choose.
+          if(answered) ptStoppedRun(answered);
           if (op == "open") {
             fit();
             if(params.has("run") || params.has("history")){
@@ -4322,5 +4517,6 @@
     <!-- panel-done.html -->
     <!-- run-date-dialog.html -->
     <!-- run-date.html -->
+<!-- parts.html -->
   </body>
 </html>

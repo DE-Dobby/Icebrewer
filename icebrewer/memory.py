@@ -15,7 +15,7 @@ from pathlib import Path
 
 import psutil
 
-from .state import Changed, content, digest, state_path
+from .state import Changed, StoreError, content, digest, state_path
 
 _override = ContextVar("memory_override", default=None)
 _name = ContextVar("step_name", default=None)
@@ -149,6 +149,23 @@ def settings(root, *, save=False, value=None, expected=None):
     )
 
 
+def usable(root):
+    """Say which file to change when it is the saved limit which cannot be used."""
+    try:
+        settings(root)
+    except StoreError:
+        raise
+    except ValueError as exc:
+        # A limit given for this command is wrong in its own words.
+        if _override.get() is not None or "ICEBREWER_MEMORY" in os.environ:
+            raise
+        raise ValueError(
+            "The memory limit saved in .icebrewer/memory.txt cannot be "
+            "used. Delete the file, change the limit in the editor or "
+            "pass --memory auto"
+        ) from exc
+
+
 class LimitExceeded(ValueError):
     pass
 
@@ -224,8 +241,9 @@ def _sharing_idle():
 
 
 class Meter:
-    def __init__(self, limit):
+    def __init__(self, limit, job=False):
         self.limit = limit
+        self.job = job
         self.process = psutil.Process()
         self.peak = self.resident()
         self.latest = self.peak_step = None
@@ -283,20 +301,29 @@ class Meter:
         return dict(peak_bytes=peak, limit_bytes=self.limit, peak_step=step)
 
     def exceeded(self):
-        message = f"Memory limit {self.limit} bytes reached at {self.names.get(self.step, self.step) or 'startup'}"
+        step = self.names.get(self.step, self.step) or 'startup'
+        if self.job:
+            message = f"Memory limit {self.limit} bytes reached at {step}"
+        else:
+            message = (
+                f"Memory limit {self.limit} bytes reached outside a job at "
+                f"{step}"
+            )
         if self.published:
             message += ". Already published " + ", ".join(self.published)
         raise LimitExceeded(message)
 
 
 @contextmanager
-def monitor(root):
+def monitor(root, job=False):
+    """``job`` where a job runs or is tried, so that a stop can say what of it
+    was published."""
     if (meter := _active.get()) is not None:
         yield meter
         return
     limit = settings(root)["limit_bytes"]
     with _sharing_idle():
-        meter = Meter(limit)
+        meter = Meter(limit, job)
         token = _active.set(meter)
         label = _name.set(None)
         watcher = threading.Thread(target=meter.watch, daemon=True)

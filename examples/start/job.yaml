@@ -1,0 +1,48 @@
+name: @@exJob@@
+
+collect:
+  orders:
+    title: @@exOrders@@
+    path: @@folder@@/orders.csv
+  members:
+    title: @@exMembers@@
+    path: @@folder@@/members.json
+  products:
+    title: @@exProducts@@
+    path: @@folder@@/products.csv
+
+transform:
+  paid:
+    title: @@exPaid@@
+    from: orders
+    filter: status = 'paid'
+  with_members:
+    title: @@exWithMembers@@
+    join: [paid, members]
+    by: member_id
+    how: left
+  order_lines:
+    title: @@exWithProducts@@
+    join: [with_members, products]
+    by: product_id
+    how: left
+  category_totals:
+    title: @@exTotals@@
+    from: order_lines
+    group_by: category
+    metrics:
+      quantity: CAST(sum(quantity) AS BIGINT)
+      amount: CAST(sum(quantity * unit_price) AS BIGINT)
+
+serve:
+  demo.order_lines:
+    from: order_lines
+    mode: upsert
+    key: order_id
+    check:
+      title: @@exCheck@@
+      unique: order_id
+      min_rows: 1
+  demo.sales:
+    from: category_totals
+    mode: overwrite

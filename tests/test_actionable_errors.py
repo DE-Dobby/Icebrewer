@@ -1,10 +1,18 @@
 import json
 import re
+import shutil
+from pathlib import Path
 import sys
 
 import pytest
 
 from icebrewer import cli, i18n, jobs
+
+
+def copy_orders(root):
+    """The two-column order example that these messages are written against."""
+    for name in ("orders.csv", "orders.yaml"):
+        shutil.copy(Path(__file__).parents[1] / "examples" / name, root / name)
 
 
 @pytest.fixture
@@ -40,7 +48,7 @@ def test_no_run_for_blank(tmp_path, invoke, lang):
 
 @pytest.mark.parametrize("mode", ["upsert", "overwrite", "append"])
 def test_type_error(tmp_path, invoke, mode):
-    invoke("init")
+    copy_orders(tmp_path)
     path = tmp_path / "orders.yaml"
     if mode != "upsert":
         path.write_text(
@@ -71,7 +79,7 @@ def test_columns(tmp_path, invoke, lang):
         text = invoke("run", path.name, "--lang", lang, failed=True)
         assert all(k in text for k in ("code", "units", "amount"))
         assert ("vailable" if lang == "en" else "열") in text
-    invoke("init")
+    copy_orders(tmp_path)
     invoke("run", "orders.yaml")
     (tmp_path / "orders.csv").write_text("id,amount,extra\n1,10,a\n3,25,b\n")
     text = invoke("run", "orders.yaml", "--lang", lang, failed=True)

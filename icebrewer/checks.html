@@ -19,6 +19,17 @@
 /* The line says what is missing; a hint from the step frame would break its row. */
 #ins .checksHead .fieldError.frameHint{display:none}
 .checksEdit{margin:6px 0 2px}
+.checks .pathRow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+.checks .checksMinFound{display:flex;gap:6px;align-items:center;margin:0}
+.checks .checksMinFound input[data-f]{flex:none;width:64px;text-align:right}
+.checks .checksEdit .checksHint{padding:0}
+.checks .checksScore{font-weight:600}
+.checks .checksScore.pass{color:#1f7a46}
+.checks .checksScore.fail{color:#b0123f}
+.checksMissed{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.checksMissed li{background:#faf8f6;border-radius:8px;padding:6px 9px;overflow-wrap:anywhere}
+.checksMissed b,.checksMissed span{display:block}
+.checksMissed span{color:var(--mu);font-size:12px}
 .checksChips{display:flex;flex-wrap:wrap;gap:6px}
 .checks .checksChips button{border:0;border-radius:7px;background:var(--o2);padding:4px 9px;font-weight:600;max-width:100%;overflow-wrap:anywhere;text-align:left}
 .checksValues{max-height:180px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--ln);border-radius:8px;padding:4px;min-height:44px}
@@ -35,13 +46,13 @@
 <script>
 // The Check step. Rules live where they always did: n.c[0] is unique, n.c[1]
 // is min_rows and n.rules the rest, so drafts, undo and YAML are unchanged.
-const checksKinds=["unique","not_null","values","range","exists_in","min_rows"];
+const checksKinds=["unique","not_null","values","range","exists_in","min_rows","search"];
 const checksKindName={unique:"@@checksKindUnique@@",not_null:"@@checksKindNotNull@@",values:"@@checksKindValues@@",
-  range:"@@checksKindRange@@",exists_in:"@@checksKindExists@@",min_rows:"@@checksKindMinRows@@"};
+  range:"@@checksKindRange@@",exists_in:"@@checksKindExists@@",min_rows:"@@checksKindMinRows@@",search:"@@checksKindSearch@@"};
 const checksKindHint={unique:"@@checksHintUnique@@",not_null:"@@checksHintNotNull@@",values:"@@checksHintValues@@",
-  range:"@@checksHintRange@@",exists_in:"@@checksHintExists@@",min_rows:"@@checksHintMinRows@@"};
+  range:"@@checksHintRange@@",exists_in:"@@checksHintExists@@",min_rows:"@@checksHintMinRows@@",search:"@@checksHintSearch@@"};
 const checksConsequence={unique:"@@checksElseUnique@@",not_null:"@@checksElseNotNull@@",values:"@@checksElseValues@@",
-  range:"@@checksElseRange@@",exists_in:"@@checksElseExists@@",min_rows:"@@checksElseMinRows@@"};
+  range:"@@checksElseRange@@",exists_in:"@@checksElseExists@@",min_rows:"@@checksElseMinRows@@",search:"@@checksElseSearch@@"};
 // What the panel shows. Nothing here is part of the job.
 const checksView={key:null,open:null,menu:false,note:"",picker:false,search:"",typing:false,valueSearch:""};
 const checksAnswers=new Map();
@@ -85,10 +96,12 @@ function checksLines(n){
       lines.push({id:"not_null:"+index+":"+at,kind:"not_null",index,at,columns:[name]});
   });
   if(checksMin(n).trim())lines.push({id:"min_rows",kind:"min_rows",columns:[],arg:checksMin(n)});
+  if(n.search)lines.push({id:"search",kind:"search",columns:[],arg:""});
   return lines;
 }
 function checksWords(line){
   const column=line.columns[0];
+  if(line.kind==="search")return checksKindName.search;
   if(!column&&line.kind!=="min_rows"&&line.kind!=="unique")return fill("@@checksUnfinished@@",{kind:checksKindName[line.kind]});
   switch(line.kind){
     case "unique": return line.columns.length>1
@@ -199,6 +212,7 @@ function checksOpen(id,note=""){
 function checksRemove(n,line){
   if(line.kind==="unique")n.c[0][1]="";
   else if(line.kind==="min_rows")n.c[1][1]="";
+  else if(line.kind==="search")delete n.search;
   else {
     const rule=n.rules[line.index];
     const names=line.kind==="not_null"?checksNames(rule.col):[];
@@ -215,6 +229,12 @@ function checksAddKind(n,kind){
   const note="@@checksOneOnly@@";
   if(kind==="unique" && n.c[0][1].trim())return checksOpen("unique",note);
   if(kind==="min_rows" && checksMin(n).trim())return checksOpen("min_rows","@@checksOneMin@@");
+  if(kind==="search"){
+    n.search??={questions:"",top:3,min:""};
+    stale();
+    renderCards();
+    return checksOpen(kind);
+  }
   if(kind==="unique"||kind==="min_rows"){
     checksOpen(kind);
   }else{
@@ -290,8 +310,9 @@ function checksPicker(n,line,columns,value){
   checksMark(button,line,"col");
   return pop?[button,pop]:[button];
 }
-const checksNumeric=c=>["int","float","decimal"].includes(columnKind(c.type));
-const checksListable=c=>["int","float","decimal","text","bool"].includes(columnKind(c.type));
+const checksDated=c=>!!c&&["date","time"].includes(columnKind(c.type));
+const checksRanged=c=>["int","float","decimal","date","time"].includes(columnKind(c.type));
+const checksListable=c=>["int","float","decimal","text","bool","date"].includes(columnKind(c.type));
 function checksInput(id,label,value,change,attrs={}){
   const input=document.createElement("input");
   input.value=value;
@@ -467,6 +488,7 @@ function checksEditor(key,n,line,info){
   card.className="sfCard checksEdit sf";
   const columns=info.columns;
   if(checksView.note)card.append(stepNote(checksView.note));
+  if(line.kind==="search"){card.append(...checksSearchEditor(key,n));return card}
   if(line.kind==="min_rows"){
     const typed=checksShown(checksTyped.get(n.c[1]),checksMin(n),v=>checksPlain(v.trim()));
     card.append(checksInput("checks:min","@@checksMinLabel@@",typed,()=>{},{inputmode:"numeric","data-c":"1"}));
@@ -521,7 +543,8 @@ function checksEditor(key,n,line,info){
     return card;
   }
   if(line.kind==="range"){
-    picker(columns?.filter(checksNumeric),value);
+    picker(columns?.filter(checksRanged),value);
+    const dated=checksDated(columns?.find(c=>c.name===rule.col));
     if(rule.col){
       const pair=document.createElement("div");
       pair.className="sfPair";
@@ -534,10 +557,11 @@ function checksEditor(key,n,line,info){
           const bounds=checksBounds(rule.arg);
           bounds[side]=checksBound(v);
           rule.arg=bounds[0]===""&&bounds[1]===""?"":bounds.map(x=>x===""?"null":x).join(", ");
-        },{inputmode:"decimal"});
+        },{inputmode:dated?"text":"decimal"});
         return side?input:checksMark(input,line,"arg");
       }));
       card.append(pair,stepNote("@@checksRangeNote@@"));
+      if(dated)card.append(stepNote("@@checksDateNote@@"));
     }
     return card;
   }
@@ -546,11 +570,105 @@ function checksEditor(key,n,line,info){
     const column=columns?.find(c=>c.name===rule.col);
     if(column&&checksListable(column))card.append(...checksValuesEditor(key,n,line,column));
     else if(rule.col)card.append(checksMark(checksInput("checks:arg:"+line.index,"@@listHint@@",rule.arg,v=>rule.arg=v),line,"arg"));
+    if(checksDated(column))card.append(stepNote("@@checksDateNote@@"));
     return card;
   }
   picker(columns,value);
   if(rule.col)card.append(...checksReference(n,line,columns?.find(c=>c.name===rule.col)));
   return card;
+}
+
+// The questions, how far down the right document may be, and how many must.
+function checksSearchEditor(key,n){
+  const rule=n.search;
+  const write=()=>{stale();renderCards()};
+  // What the last run counted was counted with another list or depth.
+  const forget=()=>{if(n.record?.checks)n.record.checks=n.record.checks.filter(c=>c.rule!=="search")};
+  const listed=document.createElement("div");
+  listed.className="pathRow";
+  const path=checksInput("checks:questions","@@checksQuestions@@",rule.questions,v=>{rule.questions=v;forget();write()},{spellcheck:"false"});
+  listed.append(path,stepButton("@@browse@@","bt","checks:browse",()=>chooseFile(rule.questions,value=>{
+    rule.questions=value;
+    forget();
+    checksChanged();
+  })));
+  const top=document.createElement("select");
+  top.dataset.f="checks:top";
+  top.setAttribute("aria-label","@@checksTopName@@");
+  for(const [value,text] of [[1,"@@checksTop1@@"],[3,"@@checksTop3@@"],[5,"@@checksTop5@@"]])top.append(new Option(text,value));
+  top.value=rule.top;
+  top.onchange=()=>{rule.top=+top.value;forget();checksChanged()};
+  const answer=checksAnswers.get(JSON.stringify(["search",rule.questions,rule.top]));
+  const total=answer?.data?.total??checksSearchRecord(n)?.total;
+  const min=document.createElement("label");
+  min.className="checksMinFound";
+  const [before,after]=(total?fill("@@checksAtLeastOf@@",{total,min:"{min}"}):"@@checksAtLeast@@").split("{min}");
+  min.append(before,checksInput("checks:found","@@checksMinFound@@",rule.min,v=>{rule.min=/^\d+$/.test(v)?+v:v;write()},{inputmode:"numeric"}),after);
+  const table=Object.keys(N).find(k=>N[k].t==="load"&&reach(key,k));
+  const tryIt=stepButton("@@checksTrySearch@@","bt","checks:trySearch",()=>{
+    const next={loading:true};
+    const signature=JSON.stringify(["search",rule.questions,rule.top]);
+    checksAnswers.set(signature,next);
+    checksRender();
+    editorRead("eval",{job,table:N[table].c[0][1],questions:rule.questions,top:rule.top})
+      .catch(e=>({error:e.message})).then(data=>{
+        Object.assign(next,{loading:false,data});
+        checksRender();
+        // The button was disabled while the list was tried, which drops the focus.
+        if(document.activeElement===document.body)stepFocus(checksPanel.box,"checks:trySearch");
+      });
+  });
+  tryIt.disabled=!table||!rule.questions||!!answer?.loading;
+  const hint=stepNote("@@checksQuestionsHint@@");
+  hint.classList.add("checksHint","checksColumns");
+  const parts=[hint,listed,keptHolds(rule.questions),top,min,tryIt];
+  if(answer?.loading)parts.push(stepNote("@@running@@"));
+  else if(answer?.data?.error){
+    const error=stepNote(answer.data.error);
+    error.classList.add("checksError");
+    parts.push(error);
+  }else if(answer?.data)parts.push(...checksSearchResult(answer.data,rule,"@@checksTried@@"));
+  else if(checksSearchRecord(n))parts.push(...checksSearchResult(checksSearchRecord(n),rule,"@@checksLastRun@@"));
+  return parts;
+}
+const checksSearchRecord=n=>n.record?.checks?.find(c=>c.rule==="search"&&c.found!==undefined);
+// A try on the table as it is now, or else what the last run found.
+function checksSearchData(n){
+  const tried=checksAnswers.get(JSON.stringify(["search",n.search.questions,n.search.top]))?.data;
+  return tried&&!tried.error?tried:checksSearchRecord(n);
+}
+// ✓ or ✕ against the minimum, and neither while there is none.
+function checksMarkScore(node,found,rule){
+  if(!/^\d+$/.test(rule.min))return;
+  const ok=found>=rule.min;
+  node.classList.add(ok?"pass":"fail");
+  node.textContent=ok?"✓ ":"✕ ";
+}
+function checksSearchResult(data,rule,title){
+  const head=document.createElement("p");
+  head.className="checksScore";
+  checksMarkScore(head,data.found,rule);
+  head.append(title+" · "+fill("@@checksScore@@",{total:data.total,found:data.found}));
+  const list=document.createElement("ul");
+  list.className="checksMissed";
+  list.append(...data.failed.map(f=>{
+    const item=document.createElement("li"), question=document.createElement("b");
+    question.textContent=f.question;
+    const want=document.createElement("span"), got=document.createElement("span");
+    want.textContent=fill(f.missing?"@@checksNotInTable@@":"@@checksExpected@@",{document:f.documents.join(", ")});
+    got.textContent=fill("@@checksInstead@@",{document:f.instead.join(", ")});
+    item.append(question,want,got);
+    return item;
+  }));
+  const bar=document.createElement("div"), filled=document.createElement("i");
+  bar.className="checksBar";
+  bar.setAttribute("aria-hidden","true");
+  filled.style.width=(data.total?100*data.found/data.total:0)+"%";
+  bar.append(filled);
+  if(!head.classList.contains("fail"))return [head,bar,list];
+  const next=stepNote("@@keptWhatNow@@");
+  next.classList.add("checksHint");
+  return [head,bar,next,list];
 }
 
 // ---- panel ----
@@ -619,6 +737,12 @@ function checksRender(){
   const connected=!!stepParent(key);
   const info=connected?stepInfo(key,checksRender):{columns:null};
   const lines=checksLines(n);
+  // A search check which failed shows what it missed, without a click.
+  const missed=n.search&&checksSearchRecord(n);
+  if(missed&&checksView.shown!==missed&&missed.found<n.search.min){
+    checksView.shown=missed;
+    checksView.open??="search";
+  }
   const open=checksView.open;
   // A rule being added has no line of its own until it says something.
   if((open==="unique"||open==="min_rows")&&!lines.some(l=>l.id===open))
@@ -675,7 +799,7 @@ function checksRender(){
     const example=found&&!found.ok?checksExample(found.example):"";
     // Broken rows speak for themselves. Otherwise say why the rule cannot run.
     const gone=found&&!found.ok&&info.columns&&line.columns.find(c=>!info.columns.some(x=>x.name===c));
-    under.textContent=gone?fill("@@checksMissing@@",{column:gone})
+    under.textContent=line.kind==="search"&&n.search.questions?fill(n.search.top===1?"@@checksSearchLineFirst@@":"@@checksSearchLine@@",{file:n.search.questions,top:n.search.top,min:n.search.min}):gone?fill("@@checksMissing@@",{column:gone})
       :found&&!found.ok&&!found.bad&&line.kind!=="min_rows"&&found.error ? found.error
       :example?fill("@@checksExample@@",{value:example}):checksConsequence[line.kind];
     under.title=under.textContent;
@@ -684,7 +808,11 @@ function checksRender(){
     result.className="checksResult";
     if(found?.ok && checksClash(key,line.kind,line.columns)){result.classList.add("fail");result.textContent="✕ @@checksClashShort@@"}
     else if(found?.ok){result.classList.add("pass");result.textContent="✓ @@checksPassed@@"}
-    else if(found){
+    else if(line.kind==="search"&&checksSearchData(n)){
+      const {found:hit,total}=checksSearchData(n);
+      checksMarkScore(result,hit,n.search);
+      result.append(hit+"/"+total);
+    }else if(found){
       result.classList.add("fail");
       result.textContent="✕ "+(line.kind==="min_rows"
         ? fill(data.rows===1?"@@checksRowsOnlyOne@@":"@@checksRowsOnly@@",{n:num(data.rows??0)})
@@ -714,10 +842,10 @@ function checksRender(){
   if(checksView.menu){
     const menu=document.createElement("div");
     menu.className="checksKinds";
-    menu.append(...checksKinds.map(kind=>{
+    menu.append(...checksKinds.filter(kind=>kind!=="search"||Object.keys(N).some(k=>N[k].t==="embed"&&reach(k,key))).map(kind=>{
       const item=stepButton(checksKindName[kind],"","checks:kind:"+kind,()=>checksAddKind(n,kind));
       const hint=document.createElement("small");
-      const held=(kind==="unique"&&n.c[0][1].trim())||(kind==="min_rows"&&checksMin(n).trim());
+      const held=(kind==="unique"&&n.c[0][1].trim())||(kind==="min_rows"&&checksMin(n).trim())||(kind==="search"&&n.search);
       hint.textContent=held?"@@checksHeld@@":checksKindHint[kind];
       item.append(hint);
       return item;
@@ -750,6 +878,7 @@ stepEditors.chk=(panel,n)=>{
   const key=sel;
   if(checksView.key!==key){
     checksView.key=key;
+    checksView.shown=null;
     checksView.all=false;
     checksClose();
     checksView.menu=false;
@@ -787,7 +916,9 @@ stepProblems.chk=(key,n)=>{
       return open(id,kind==="values"?"checks:typed":"checks:arg:"+i,fill("@@checksNeedValue@@",{rule:checksKindName[kind]}));
   }
   if(checksMin(n) && !/^\d+$/.test(checksMin(n)))return open("min_rows","checks:min","@@badMin@@");
-  if(!n.c[0][1].trim() && !checksMin(n).trim() && !(n.rules||[]).length)
+  if(n.search && !n.search.questions)return open("search","checks:questions","@@checksNeedQuestions@@");
+  if(n.search && !/^\d+$/.test(n.search.min))return open("search","checks:found","@@checksNeedMin@@");
+  if(!n.c[0][1].trim() && !checksMin(n).trim() && !n.search && !(n.rules||[]).length)
     return {selector:'[data-f="checks:add"]',message:"@@checksNone@@"};
 };
 // The shared step frame may load after this file.
@@ -798,7 +929,7 @@ document.addEventListener("DOMContentLoaded",()=>{
       ? `[data-rule="${index}"][data-field="${field}"]`
       : `[data-f^="checks:line:${rule.kind}:${index}"]`;
     const list=[{at:'[data-f="checks:add"]',label:"@@checksTitle@@",message:"@@checksNone@@",tag:"#checksHeading",
-      empty:!n.c[0][1].trim()&&!checksMin(n).trim()&&!(n.rules||[]).length}];
+      empty:!n.c[0][1].trim()&&!checksMin(n).trim()&&!n.search&&!(n.rules||[]).length}];
     (n.rules||[]).forEach((rule,i)=>{
       for(const part of rule.kind==="not_null"?["col"]:["col","arg"])
         list.push({at:at(rule,i,part),label:checksKindName[rule.kind],empty:!rule[part].trim(),

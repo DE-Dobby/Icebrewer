@@ -25,6 +25,15 @@ def split(uri):
         or re.search(r"\?[^/]*=", key)
         or any(ord(c) < 32 for c in uri)
     ):
+        # A list such as {md,txt} where the bucket stands. In a key, braces
+        # are read as part of the name.
+        listed = re.match(r"s3://(?![^/]*@)[^/?]*?(\{[^{}@]*,[^{}@]*\})", uri)
+        if listed:
+            raise ValueError(
+                f"A list in braces such as {listed[1]} cannot name several "
+                "buckets or take the place of the key. Write s3://bucket/key "
+                "with one bucket, and make a file step for each name"
+            )
         raise ValueError(
             "Expected s3://bucket/key without credentials or query parameters"
         )

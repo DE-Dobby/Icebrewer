@@ -32,7 +32,27 @@ CSV_TYPES = {
     "date": pa.date32(),
 }
 COMPRESSED = {".gz", ".zst", ".bz2", ".xz"}
-DOCUMENTS = (".md", ".markdown", ".txt", ".pdf")
+DOCUMENTS = (".md", ".markdown", ".txt", ".pdf", ".docx", ".pptx")
+# "*.{md,pdf}" at the end of a path means a file with any of these endings.
+ENDINGS = re.compile(r"\.\{([A-Za-z0-9]+(?:,[A-Za-z0-9]+)+)\}$")
+
+
+def check_endings(path):
+    """Refuse a list of endings which could not be read as one, when the job is
+    read. A file of that very name is never looked for."""
+    if not (listed := ENDINGS.search(path)):
+        return
+    if path.lstrip().lower().startswith("s3:"):
+        raise ValueError(
+            "Endings cannot be listed together for files on S3. "
+            "Make a file step for each"
+        )
+    if any(f".{e.lower()}" not in DOCUMENTS for e in listed[1].split(",")):
+        names = ", ".join(suffix[1:] for suffix in DOCUMENTS)
+        raise ValueError(
+            f"Only the endings of documents can be listed together: {names}. "
+            "Make a file step for each other format"
+        )
 
 
 def extensions(name):
@@ -723,6 +743,9 @@ capture = ContextVar("file_capture", default=None)
 
 
 def changed(path):
+    from .files import in_project
+
+    path = in_project(path)
     return ValueError(f"File changed while reading: {path}. Run again.")
 
 

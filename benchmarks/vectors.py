@@ -8,7 +8,8 @@ import numpy as np
 import pyarrow as pa
 
 from icebrewer import engine, pipeline, preview, storage
-from icebrewer.vectors import DIM, encode, search, tokens
+from icebrewer.retrieval import search
+from icebrewer.vectors import DIM, encode, tokens
 
 with TemporaryDirectory() as temp:
     root = Path(temp)

@@ -1,0 +1,361 @@
+<style>
+  .ansSeg{display:flex;gap:2px;padding:3px;border-radius:10px;background:#f3efec;margin-bottom:8px}
+  .app .ansSeg button{flex:1;border:0;border-radius:8px;background:none;padding:6px 8px;font:inherit;cursor:pointer}
+  .app .ansSeg button[aria-pressed=true]{background:#fff;box-shadow:0 0 0 1px var(--o);color:var(--od);font-weight:600}
+  .ansAt{display:flex;flex-wrap:wrap;gap:0 8px;align-items:baseline;margin:0 0 6px;font-size:12px;color:var(--mu)}
+  .ansAt[hidden]{display:none}
+  .ansAt span{flex:1;min-width:0;overflow-wrap:anywhere}
+  .ansBox{margin:10px 0;padding:10px 12px;border:1px solid var(--o3);border-radius:10px;background:var(--o1);line-height:1.7;overflow-wrap:anywhere}
+  .ansBox[data-none]{border-color:var(--ln);background:#f7f4f2}
+  .ansBox p,.ansBox li{white-space:pre-wrap}
+  .ansBox p{margin:0}
+  .ansBox ul,.ansBox ol{margin:4px 0;padding-left:22px}
+  .ansBox code{background:#fff;border:1px solid var(--ln);border-radius:4px;padding:0 3px;font-size:.92em}
+  .ansBox pre{margin:6px 0;overflow-x:auto}
+  .ansBox pre code{display:block;padding:6px 8px}
+  .ansBox small{display:block;margin-top:6px;color:var(--mu)}
+  .app .ansBox .ansMark{border:0;border-radius:4px;background:var(--o2);color:var(--od);font:inherit;font-size:11px;font-weight:700;padding:0 5px;margin:0 1px;vertical-align:super;line-height:1.4;cursor:pointer}
+  #aiPick{--o:#e24a0b;--od:#b83b07;--o1:#fff6ef;--ln:#e3dedb;--mu:#756d68;width:min(460px,94vw);max-height:92vh;overflow:auto;border:none;border-radius:15px;padding:20px}
+  #aiPick h3{margin:0 0 4px}
+  #aiPick:not([open]){display:none}
+  #aiPick input{accent-color:var(--o)}
+  #aiPick fieldset{border:0;margin:0;padding:0;min-width:0}
+  #aiPick .choice{display:block;margin:8px 0;padding:10px;border:1px solid var(--ln);border-radius:8px}
+  #aiPick .choice:has(>label input:checked){border-color:var(--o);background:var(--o1)}
+  #aiPick .choice label{display:flex;gap:8px;cursor:pointer}
+  #aiPick .choice small{display:block;color:var(--mu)}
+  #aiPick .more{display:grid;gap:8px;margin-top:8px}
+  #aiPick .more[hidden],#aiPick .more [hidden]{display:none!important}
+  #aiPick .more label{display:grid;gap:3px;font-size:12px}
+  #aiPick .more label.check{display:flex;gap:6px}
+  #aiPick input:not([type=radio],[type=checkbox]),#aiPick select{width:100%;box-sizing:border-box;border:1px solid var(--ln);border-radius:8px;padding:6px 10px;font:inherit}
+  #aiPick footer{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+  #aiPick .bt{border:1px solid var(--ln);border-radius:14px;background:#fff;color:var(--od);padding:6px 12px;font:inherit;cursor:pointer}
+  #aiPick .bt.p{background:var(--o);border-color:var(--o);color:#fff}
+  #aiPick .bt[hidden]{display:none}
+  #aiPick p{margin:8px 0}
+</style>
+<dialog id="aiPick" aria-labelledby="aiTitle">
+  <form>
+    <h3 id="aiTitle">@@ansPick@@</h3>
+    <p class="mu">@@ansPickHint@@</p>
+    <fieldset>
+      <div class="choice"><label><input type="radio" name="ai" value="local"><span><b>@@ansLocal@@</b><small>@@ansLocalHint@@</small></span></label></div>
+      <div class="choice"><label><input type="radio" name="ai" value="hosted"><span><b>@@ansHosted@@</b><small>@@ansHostedHint@@</small></span></label></div>
+      <div class="choice"><label><input type="radio" name="ai" value="own"><span><b>@@ansOwn@@</b><small>@@ansOwnHint@@</small></span></label></div>
+      <div class="choice"><label><input type="radio" name="ai" value="none"><span><b>@@ansNoAi@@</b><small>@@ansNoAiHint@@</small></span></label></div>
+    </fieldset>
+    <div class="more">
+      <label id="aiServiceRow">@@ansService@@<select id="aiService"></select></label>
+      <label id="aiAddressRow">@@ansAddress@@<input id="aiAddress" placeholder="http://192.168.0.10:11434/v1" autocomplete="off" spellcheck="false"></label>
+      <label id="aiPlainRow" class="check"><input type="checkbox" id="aiPlain"><span>@@ansPlain@@</span></label>
+      <label id="aiKeyRow">@@ansKey@@<input id="aiKey" type="password" autocomplete="off"></label>
+      <label>@@fieldmodel@@<input id="aiModel" list="aiModels" autocomplete="off" spellcheck="false"><datalist id="aiModels"></datalist></label>
+      <button type="button" class="bt" id="aiList">@@ansModels@@</button>
+    </div>
+    <p role="status" id="aiSaid"></p>
+    <footer>
+      <button type="button" class="bt" id="aiClose">@@close@@</button>
+      <button type="button" class="bt" id="aiAnyway" hidden>@@ansAnyway@@</button>
+      <button class="bt p">@@save@@</button>
+    </footer>
+  </form>
+</dialog>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const dialog = $("aiPick"), form = dialog.querySelector("form");
+  const LOCAL = ["Ollama", "LM Studio"], HOSTED = ["OpenAI", "Claude", "Gemini"];
+  let ai = null, presets = {}, saved = null, revision = "", current = null, panel = null;
+
+  async function post(path, body, signal) {
+    const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body), signal});
+    const data = await readData(response);
+    if (data.error) throw Error(data.error);
+    return data;
+  }
+  const wanted = () => ai && localStorage.getItem("answers") !== "off";
+
+  async function load() {
+    const data = await post("/ai", {});
+    ai = data.ai;
+    presets = data.presets;
+  }
+  function draw() {
+    if (!panel?.isConnected) return;
+    const on = !!wanted();
+    panel.querySelectorAll("[data-mode]").forEach((b) => b.setAttribute("aria-pressed", (b.dataset.mode === "answer") === on));
+    panel.nextElementSibling.querySelector("button").textContent = on ? "@@ansAskButton@@" : "@@findText@@";
+    const at = panel.querySelector(".ansAt");
+    at.hidden = !on;
+    if (!on) return;
+    // Where the text goes, when that is not this computer.
+    at.firstElementChild.textContent = ai.local
+      ? "@@ansWith@@".replace("{model}", () => ai.model)
+      : ("@@ansLeaves@@" + (ai.unencrypted ? " @@ansUnencrypted@@" : "")).replace("{host}", () => ai.host).replace("{model}", () => ai.model);
+  }
+
+  function stop() {
+    if (!current) return;
+    const {id, control} = current;
+    current = null;
+    control.abort();
+    post("/answer_stop", {id}).catch(() => {});
+  }
+  addEventListener("pagehide", stop);
+
+  // Called when a search form appears on the page.
+  window.answerMount = (searchForm) => {
+    stop();
+    panel = document.createElement("div");
+    panel.innerHTML = `<div class="ansSeg" role="group" aria-label="@@ansMode@@"><button type="button" data-mode="answer">@@ansWithAnswer@@</button><button type="button" data-mode="text">@@ansTextOnly@@</button></div><p class="ansAt" hidden><span></span><button type="button" class="tx">@@ansChange@@</button></p>`;
+    searchForm.before(panel);
+    panel.querySelector('[data-mode="answer"]').onclick = () => {
+      if (!ai) return pick();
+      localStorage.removeItem("answers");
+      draw();
+    };
+    panel.querySelector('[data-mode="text"]').onclick = () => {
+      localStorage.setItem("answers", "off");
+      stop();
+      document.querySelector(".ansBox")?.remove();
+      sources(false);
+      draw();
+    };
+    panel.querySelector(".ansAt button").onclick = () => pick();
+    draw();
+    load().then(draw, () => {});
+  };
+
+  // Called as a search starts, and again with what it found.
+  window.answerStart = () => {
+    stop();
+    document.querySelector(".ansBox")?.remove();
+    sources(false);
+  };
+  // Under an answer the pieces are its sources, and the line above them says so.
+  function sources(on) {
+    const hint = $("hitsHint");
+    if (hint) hint.textContent = on ? "@@ansSources@@" : "@@distanceHint@@";
+  }
+  window.answerFound = async (question, pieces, hits) => {
+    answerStart();
+    if (!wanted() || !pieces.length) return;
+    const box = document.createElement("section");
+    box.className = "ansBox";
+    box.setAttribute("aria-live", "polite");
+    box.innerHTML = `<p>@@ansWriting@@</p><small>@@ansFirstTime@@</small><button type="button" class="bt">@@ansStop@@</button>`;
+    $("hitsHint").before(box);
+    const mine = current = {id: Math.random().toString(36).slice(2), control: new AbortController()};
+    box.querySelector("button").onclick = () => {
+      stop();
+      box.innerHTML = `<p>@@ansStopped@@</p>`;
+    };
+    try {
+      const got = await post("/answer", {id: mine.id, question, pieces}, mine.control.signal);
+      if (current === mine) show(box, got, hits);
+    } catch (e) {
+      if (current !== mine) return;
+      box.dataset.none = "";
+      box.innerHTML = `<p></p>`;
+      box.firstChild.textContent = e.message;
+    } finally {
+      if (current === mine) current = null;
+    }
+  };
+
+  // Nothing the AI wrote is read as HTML. Bold, code and lists are built from
+  // nodes which only ever get text, and a link is its words alone.
+  const element = (name, text) => {
+    const node = document.createElement(name);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  function mark(number, hits) {
+    const button = element("button", number);
+    button.type = "button";
+    button.className = "ansMark";
+    button.setAttribute("aria-label", "@@ansSource@@".replace("{n}", number));
+    button.onclick = () => {
+      const target = hits.querySelector(`.hit[data-n="${Number(number)}"]`);
+      if (!target) return;
+      target.tabIndex = -1;
+      target.scrollIntoView({block: "nearest", behavior: "smooth"});
+      target.focus({preventScroll: true});
+    };
+    return button;
+  }
+  function inline(node, text, hits) {
+    text.split(/(`[^`\n]+`)/).forEach((part, i) => {
+      if (i % 2) return node.append(element("code", part.slice(1, -1)));
+      part = part.replace(/\[([^\]\n]*)\]\([^()\s]*\)/g, "$1");
+      // Not the ** of a path pattern such as data/**/*.csv.
+      part.split(/(?<![*/])\*\*(?=[^\s*/])(.+?)(?<=[^\s*/])\*\*(?![*/])/).forEach((run, bold) => {
+        const into = bold % 2 ? node.appendChild(element("strong")) : node;
+        run.split(/(\[\d+(?:, \d+)*\])/).forEach((piece, cited) => {
+          if (!(cited % 2)) return into.append(piece);
+          for (const number of piece.match(/\d+/g)) into.append(mark(number, hits));
+        });
+      });
+    });
+  }
+  function write(box, answer, hits) {
+    let list = null, paragraph = null, code = null;
+    for (const line of answer.split("\n")) {
+      if (/^\s*```/.test(line)) {
+        if (code) code = null;
+        else code = box.appendChild(element("pre")).appendChild(element("code"));
+        list = paragraph = null;
+        continue;
+      }
+      if (code) {
+        code.append(line + "\n");
+        continue;
+      }
+      const item = line.match(/^\s*(?:([-*•])|(\d{1,9})[.)])\s+(.*)$/);
+      if (item) {
+        const kind = item[1] ? "UL" : "OL";
+        if (list?.tagName !== kind) list = box.appendChild(element(kind.toLowerCase()));
+        const li = list.appendChild(element("li"));
+        if (item[2]) li.value = Number(item[2]);
+        inline(li, item[3], hits);
+        paragraph = null;
+      } else if (!line.trim()) {
+        paragraph = null;
+      } else {
+        if (paragraph) paragraph.append("\n");
+        else paragraph = box.appendChild(element("p"));
+        inline(paragraph, line.replace(/^#{1,6} +/, ""), hits);
+        list = null;
+      }
+    }
+  }
+  function show(box, got, hits) {
+    box.textContent = "";
+    if (got.found) {
+      write(box, got.answer, hits);
+      sources(true);
+    } else {
+      box.dataset.none = "";
+      box.append(element("p", "@@answerNone@@"));
+    }
+    if (got.found && !got.used.length) box.append(element("small", "@@answerUnsourced@@"));
+    if (got.read < got.pieces.length)
+      box.append(element("small", "@@answerRead@@".replace("{read}", got.read).replace("{n}", got.pieces.length)));
+  }
+
+  const chosen = () => form.elements.ai.value;
+  function address() {
+    return chosen() === "own" ? $("aiAddress").value.trim() : presets[$("aiService").value];
+  }
+  function layout() {
+    const kind = chosen();
+    form.querySelector(".more").hidden = !kind || kind === "none";
+    $("aiServiceRow").hidden = kind === "own";
+    $("aiAddressRow").hidden = kind !== "own";
+    $("aiKeyRow").hidden = kind === "local";
+    const url = $("aiAddress").value.trim();
+    $("aiPlainRow").hidden = kind !== "own" || !/^http:\/\//i.test(url) || /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])([:\/]|$)/i.test(url);
+    $("aiAnyway").hidden = true;
+  }
+  function services(value) {
+    const names = chosen() === "local" ? LOCAL : HOSTED;
+    $("aiService").replaceChildren(...names.map((n) => new Option(n)));
+    if (names.includes(value)) $("aiService").value = value;
+  }
+  function body(extra) {
+    return {name: saved?.name || "ai", kind: "ai", endpoint: address(), secret: chosen() === "local" ? "" : $("aiKey").value,
+      ...(chosen() === "own" && $("aiPlain").checked ? {tls: false} : {}), ...extra};
+  }
+  async function list() {
+    $("aiModels").replaceChildren();
+    if (!address()) return;
+    $("aiSaid").textContent = "@@ansAsking@@";
+    try {
+      const data = await post("/ai_models", body({}));
+      if (data.failure) throw Error(data.failure);
+      $("aiModels").replaceChildren(...data.models.map((m) => new Option(m, m)));
+      if (!$("aiModel").value && data.models.length) $("aiModel").value = data.models[0];
+      $("aiSaid").textContent = data.models.length ? "@@ansListed@@".replace("{n}", data.models.length) : "@@ansNoList@@";
+    } catch (e) {
+      $("aiSaid").textContent = e.message;
+    }
+  }
+
+  async function pick() {
+    $("aiSaid").textContent = "";
+    form.reset();
+    try {
+      await load();
+      const data = await post("/connections", {action: "list"});
+      revision = data.revision;
+      const items = data.items.filter((x) => x.kind === "ai" && x.origin === "saved");
+      saved = items.find((x) => x.name === data.ai) || items[0] || null;
+      const known = saved && Object.keys(presets).find((n) => presets[n] === saved.endpoint);
+      form.elements.ai.value = !data.ai ? (saved ? "none" : "local") : LOCAL.includes(known) ? "local" : HOSTED.includes(known) ? "hosted" : "own";
+      services(known);
+      if (saved && data.ai) {
+        $("aiAddress").value = saved.endpoint;
+        $("aiModel").value = saved.model;
+        $("aiPlain").checked = saved.tls === false;
+      }
+      if (data.aiOverride) $("aiSaid").textContent = "@@ansOverride@@";
+    } catch (e) {
+      $("aiSaid").textContent = e.message;
+    }
+    layout();
+    dialog.showModal();
+    if (chosen() === "local" && !$("aiModel").value) list();
+  }
+
+  form.addEventListener("change", (event) => {
+    if (event.target.name === "ai") {
+      services();
+      $("aiModel").value = "";
+      $("aiKey").value = "";
+      $("aiModels").replaceChildren();
+      $("aiSaid").textContent = "";
+    }
+    if (event.target.id === "aiService") {
+      $("aiModel").value = "";
+      $("aiModels").replaceChildren();
+    }
+    layout();
+    if ((event.target.name === "ai" && chosen() === "local") || (event.target.id === "aiService" && chosen() === "local")) list();
+  });
+  $("aiAddress").addEventListener("input", layout);
+  $("aiList").onclick = list;
+  $("aiClose").onclick = () => dialog.close();
+
+  async function save(anyway) {
+    const none = chosen() === "none";
+    if (!none && (!address() || !$("aiModel").value.trim())) {
+      $("aiSaid").textContent = "@@ansNeed@@";
+      return;
+    }
+    $("aiSaid").textContent = "@@ansAsking@@";
+    try {
+      const data = await post("/connections", none
+        ? {action: "noai", name: saved?.name || "ai", revision}
+        : body({action: saved ? "edit" : "add", model: $("aiModel").value.trim(), revision, anyway}));
+      if (data.failure) {
+        $("aiSaid").textContent = data.failure;
+        $("aiAnyway").hidden = false;
+        return;
+      }
+      $("aiKey").value = "";
+      localStorage.removeItem("answers");
+      await load();
+      dialog.close();
+      draw();
+    } catch (e) {
+      $("aiSaid").textContent = e.message;
+    }
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    save(false);
+  };
+  $("aiAnyway").onclick = () => save(true);
+})();
+</script>

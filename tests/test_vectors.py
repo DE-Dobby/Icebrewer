@@ -1,4 +1,5 @@
 import os
+import random
 import subprocess
 import sys
 import time
@@ -19,6 +20,7 @@ from icebrewer import (
     storage,
     vectors,
 )
+from icebrewer.retrieval import search
 
 JOB = """collect:
   docs: docs/*.md
@@ -36,6 +38,7 @@ def test_telemetry_disabled_before_vector_imports(tmp_path):
     env.update(ORT_DISABLE_TELEMETRY="0", HF_HUB_DISABLE_TELEMETRY="0")
     script = """
 import os
+import random
 import sys
 from icebrewer import vectors
 
@@ -50,17 +53,18 @@ assert os.environ["HF_HUB_DISABLE_TELEMETRY"] == "1"
 def calls(monkeypatch):
     calls = []
 
-    def encode(batch):
+    def encode(model, batch):
         calls.extend(batch)
         return [
             [float("환불" in t), float("환불" not in t)] + [0.0] * 382 for t in batch
         ]
 
+    monkeypatch.setattr(vectors, "NEW", vectors.E5)
     monkeypatch.setattr(vectors, "encode", encode)
     monkeypatch.setattr(
         vectors,
         "tokenizer",
-        lambda preview=False: SimpleNamespace(encode=lambda t: SimpleNamespace(ids=t)),
+        lambda model, preview=False: SimpleNamespace(encode=lambda t: SimpleNamespace(ids=t)),
     )
     return calls
 
@@ -84,6 +88,32 @@ def test_lossless(tmp_path):
         documents.read(path, tmp_path), {"split": 6, "overlap": 0}
     )
     assert updated["piece_id"][-1].as_py() == pieces[-1]["piece_id"]
+
+
+def test_rows_of_one_document():
+    rng = random.Random(3)
+    for case in range(300):
+        rows = [
+            (rng.choice("abc"), None, rng.choice(["x. y. x.", "x.", "환불. x. 환불."]))
+            for _ in range(rng.randint(1, 7))
+        ]
+        data = pa.table(
+            {"document_id": [r[0] for r in rows], "text": [r[2] for r in rows]}
+        )
+        got = documents.split(data, {"split": 1, "overlap": 0}).to_pylist()
+        ids = [p["piece_id"] for p in got]
+        assert len(set(ids)) == len(ids), case
+        seen, position, want = {}, {}, []
+        for doc, _, text in rows:
+            for piece in documents.spans(text, 1, 0):
+                piece = text[slice(*piece)]
+                count = seen.get((doc, piece), 0)
+                seen[doc, piece] = count + 1
+                position[doc] = position.get(doc, -1) + 1
+                want.append(
+                    (documents.digest(f"{doc}:{count}:{piece}"), position[doc], piece)
+                )
+        assert [(p["piece_id"], p["position"], p["text"]) for p in got] == want
 
 
 def test_pdf(monkeypatch, tmp_path):
@@ -159,7 +189,7 @@ serve:
     assert len(calls) == 2
     engine.execute(job, tmp_path)
     assert len(calls) == 2
-    assert len(vectors.search(cat, "shop.indexed", "hi", 1)) == 1
+    assert len(search(cat, "shop.indexed", "hi", 1)) == 1
 
 
 @pytest.mark.parametrize("value", [None, "  ", 42, "a" * 512])
@@ -181,7 +211,7 @@ def test_asset_pin_and_offline(tmp_path, monkeypatch):
 
     monkeypatch.setattr(vectors.Path, "home", lambda: tmp_path)
     monkeypatch.setitem(
-        vectors.DIGESTS, "model.onnx", hashlib.sha256(b"test").hexdigest()
+        vectors.E5.files, "model.onnx", ("onnx/model.onnx", hashlib.sha256(b"test").hexdigest())
     )
     urls = []
 
@@ -190,14 +220,14 @@ def test_asset_pin_and_offline(tmp_path, monkeypatch):
         return io.BytesIO(b"test")
 
     monkeypatch.setattr(vectors.urllib.request, "urlopen", download)
-    path = vectors.asset("model.onnx")
-    assert path == vectors.asset("model.onnx")
+    path = vectors.asset(vectors.E5, "model.onnx")
+    assert path == vectors.asset(vectors.E5, "model.onnx")
     assert urls == [
-        f"https://huggingface.co/{vectors.MODEL}/resolve/{vectors.REV}/onnx/model.onnx"
+        f"https://huggingface.co/{vectors.E5.name}/resolve/{vectors.E5.revision}/onnx/model.onnx"
     ]
     vectors.Path(path).write_bytes(b"bad")
     with pytest.raises(ValueError, match="checksum"):
-        vectors.asset("model.onnx")
+        vectors.asset(vectors.E5, "model.onnx")
 
 
 def test_tracked_union_database_and_notification_privacy(tmp_path, calls, monkeypatch):
@@ -239,6 +269,8 @@ serve:
     assert run["steps"]["publish"]["deleted"] == 2
     assert run["steps"]["indexed"]["account"]["skipped"] == 1
     (tmp_path / "bad.md").write_text(secret * 100)
+    # Split cuts such a text now. Keep it whole to reach the refusal of Embed.
+    monkeypatch.setattr(documents, "WHOLE", 10_000)
     with pytest.raises(ValueError, match="512"):
         jobs.run(tmp_path, "index", "bad")
     assert len(sent) == 1 and sent[0]["result"] == "failure"
@@ -307,7 +339,7 @@ def test_tokenizer_preview_does_not_write_cache(tmp_path, monkeypatch):
 
     monkeypatch.setattr(vectors.Path, "home", lambda: tmp_path)
     monkeypatch.setitem(
-        vectors.DIGESTS, "tokenizer.json", hashlib.sha256(b"{}").hexdigest()
+        vectors.E5.files, "tokenizer.json", ("onnx/tokenizer.json", hashlib.sha256(b"{}").hexdigest())
     )
     monkeypatch.setattr(
         vectors.urllib.request, "urlopen", lambda *a, **kw: io.BytesIO(b"{}")
@@ -323,7 +355,7 @@ def test_tokenizer_preview_does_not_write_cache(tmp_path, monkeypatch):
             )
         ),
     )
-    vectors.tokenizer.__wrapped__(True)
+    vectors.tokenizer.__wrapped__(vectors.E5, True)
     assert not list(tmp_path.iterdir())
 
 
@@ -334,7 +366,7 @@ def vector_table(root, vectors_):
             text=[f"row {i}" for i in range(rows)],
             vector=pa.array(vectors_, vectors.TYPE),
             vector_column=["text"] * rows,
-            **{k: [v] * rows for k, v in vectors.META.items()},
+            **{k: [v] * rows for k, v in vectors.E5.meta.items()},
         )
     )
     cat = storage.catalog(root)
@@ -346,14 +378,15 @@ def vector_table(root, vectors_):
 def test_search_a_table_made_by_hand(tmp_path, calls, capsys):
     near = [0.0, 1.0] + [0.0] * 382
     cat = vector_table(tmp_path, [[0.0] * 384, near])
-    found = vectors.search(cat, "d.v", "apple", limit=10**30)
+    found = search(cat, "d.v", "apple", limit=10**30)
     assert [r["text"] for r in found] == ["row 1", "row 0"]
     i18n.display(found, "search", "en")
-    assert "—\t\trow 0" in capsys.readouterr().out
+    out = "1. — · meaning #1\n   row 1\n\n2. — · meaning #2\n   row 0\n"
+    assert capsys.readouterr().out == out
     with pytest.raises(ValueError, match="Enter words"):
-        vectors.search(cat, "d.v", "  ")
+        search(cat, "d.v", "  ")
     with pytest.raises(ValueError, match="search query is longer"):
-        vectors.search(cat, "d.v", "a" * 600)
+        search(cat, "d.v", "a" * 600)
 
 
 @pytest.mark.parametrize(
@@ -378,7 +411,7 @@ def test_a_model_which_cannot_be_downloaded_is_named(tmp_path, monkeypatch):
     monkeypatch.setattr(vectors.Path, "home", lambda: tmp_path)
     monkeypatch.setattr(vectors.urllib.request, "urlopen", offline)
     with pytest.raises(ValueError, match="model.onnx of the embedding model"):
-        vectors.asset("model.onnx")
+        vectors.asset(vectors.E5, "model.onnx")
 
 
 @pytest.mark.parametrize(
@@ -418,7 +451,7 @@ def test_column_named_distance(tmp_path, calls):
         "serve: {t.x: {from: v, mode: overwrite}}\n"
     )
     engine.execute(pipeline.read_pipeline(path), tmp_path)
-    [hit] = vectors.search(storage.catalog(tmp_path), "t.x", "five")
+    [hit] = search(storage.catalog(tmp_path), "t.x", "five")
     assert hit["text"] == "five kilometres"
     assert isinstance(hit["distance"], float)
 
@@ -454,7 +487,7 @@ def test_search_plain_table(tmp_path, calls):
     path.write_text("collect: {s: s.csv}\nserve: {t.plain: {from: s, mode: overwrite}}\n")
     engine.execute(pipeline.read_pipeline(path), tmp_path)
     with pytest.raises(ValueError, match="t.plain has no vectors"):
-        vectors.search(storage.catalog(tmp_path), "t.plain", "hi")
+        search(storage.catalog(tmp_path), "t.plain", "hi")
 
 
 def test_long_run_of_stops():
@@ -480,19 +513,81 @@ def test_bad_model_file(tmp_path, monkeypatch, cached):
 
     monkeypatch.setattr(vectors.Path, "home", lambda: tmp_path)
     monkeypatch.setattr(vectors.urllib.request, "urlopen", lambda *a, **kw: Broken())
-    path = tmp_path / ".cache" / "icebrewer" / vectors.REV / "model.onnx"
+    path = tmp_path / ".cache" / "icebrewer" / vectors.E5.revision / "model.onnx"
     said = "Cannot download model.onnx"
     if cached:
         path.parent.mkdir(parents=True)
         path.write_bytes(b"bad")
         said = "model.onnx does not match its checksum. Delete it"
     with pytest.raises(ValueError, match=said):
-        vectors.asset("model.onnx")
+        vectors.asset(vectors.E5, "model.onnx")
 
 
 def test_pdf_extra():
     root = Path(__file__).parents[1]
     assert 'pdf = ["pypdfium2>=5.16,<6"]' in (root / "pyproject.toml").read_text()
+
+
+def test_long_sentences_are_cut_at_lines_then_spaces():
+    rows = "| a | b |\n" * 200
+    pieces = [rows[a:b] for a, b in documents.spans(rows, 500, 1)]
+    assert "".join(pieces) == rows
+    assert all(len(p) == 500 for p in pieces)
+    words = "word " * 300
+    pieces = [words[a:b] for a, b in documents.spans(words, 500, 0)]
+    assert "".join(pieces) == words and all(p.endswith("word ") for p in pieces)
+    assert max(map(len, pieces)) == 500
+    # Neither a mark nor the rest of a Hangul syllable starts a part.
+    for unit in ["e\u0301", "\u1100\u1161\u11a8"]:
+        text = "x" + unit * 400
+        pieces = [text[a:b] for a, b in documents.spans(text, 500, 0)]
+        assert "".join(pieces) == text and max(map(len, pieces)) <= 500
+        assert all(p.startswith(unit) for p in pieces[1:])
+
+
+def test_cutting_keeps_the_text_and_the_limit(monkeypatch):
+    atoms = ["a", "word ", "환불 ", " ", "\n", "\r\n", ". ", "\n\n", "x" * 40, "é"]
+    rng = random.Random(5)
+    monkeypatch.setattr(documents, "WHOLE", 30)
+    for case in range(2000):
+        text = "".join(rng.choice(atoms) for _ in range(rng.randint(1, 60)))
+        if not text.strip():
+            continue
+        size, overlap = rng.choice([1, 20, 80]), rng.choice([0, 1, 3, 10**9])
+        limit = max(size, 30)
+        at = 0
+        for a, b in documents.spans(text, size, overlap):
+            assert a <= at < b and text[a:b].strip(), case
+            # Only white space which fits in no part may pass the limit.
+            assert b - a <= limit or len(text[a:b].strip()) <= limit, case
+            at = b
+        assert at == len(text), case
+
+
+@pytest.mark.parametrize("path", ["docs/price.md", None])
+def test_too_long_names_the_document(path, calls):
+    data = {"text": ["short", "a" * 600]}
+    if path:
+        data["path"] = ["docs/ok.md", path]
+    with pytest.raises(ValueError) as error:
+        vectors.embed(
+            pa.table(data), {"v": {"type": "embed", "embed": "text"}}, "v", None, {}
+        )
+    assert (path or "row 2") in str(error.value)
+    for lang in ("en", "ko"):
+        said = i18n.translate_error(str(error.value), lang)
+        assert (path or "2") in said and "500" in said and "Split" in said
+
+
+def test_a_heading_stays_with_the_long_text_below_it():
+    items = "".join(f"- item {i} to do\n" for i in range(100))
+    text = "# Closing list\n\n" + items
+    found = [text[a:b] for a, b in documents.spans(text, 500, 1)]
+    assert found[0].startswith("# Closing list\n\n- item 0 to do\n")
+    assert max(map(len, found)) <= 500
+    assert "".join(found) == text
+    # A short text below its heading is one piece with it, as before.
+    assert list(documents.spans("# T\n\nShort.", 500, 1)) == [(0, 11)]
 
 
 def mapped_pdf(path, lines, characters):
@@ -626,7 +721,7 @@ def test_pdf_word_divided_at_a_line_end(tmp_path):
     ],
 )
 def test_pdf_hyphen_at_a_line_end(raw, text):
-    assert documents.joined(raw) == text
+    assert documents.whole_words(raw) == text
 
 
 def test_pdf_name_divided_at_a_line_end(tmp_path):

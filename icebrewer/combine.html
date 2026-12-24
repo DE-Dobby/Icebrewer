@@ -729,6 +729,7 @@ function combineEffect(load){
 function combineRender(){
   const box=$("combine"), key=sel, n=N[key];
   if(!box||!["join","union"].includes(n?.t))return;
+  if(holdsSyllable(box,"combine",combineRender))return;
   const focused=box.contains(document.activeElement)?document.activeElement.dataset.f:null;
   const parts=[];
   (n.t==="join"?combineJoinEditor:combineUnionEditor)(parts,key,n);

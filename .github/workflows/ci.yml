@@ -40,9 +40,9 @@ jobs:
           cd "$(mktemp -d)"
           icebrewer --version
           icebrewer init
-          icebrewer verify orders.yaml
-          icebrewer run orders.yaml --run-id first
-          icebrewer history sales.orders
+          icebrewer verify shop_sales.yaml
+          icebrewer run shop_sales.yaml --run-id first
+          icebrewer history demo.order_lines
 
   # The browser tests, in parts which run side by side. The fixture chooses them,
   # so a new file is included. tests/test_release.py checks the list of parts.
@@ -64,11 +64,24 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install editor test dependencies and Chromium
+      - name: Install editor test dependencies
+        run: python -m pip install '.[avro,s3,mysql,postgres,pdf,vectors]' pytest pytest-xdist playwright 'pypdf>=5'
+      # The download or apt can hang, so it has a short limit and one more try.
+      - name: Install Chromium
+        id: chromium
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python -m playwright install --with-deps chromium
+      - name: Install Chromium, second try
+        if: steps.chromium.outcome != 'success'
+        timeout-minutes: 5
         run: |
-          python -m pip install '.[avro,s3,mysql,postgres,pdf,vectors]' pytest pytest-xdist playwright 'pypdf>=5'
+          # A stopped try can leave apt running as root, holding its lock.
+          sudo killall -q apt-get dpkg || true
+          sudo dpkg --configure -a
           python -m playwright install --with-deps chromium
-          sudo apt-get install -y fonts-noto-cjk fonts-liberation
+      - name: Install fonts
+        run: sudo apt-get install -y fonts-noto-cjk fonts-liberation
       - name: Test one part of the browser tests in two parallel workers
         env:
           ICEBREWER_SCREENSHOTS: ${{ runner.temp }}/browser-failures
@@ -97,6 +110,6 @@ jobs:
       - run: |
           docker run --rm --entrypoint sh icebrewer:ci -ec '
             icebrewer init
-            icebrewer verify orders.yaml
-            icebrewer run orders.yaml
-            icebrewer history sales.orders'
+            icebrewer verify shop_sales.yaml
+            icebrewer run shop_sales.yaml
+            icebrewer history demo.order_lines'

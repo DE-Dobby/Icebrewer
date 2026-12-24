@@ -84,7 +84,7 @@ Removing a Docker image leaves bind mounts intact. Neither removes these files.
   rows saved before a later step failed. [Exported files](export.md)
   remain wherever you saved or downloaded them. Include them in your
   backup and retention plan.
-- Your YAML and inputs, including `orders.yaml` and `orders.csv` from `init`.
+- Your YAML and inputs, including `shop_sales.yaml` and `example/` from `init` or **Start with an example**.
 - In the project root (current directory or `--root`), `.icebrewer/` can
   contain `jobs.db` (jobs and history), `locks/`, the `example` marker and
   a saved `memory.txt` setting. The local catalog adds `catalog.db` and

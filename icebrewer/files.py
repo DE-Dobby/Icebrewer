@@ -184,9 +184,18 @@ def local_matches(pattern, root):
     else:
         start = pattern.anchor
         parts = pattern.parts[1 if start else 0 :]
+    endings = None
+    if parts and (listed := formats.ENDINGS.search(parts[-1])):
+        endings = {f".{e.lower()}" for e in listed[1].split(",")}
+        parts = (*parts[:-1], parts[-1][: listed.start()] + ".*")
     literal = not any(glob.has_magic(part) for part in parts)
     found = []
     for path in sorted({Path(p) for p in walk(start, parts)}):
+        # Word keeps a "~$" file beside a document which is open.
+        if endings and (
+            path.suffix.lower() not in endings or path.name.startswith("~$")
+        ):
+            continue
         if not (status := present(path)):
             continue
         if stat.S_ISREG(status.st_mode):
@@ -195,7 +204,7 @@ def local_matches(pattern, root):
             # A pipe is read once and a read of it can wait for ever.
             if not stat.S_ISDIR(status.st_mode):
                 raise ValueError(
-                    f"{path} is not a regular file. Write its contents to a file and use that"
+                    f"{in_project(path)} is not a regular file. Write its contents to a file and use that"
                 )
             found.append(path)
     return found
@@ -220,7 +229,7 @@ def anchored(root, path):
 
 def shown(root, path):
     """A file as a message names it: from the project where it lies inside."""
-    return path if isinstance(path, str) else anchored(root, path)
+    return anchored(root, path) if isinstance(path, Path) else str(path)
 
 
 def request_path(root, path):
@@ -337,6 +346,8 @@ class ReadWatch:
 
 
 def _read(step, root, reader, limit, record, schema_only, pattern, paths):
+    # A caller which wants to know what was left out puts a list on the step.
+    lost = step.get("_skipped")
     if record is not None and (glob.has_magic(step["path"]) or step.get("only_new")):
         record["files"] = [str(p) for p in paths]
     bindings = step.get("_schemas", [])
@@ -348,7 +359,13 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
     if not paths and previous:
         return previous[0].empty_table()
     if not paths:
-        raise RestoreError(f"No files match {pattern}")
+        raise RestoreError(f"No files match {shown(root, pattern)}")
+    from . import chosen
+
+    # documents.read finds the choice of each file here.
+    chosen.CHOICES.set(step.get("parts"))
+    if step.get("parts"):
+        chosen.known(step["parts"], matches(pattern, root), root)
     settings = formats.options(step)
     if "_digests" in step and isinstance(pattern, str):
         settings["fingerprints"] = step["_digests"]
@@ -366,9 +383,17 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
         memory.check()
         try:
             if isinstance(path, Path) and path.suffix.lower() in formats.DOCUMENTS:
-                from .documents import read as document
+                from . import documents
 
-                batch = document(path, root, formats.payload(path))
+                if step.get("unreadable") == "skip":
+                    batch, reason = documents.read_or_reason(path, root)
+                    if reason:
+                        if lost is not None:
+                            name = documents.document_name(path, root)
+                            lost.append(dict(name=name, reason=reason))
+                        continue
+                else:
+                    batch = documents.read(path, root, formats.payload(path))
             else:
                 batch = (
                     reader(path, limit, **settings)
@@ -411,7 +436,8 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
             raise
         except Exception as e:
             # The message names the file as the job would, not the folders above.
-            raise ValueError(f"{shown(root, path)}: {e}") from e
+            said = str(e).replace(str(path), shown(root, path))
+            raise ValueError(f"{shown(root, path)}: {said}") from e
     if delimited:
         if len(batches) > 1:
             parts.missing_words(batches)
@@ -465,7 +491,11 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
                     )
             # A part which was read again has its words as text once more.
             parts.missing_words(batches)
-    batches = parts.combine(batches, paths)
+    if not batches and lost:
+        from . import documents
+
+        return documents.no_documents()
+    batches = parts.combine(batches, [shown(root, p) for p in paths])
     schema = batches[0].schema
     if delimited:
         if not schema_only and not any(len(batch) for batch in batches):
@@ -475,7 +505,7 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
                 batches, schema = [previous[0].empty_table()], previous[0]
             elif unknown:
                 raise ValueError(
-                    f"{pattern}: CSV header only. Add rows or set types: for {', '.join(unknown)}"
+                    f"{shown(root, pattern)}: CSV header only. Add rows or set types: for {', '.join(unknown)}"
                 )
     if bindings:
         step["_inventory"].check()
@@ -644,6 +674,14 @@ def validate(steps):
         key for key, s in steps.items() if s.get("only_new") and s.get("save_raw")
     }
     for key, step in steps.items():
+        if step.get("unreadable") == "skip":
+            # A file left out would count as loaded, or vanish from the raw table.
+            for other in ("only_new", "save_raw"):
+                if step.get(other):
+                    raise ValueError(
+                        f"{key}: unreadable: skip does not work with {other}. "
+                        f"Remove {other} or unreadable"
+                    )
         if step["type"] != "load":
             continue
         if step.get("mode") == "replace_date" and any(
@@ -660,6 +698,21 @@ def validate(steps):
             raise ValueError(
                 f"{key}: {step['table']} would append the whole saved table on every run with save_raw and only_new. Choose overwrite or upsert."
             )
+        if step.get("remove_missing"):
+            above = [steps[k] for k in ancestors(steps, key)]
+            # Rows which this run does not read would look gone.
+            if any(s.get("only_new") for s in above):
+                raise ValueError(
+                    f"{key}: remove_missing of {step['table']} does not work with "
+                    "only_new, because a run then does not see which files are gone. "
+                    "Remove only_new or remove_missing"
+                )
+            if any(run_date.depends(s) for s in above):
+                raise ValueError(
+                    f"{key}: remove_missing of {step['table']} does not work with "
+                    "a run date, because a run for one day does not read the other rows. "
+                    "Remove the run date or remove_missing"
+                )
         if step.get("mode") == "overwrite":
             if any(
                 steps[k].get("only_new") and not steps[k].get("save_raw")
@@ -694,13 +747,30 @@ def select(cat, name, run_id, steps, root, tracked, inventories, job=None):
             or run_snapshot(table, run_id, job) is not None
         )
     )
+    chosen_hashes = {}
     for source in sorted(tracked):
         pattern = pattern_for(root, steps[source]["path"])
+        parts = steps[source].get("parts")
         if source not in inventories:
-            inventories[source] = Inventory.scan(matches(pattern, root))
+            try:
+                inventories[source] = Inventory.scan(matches(pattern, root))
+            except OSError as exc:
+                if exc.filename:
+                    exc.filename = shown(root, Path(exc.filename))
+                raise
         paths = []
         for p, sha in inventories[source].hashes.items():
             identity = str(inventories[source].identities[p])
+            if parts and isinstance(p, Path):
+                from . import chosen
+
+                choice = chosen.of(
+                    parts,
+                    str(p.relative_to(root)) if p.is_relative_to(root) else str(p),
+                )
+                if choice:
+                    sha = digest((sha + json.dumps(choice, sort_keys=True)).encode())
+                    chosen_hashes[source, p] = sha
             if by_folded and identity not in loaded and isinstance(p, Path):
                 for alias in by_folded.get(
                     unicodedata.normalize("NFD", identity).casefold(), ()
@@ -713,7 +783,7 @@ def select(cat, name, run_id, steps, root, tracked, inventories, job=None):
                         continue
             if identity in loaded:
                 if sha != loaded[identity]:
-                    raise ValueError(f"Previously loaded file changed: {p}")
+                    raise ValueError(f"Previously loaded file changed: {shown(root, p)}")
             elif not repeated:
                 paths.append(p)
         pending[source] = tuple(paths)
@@ -721,7 +791,12 @@ def select(cat, name, run_id, steps, root, tracked, inventories, job=None):
     for source, paths in pending.items():
         inventory = inventories[source]
         loaded.update(
-            {str(inventory.identities[p]): inventory.hashes[p] for p in paths}
+            {
+                str(inventory.identities[p]): chosen_hashes.get(
+                    (source, p), inventory.hashes[p]
+                )
+                for p in paths
+            }
         )
     return Selection(table, state, [inventories[k] for k in tracked]), pending, repeated
 

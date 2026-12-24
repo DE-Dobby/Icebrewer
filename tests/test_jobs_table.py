@@ -1,6 +1,7 @@
 """The jobs list as one table: what the server reads and what the page does."""
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -660,6 +661,41 @@ def test_guides_describe_the_table():
         t = i18n.strings(lang)
         for key in ("filterAttention", "registerOnly", "lastSeven", "notSaved"):
             assert t[key] in text, (lang, key)
+
+
+@pytest.mark.parametrize("cause", ["a file in the way", "a folder not writable"])
+def test_why_the_example_was_not_made_stays(tmp_path, browser, cause):  # noqa: F811
+    if cause == "a folder not writable" and getattr(os, "geteuid", lambda: 1)() == 0:
+        pytest.skip("needs a folder that cannot be written")
+    from playwright.sync_api import expect
+
+    project = tmp_path / "project"
+    project.mkdir()
+    if cause == "a file in the way":
+        (project / "example").write_text("mine")
+        said = "Refusing to overwrite example"
+    else:
+        (project / ".icebrewer").mkdir()
+        project.chmod(0o500)
+        said = "Permission denied"
+    try:
+        setup = f"import sys; sys.argv[1:1] = ['--root', {str(project)!r}]"
+        with editor(tmp_path, browser, "en", setup) as page:
+            page.goto(page.url.split("?")[0].removesuffix("jobs") + "jobs")
+            button = page.locator("#startExample")
+            button.focus()
+            button.press("Enter")
+            error = page.locator("#error")
+            expect(error).to_contain_text(said)
+            # Past the next two refreshes of the list.
+            for _ in range(2):
+                with page.expect_response(lambda r: r.url.endswith("/list")):
+                    pass
+            page.wait_for_timeout(300)
+            expect(error).to_contain_text(said)
+            expect(button).to_be_focused()
+    finally:
+        project.chmod(0o700)
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])

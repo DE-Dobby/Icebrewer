@@ -266,6 +266,7 @@ stepEditors.dd=sumEditor;
 function sumRender(){
   const box=$("summaryStep"), n=N[sel], key=sel;
   if(!box||n?.t!=="agg"&&n?.t!=="dd")return;
+  if(holdsSyllable(box,"summary",sumRender))return;
   const focused=box.contains(document.activeElement)?document.activeElement.dataset.f:null;
   const fields=[...$("ins").querySelectorAll(".fs [data-c]")].map(f=>f.closest("label"));
   const info=stepParent(key)?stepInfo(key,()=>{if(sel===key&&tab==="cfg")sumRender()}):null;

@@ -9,6 +9,7 @@ from pyiceberg.catalog import Catalog
 from pyiceberg.io.pyarrow import schema_to_pyarrow
 
 from . import (
+    chosen,
     connections,
     database,
     engine,
@@ -22,6 +23,7 @@ from . import (
     snapshots,
     storage,
     table_step,
+    unread,
     upsert,
     versions,
 )
@@ -66,6 +68,8 @@ def target(cat, s, new, rule, info, refs, key, tolerance):
     new = storage.signed(new, table.schema() if table else None)
     if not failed:
         storage.concrete_types(new, s, not table)
+    if s["mode"] in ("overwrite", "replace_date"):
+        unread.check_replaced(s, table, new)
     old = None
     if table:
         with storage.reading(s["table"], table):
@@ -89,11 +93,21 @@ def target(cat, s, new, rule, info, refs, key, tolerance):
         info["comparison"] = compare(now, new, s["mode"], key, tolerance)
     elif not (s["mode"] == "create" and table and table.current_snapshot()):
         info["comparison"] = compare(
-            old, new, s["mode"], key, tolerance, s.get("replace_by")
+            old,
+            new,
+            s["mode"],
+            key,
+            tolerance,
+            s.get("replace_by"),
+            bool(s.get("remove_missing")),
         )
     if s["mode"] == "upsert":
         if failed:
             raise failed[0]
+        require(
+            not (info["partial"] and s.get("remove_missing")),
+            "remove_missing cannot be checked on a sample. Run verify without --sample",
+        )
         del old
         plan = upsert.plan(table, s, new)
         metadata = (
@@ -110,6 +124,10 @@ def target(cat, s, new, rule, info, refs, key, tolerance):
                         if row:
                             row.pop("vector", None)
         full = plan.full
+        if plan.documents:
+            info["documents"] = plan.documents
+        elif s.get("_unreadable"):
+            info["unreadable"] = s["_unreadable"]
         info.update(
             plan.counts,
             current=len(full) - plan.counts["inserted"] + plan.counts["deleted"],
@@ -127,6 +145,8 @@ def target(cat, s, new, rule, info, refs, key, tolerance):
             integrity.enforce(info["checks"])
         return full
     n = len(old) if old is not None else 0
+    if s.get("_unreadable"):
+        info["unreadable"] = s["_unreadable"]
     info.update(
         current=n,
         incoming=len(new),
@@ -199,7 +219,7 @@ def verify(doc, base, root, sample=None, *, date=None, **options):
         if date is not None
         else run_date.ensure(doc.get("run_date"))
     )
-    with connections.project(root), memory.monitor(root), bound as day:
+    with connections.project(root), memory.monitor(root, job=True), bound as day:
         report = _verify(doc, base, root, sample, **options)
     if day:
         report["run_date"] = day.date.isoformat()
@@ -246,6 +266,7 @@ def _verify(
                 pattern = files.pattern_for(base, source["path"])
                 watched[pattern] = versions.stamps(pattern, base)
     refs = integrity.References(cat, steps, result["sources"])
+    refs.base, refs.later = base, True
     steps = files.prepare(
         steps,
         engine.order(steps),
@@ -287,7 +308,11 @@ def _verify(
                 case "split":
                     from .documents import split
 
-                    value = split(data[deps[0]], s)
+                    value = split(
+                        data[deps[0]],
+                        dict(s, _parts=chosen.of_step(steps, k)),
+                        base,
+                    )
                     stats["pieces"] = len(value)
                 case "embed":
                     from .vectors import embed
@@ -296,6 +321,7 @@ def _verify(
                 case "database":
                     value = database.read(s, sample)
                 case "file":
+                    s["_skipped"] = found = []
                     value = files.read(
                         s,
                         base,
@@ -303,6 +329,10 @@ def _verify(
                         sample,
                         record,
                     )
+                    # The step is compared with that of a past run as it was written.
+                    del s["_skipped"]
+                    if found:
+                        record["unreadable"] = found
                 case "iceberg":
                     require(
                         cat and cat.table_exists(s["table"]),
@@ -371,7 +401,11 @@ def _verify(
                         except Exception as exc:
                             result["ok"] = False
                             result["errors"].append(f"{s['table']}: {exc}")
-                    s = dict(s, _left_out=engine.left_out(steps, k))
+                    s = dict(
+                        s,
+                        _left_out=engine.left_out(steps, k),
+                        _unreadable=unread.above(steps, k, result["steps"]),
+                    )
                     value = target(
                         cat,
                         s,
@@ -423,6 +457,8 @@ def _verify(
             record["failure_code"] = failure_code(exc)
             if (bad := getattr(exc, "bad", None)) is not None:
                 record["bad"] = bad
+            if missing := getattr(exc, "missing", None):
+                record["missing"] = missing
             record["error"] = f"{doc['locations'].get(k, k)}: {exc}"
             result["errors"].append(record["error"])
             if isinstance(exc, memory.LimitExceeded):

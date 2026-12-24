@@ -121,5 +121,7 @@ def test_font_is_packaged():
             p.name for p in PACKAGE.iterdir() if p.is_file()
         ]:
             assert f"!icebrewer/{name}\n" in listed, name
+        for path in (PACKAGE.parent / "examples/start").iterdir():
+            assert f"!examples/start/{path.name}\n" in listed, path.name
     assert '"icebrewer/fonts/LICENSE.txt"' in text
     assert "SIL OPEN FONT LICENSE" in (PACKAGE / "fonts/LICENSE.txt").read_text()

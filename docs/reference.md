@@ -52,12 +52,16 @@ on subsequent visits for one year.
 
 | Command | Purpose |
 | --- | --- |
-| `init [--elt] [DIRECTORY]` | Create the orders example. |
+| `init [--elt] [DIRECTORY]` | Create the shop sales example. |
 | `lineage TARGET [COLUMN]` | Trace column sources without running the pipeline. |
 | `notify test NAME` | Send a test notification. |
 | `run [--memory MEMORY] TARGET [--date DATE] [--transform-only] [--resume] [--parallel PARALLEL] [--run-id RUN_ID] [--only]` | Run a file or registered job. |
 | `verify [--memory MEMORY] TARGET [--date DATE] [--against AGAINST] [--key KEY] [--tolerance TOLERANCE] [--sample SAMPLE]` | Preview a job or file without loading data. |
-| `search TABLE QUERY [--limit LIMIT]` | Search an Iceberg vector table. |
+| `search TABLE QUERY [--limit LIMIT] [--snapshot SNAPSHOT]` | Search an Iceberg vector table. |
+| `ask TABLE QUESTION [--limit LIMIT]` | Answer a question from a vector table, with its sources. |
+| `eval TABLE QUESTIONS [--top TOP] [--snapshot SNAPSHOT] [--against AGAINST]` | Measure whether search finds the right documents. |
+| `reembed [--memory MEMORY] TABLE [--model {accurate,fast}] [--yes]` | Make the vectors of a table anew with another model. |
+| `mcp TABLES` | Serve document search to AI tools over standard input and output. |
 | `connections {list,add,test,remove} [NAME] [--stdin] [--yes]` | List, add, test or remove a connection. |
 | `test-connection NAME` | Test a named database connection. |
 | `ui [--memory MEMORY] [FILE] [--publish-port PUBLISH_PORT] [--port PORT]` | Open the job list or edit a YAML file locally. |
@@ -82,11 +86,12 @@ on subsequent visits for one year.
 - `TARGET` is a YAML path ending in `.yaml` or `.yml`, or a registered job
   ID. Relative YAML paths start in the current working directory even with
   `--root`. After `icebrewer --root sub init`, run
-  `icebrewer --root sub run sub/orders.yaml` from the parent directory.
+  `icebrewer --root sub run sub/shop_sales.yaml` from the parent directory.
   `TABLE` is `namespace.table`. To trace one target column, pass
   `namespace.table.column`. See [column lineage](lineage.md).
 - `init` uses the current directory by default. A relative directory is resolved
-  under `--root`. It creates `orders.csv` and `orders.yaml` without replacing files.
+  under `--root`. It creates `shop_sales.yaml` and three sample files in `example/`
+  without replacing files.
   Until a job is registered, `ui` opens this example in an initialized
   directory. The default port is 8765. Use `--port 0` for a free port.
 - `apply` and editor **Save job** register a validated file. Running a YAML path
@@ -112,7 +117,10 @@ on subsequent visits for one year.
 - CSV options `delimiter`, `encoding`, `header`, `types`.
 - Transforms `dedupe`, `embed`, `filter`, `group_by`, `join`, `split`, `sql`, `union`.
 - Write modes `append`, `create`, `overwrite`, `upsert`, `replace_date`.
-- Checks `unique`, `min_rows`, `not_null`, `values`, `range`, `exists_in`.
+- Checks `unique`, `min_rows`, `not_null`, `values`, `range`, `exists_in`, `search`.
+- `search: {questions: questions.csv, top: 3, min: 3}` stops a load unless at
+  least `min` of the listed questions find their document within the first
+  `top` results. See [measure the search](vectors.md#measure-the-search).
 - A step can [change columns](#rename-retype-and-add-columns) with `columns` or `skip`.
 
 ```yaml
@@ -148,7 +156,7 @@ File, document and database sources accept `save_raw: raw.orders`. To replace
 a compatible table owned by another source, set `overwrite_raw: true` with
 `only_new: false` for that run, then remove `overwrite_raw`. Transforms
 read the entire published table (`read: all`). Use `init --elt` for an example
-and `run orders.yaml --transform-only` to use saved snapshots.
+and `run shop_sales.yaml --transform-only` to use saved snapshots.
 See [ETL and ELT](elt.md) for append, retry and overwrite behavior.
 For Iceberg use `table` with an optional `snapshot`. A database source
 needs `connection` and either `table` or `query`, with optional `row_limit`.
@@ -157,8 +165,9 @@ With `table`, `date_column` reads only the [run date](#run-date).
 ### Transform
 
 Choose one operation per step. Supply an input ID in `from` for `filter`
-(predicate), `dedupe` (column or list), `split` (size and optional `overlap`) or
-`embed` (column). For `sql`, use one ID or a list of IDs as relation names.
+(predicate), `dedupe` (column or list), `split` (size, optional `overlap` and [`cite`](vectors.md#where-a-piece-comes-from)) or
+`embed` (column). `split` keeps a sentence whole up to 500 characters, or up to
+its size where that is more, and cuts a longer one. For `sql`, use one ID or a list of IDs as relation names.
 For `group_by`, give a grouping expression and a `metrics` mapping of
 names to SQL expressions. Use an empty string for an overall total.
 
@@ -237,7 +246,8 @@ create requires a new table, and overwrite replaces the contents.
 `replace_date` takes a `date_column` and replaces only the [run date](#run-date).
 For duplicate keys across pending files, [choose the latest revision with SQL](upsert.md#keep-the-latest-correction-in-a-batch).
 [Upsert](upsert.md) uses `key` (one column or a list) and optionally
-`replace_by` for replacement groups. Nest [quality rules](guide.md#row-counts-and-checks)
+`replace_by` for replacement groups and
+[`remove_missing`](upsert.md#remove-rows-which-are-gone). Nest [quality rules](guide.md#row-counts-and-checks)
 under `check`. The staged result must pass before publication. A column without a value in any row
 takes the type of the table column, whatever type it arrives with; `required`
 and keys are still checked. A new table cannot know that type, so set `types` or
@@ -280,8 +290,11 @@ value into NULL, rounds, truncates or wraps it. Text must be a plain number,
 `true` or `false`, or an ISO date or time. Text for `timestamptz` needs `Z` or
 an offset, and text for `timestamp` must not have one. A float becomes a
 decimal through its shortest decimal text. The error names the column, the type
-and one value. Run history and notifications keep only the category. A time
-zone other than UTC needs `type: timestamptz`. `required: true` creates a
+and one value. Run history and notifications keep only the category. A stop of
+`remove_missing` is the exception in history, which keeps up to five names of
+what would go. A column
+with a time zone loads as `timestamptz`, which keeps the moment and not the
+zone. `required: true` creates a
 required field, and a NULL stops the load before publication.
 
 An existing table keeps its columns, types and required flags. A different

@@ -317,7 +317,10 @@ def test_a_search_hit_without_a_distance_is_shown(tmp_path, browser):  # noqa: F
         page.route(
             "**/search",
             lambda route: route.fulfill(
-                json={"hits": [{"distance": None, "text": "row 0", "path": None}]}
+                json={
+                    "hits": [{"distance": None, "text": "row 0", "path": None}],
+                    "words": [["apple", True]],
+                }
             ),
         )
         page.evaluate("selectStep(Object.keys(N).find(k=>N[k].t==='load'))")
@@ -325,4 +328,6 @@ def test_a_search_hit_without_a_distance_is_shown(tmp_path, browser):  # noqa: F
         page.fill("#searchForm input", "apple")
         page.click("#searchForm button")
         page.locator("#hits").filter(has_text="row 0").wait_for()
-        assert page.locator("#hits b").inner_text() == "—"
+        # The place stands where the distance stood, and nothing says "null".
+        assert page.locator("#hits b").inner_text() == "1"
+        assert "null" not in page.locator("#hits").inner_text()

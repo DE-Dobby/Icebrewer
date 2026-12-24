@@ -25,7 +25,7 @@ Start the editor on a disposable project with the local catalog.
 ```sh
 demo=$(mktemp -d)
 icebrewer init "$demo"
-ICEBREWER_CATALOG=local icebrewer ui "$demo/orders.yaml" --root "$demo"
+ICEBREWER_CATALOG=local icebrewer ui "$demo/shop_sales.yaml" --root "$demo"
 ```
 
 The editor's browser tests are skipped without Playwright and Chromium.

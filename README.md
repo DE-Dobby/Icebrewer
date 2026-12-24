@@ -25,7 +25,7 @@ Apache Iceberg tables from files or databases without running a cluster. It fits
 analysts and engineers who work alone, on data that fits in one machine's memory.
 DataFusion runs the transforms and PyIceberg writes the tables.
 
-0.1.1 is an Alpha release. The command line, output formats, editor and behaviour can change
+0.2.0 is an Alpha release. The command line, output formats, editor and behaviour can change
 between 0.x versions, while version 1 YAML stays readable ([compatibility](docs/maintenance.md)).
 Feedback in [GitHub issues](https://github.com/DE-Dobby/Icebrewer/issues/new/choose) is welcome.
 
@@ -36,6 +36,7 @@ Feedback in [GitHub issues](https://github.com/DE-Dobby/Icebrewer/issues/new/cho
 - Checks run before publishing. A table that fails them is not updated.
 - Preview row changes and trace a column back to its source before loading.
 - Resume failed runs, browse snapshot history and restore an earlier snapshot.
+- [Search your documents](docs/vectors.md) with a model on your computer, also from AI tools (experimental).
 
 ## Install
 
@@ -66,77 +67,100 @@ Open a **Draft** in Jobs to continue. Run from Jobs uses the registered version.
 export ICEBREWER_CATALOG=local
 icebrewer init my-pipeline
 cd my-pipeline
-icebrewer verify orders.yaml
-icebrewer run orders.yaml
-icebrewer history sales.orders
+icebrewer verify shop_sales.yaml
+icebrewer run shop_sales.yaml
+icebrewer history demo.order_lines
 ```
 
-You should see one snapshot with two rows. The editor uses the same
-[orders.yaml](examples/orders.yaml) as the command line.
+`init` writes [three small sample files](examples/start/) to `example/` and one job,
+`shop_sales.yaml`. You should see one snapshot with 42 rows. The editor uses the same file.
+An empty Jobs list also offers **Start with an example**, which makes these files.
 
 ```sh
 icebrewer ui --port 0
 ```
 
-Open the local URL printed in the terminal. Click **sales.orders** to see the snapshot for
-orders 1 and 3. Run again with the same input and both orders stay unchanged. Stop the server with Ctrl+C before editing the files below.
+Open the local URL printed in the terminal. Click **demo.order_lines** to see the snapshot.
+Run again with the same input and its rows stay unchanged. Stop the server with Ctrl+C before editing the files below.
 
 ## Brew · Collect and transform
 
-Why is order 2 missing? The CSV has three rows, but the SQL in
-`orders.yaml` keeps only orders with a positive amount.
+Why 42 rows? `example/orders.csv` has 48 orders, and the job keeps the paid ones.
+It then adds the member and the product of each order.
 
 ```yaml
 collect:
-  orders: orders.csv
+  orders: example/orders.csv
+  members: example/members.json
+  products: example/products.csv
 transform:
   paid:
     from: orders
-    sql: SELECT * FROM orders WHERE amount > 0
+    filter: status = 'paid'
+  with_members:
+    join: [paid, members]
+    by: member_id
+    how: left
+  order_lines:
+    join: [with_members, products]
+    by: product_id
+    how: left
+  category_totals:
+    from: order_lines
+    group_by: category
+    metrics:
+      quantity: CAST(sum(quantity) AS BIGINT)
+      amount: CAST(sum(quantity * unit_price) AS BIGINT)
 ```
 
-DataFusion uses the input name as the SQL table name. You can also
-[join two inputs](docs/combine.md) or read an Iceberg snapshot.
+The same rows feed a second table, `demo.sales`, with totals by category.
+You can also [write SQL](docs/combine.md) or read an Iceberg snapshot.
 
 ## Taste · Preview the change
 
-To see a change before it loads, change order 1 from 10 to 15 in `orders.csv` and
-add a line containing `4,40`. The existing `serve` section in `orders.yaml` updates matching IDs and inserts new ones.
+To see a change before it loads, change the quantity of order 1001 from 3 to 5 in
+`example/orders.csv` and add the line `1049,2026-12-01,M01,P01,2,paid`.
+The `serve` section of `shop_sales.yaml` updates matching orders and inserts new ones.
 
 ```yaml
 serve:
-  sales.orders:
-    from: paid
+  demo.order_lines:
+    from: order_lines
     mode: upsert
-    key: id
+    key: order_id
     check:
       title: Check order IDs
-      unique: id
-      min_rows: 2
+      unique: order_id
+      min_rows: 1
+  demo.sales:
+    from: category_totals
+    mode: overwrite
 ```
 
 ```sh
-icebrewer verify orders.yaml
-icebrewer lineage orders.yaml sales.orders.amount
+icebrewer verify shop_sales.yaml
+icebrewer lineage shop_sales.yaml demo.sales.amount
 ```
 
-Expect one changed row, one new row and one unchanged row. The checks
-require unique IDs and at least two rows. Neither command publishes data.
-Start `icebrewer ui --port 0` again and open the printed URL. It opens
-**Order import**. Click **Preview** and expand **Column changes and samples**
-to see the before and after values. Close the preview, click **sales.orders**,
-then choose **Column lineage** and select `amount` to see which input supplied it.
+Expect one changed order, one new order and 41 unchanged ones. The checks
+require unique order IDs and at least one row. Neither command publishes data.
+Start `icebrewer ui --port 0` again and open the printed URL. If it shows the
+**Jobs** list, which it does once you have run the job in the editor, click
+**Shop sales**. Click **Preview** and expand **Column changes and samples**
+to see the before and after values. Close the preview, click **demo.sales**,
+then choose **Column lineage** and select `amount` to see which inputs supplied it.
 Stop the server with Ctrl+C.
 
 ## Pour · Load and restore
 
 ```sh
-icebrewer run orders.yaml
-icebrewer history sales.orders
+icebrewer run shop_sales.yaml
+icebrewer history demo.order_lines
 icebrewer ui --port 0
 ```
 
-The new snapshot has three rows. Open the printed URL. To go back, select **sales.orders**,
+The new snapshot has 43 rows. Open the printed URL, and **Shop sales** if it
+shows the Jobs list. To go back, select **demo.order_lines**,
 choose the earlier snapshot under **Snapshot**, then click **Restore snapshot**.
 Stop the server with Ctrl+C. Keep the snapshot history for future restores.
 
@@ -144,7 +168,7 @@ Stop the server with Ctrl+C. Keep the snapshot history for future restores.
 
 Each table publishes as soon as its checks pass. A failure blocks only dependent steps,
 and a run that loaded some tables ends as `partial`. Fix the failed step and run
-`icebrewer run daily --resume` to finish the rest under the same run ID.
+`icebrewer run shop_sales.yaml --resume` to finish the rest under the same run ID.
 Check which tables were published before starting over, because a fresh append can
 duplicate rows. The guide explains [what Resume reuses, changing inputs and parallel steps](docs/guide.md#resume-a-failed-run).
 
@@ -166,7 +190,7 @@ Look elsewhere, or plan around it, when you need one of these.
 - Rollbacks from other tools while publishing to a [REST catalog](docs/catalog.md). A commit followed by
   a rollback in the final write window can go undetected.
 
-[Document vectors](docs/vectors.md), [S3](docs/formats.md) and
+[Document search](docs/vectors.md), [S3](docs/formats.md) and
 [notifications](docs/notify.md) are experimental. The CLI and editor disable ONNX Runtime and
 Hugging Face Hub telemetry. See [network access, upgrades, uninstall and 0.x compatibility](docs/maintenance.md).
 
@@ -181,7 +205,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before sending a change. The project fol
 More guides: [ETL and ELT](docs/elt.md) · [Export tables](docs/export.md) ·
 [Connections](docs/connections.md) · [Docker](docs/docker.md) ·
 [Upserts](docs/upsert.md) · [Column lineage](docs/lineage.md) ·
-[PostgreSQL and MySQL](docs/database.md)
+[PostgreSQL and MySQL](docs/database.md) · [Document search](docs/vectors.md)
 
 ## License and trademarks
 

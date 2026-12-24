@@ -151,9 +151,9 @@ def test_init_language(tmp_path, monkeypatch, capsys, env, flags, expected):
     assert capsys.readouterr().out.strip() == i18n.strings(expected)[
         "initDoneIn"
     ].format(directory="project")
-    assert (
-        (tmp_path / "project/orders.yaml").read_text().startswith("name: Order import")
-    )
+    name = i18n.strings(expected)["exJob"]
+    job = tmp_path / "project/shop_sales.yaml"
+    assert job.read_text(encoding="utf-8").startswith(f"name: {name}\n")
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -199,18 +199,18 @@ def test_relative_run_target_under_root(tmp_path, monkeypatch, capsys, lang):
     monkeypatch.setattr(sys, "argv", [*args, "init"])
     cli.main()
     capsys.readouterr()
-    monkeypatch.setattr(sys, "argv", [*args, "run", "orders.yaml"])
+    monkeypatch.setattr(sys, "argv", [*args, "run", "shop_sales.yaml"])
     with pytest.raises(SystemExit) as exc:
         cli.main()
     assert exc.value.code == 1
     assert (
         i18n.strings(lang)["targetUnderRoot"].format(
-            target="orders.yaml", path=tmp_path / "sub/orders.yaml"
+            target="shop_sales.yaml", path=tmp_path / "sub/shop_sales.yaml"
         )
         in capsys.readouterr().err
     )
     assert not (tmp_path / "sub/.icebrewer/jobs.db").exists()
-    monkeypatch.setattr(sys, "argv", [*args, "run", "sub/orders.yaml"])
+    monkeypatch.setattr(sys, "argv", [*args, "run", "sub/shop_sales.yaml"])
     cli.main()
 
 
@@ -377,6 +377,7 @@ def _written_sentences():
 
 # Words which a Korean sentence keeps: names of things the user types.
 _KEPT_ENGLISH = (
+    "icebrewer reembed",
     "SQL CAST",
     "Asia/Seoul",
     "REST",
@@ -388,6 +389,7 @@ _KEPT_ENGLISH = (
     "SELECT",
     "run_date: {days_ago: 1}",
     "--memory auto",
+    "CSV UTF-8",  # As Excel names the format.
 )
 
 
@@ -420,6 +422,9 @@ _RAISED_ANOTHER_WAY = {
     "requestJson",  # The server hands it to a helper of its own.
     "storeDamaged",  # StoreError gets the key chosen by what SQLite said.
     "storeUnavailable",
+    "partsMissing",  # chosen.Missing carries the names for the screen.
+    "partsEmpty",
+    "partsFile",
 }
 
 

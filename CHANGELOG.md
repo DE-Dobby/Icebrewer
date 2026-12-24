@@ -1,5 +1,111 @@
 # Changelog
 
+## 0.2.0 (2026-12-24)
+
+Search your own documents, which is still experimental, and a few additions to
+loads and checks. Existing jobs, tables and history go on working; what to do or
+look at is listed first.
+
+### Before you update
+
+- `icebrewer init` now makes a shop sales example instead of `orders.csv` and
+  `orders.yaml`.
+- `icebrewer search` finds in another order than 0.1.1 and prints each piece
+  under its number and source, no longer as one line of distance, path and text.
+  A script should read `--json`.
+- A table which has no vectors yet gets them from a new, larger model. Its first
+  run downloads about 590 MB, takes around six times as long to make the vectors
+  and uses about 2 GB of memory. Tables which exist keep their model, and
+  `model: fast` under an Embed step chooses the model of 0.1.0.
+- Split cuts a sentence longer than 500 characters, or than `split` where that
+  is more, and repeats fewer sentences where a piece would pass that. Documents
+  with such pieces get new pieces and vectors on their next run. An upsert
+  without `replace_by` keeps their old pieces beside the new ones.
+
+### New
+
+- An empty Jobs list has **Start with an example**. It writes three sample files
+  in `example/` and the job `shop_sales.yaml`, replaces no file and runs
+  nothing.
+- Timestamp columns take range checks, and date and timestamp checks take a date
+  such as 2026-01-31 as well as `$run_date`.
+- Parquet timestamps with any time zone and `decimal32` and `decimal64` columns
+  can be loaded without saying a type.
+- Upsert takes `remove_missing`, which removes rows or groups which are no
+  longer in the input, with a limit which stops the load.
+- A run which cannot be resumed says how to go on, and a project folder which
+  does not exist is said to be missing.
+
+### Search your documents
+
+[Document search](docs/vectors.md) is still experimental.
+
+**From a folder**
+
+- **Make document search**, on the first screen and in the step menu, makes the
+  whole job from a folder and a table name. One step reads every document of the
+  folder, so a type of file which goes or comes needs no change of the job.
+- A path such as `docs/*.{md,pdf}` reads documents of any of the listed types.
+- Word and PowerPoint files are documents too.
+- The editor chooses which part of a PDF, Word, PowerPoint, Markdown or text
+  file is read, and names the part when a run no longer finds it. In a job file
+  this is `parts` under a step of collect.
+- A step which reads documents takes `unreadable: skip`, which leaves out a
+  document that cannot be read, and a load with `replace_by` says which
+  documents are new, changed, the same, removed or unreadable.
+
+**Pieces and vectors**
+
+- A second model makes vectors which find much better: `model: accurate`, the
+  one a new table gets, or `model: fast`. The Embed step of the editor chooses
+  it, and `icebrewer reembed` moves a table to the other one.
+- Vectors which were made are kept when a run is stopped or its load fails, and
+  the next run takes them from the project's `.icebrewer` folder.
+- The editor shows the pieces of a Split as cards. In Korean the two steps are
+  now called 글 나누기 and 벡터로 바꾸기.
+- Split takes `cite: true`, which adds the columns `heading` and `page`, and a
+  result names the page or the slide.
+- Split no longer stops with a duplicate key when a document comes in several
+  rows.
+
+**Search and answers**
+
+- Search joins nearness of vectors with words (BM25), so names, codes and Korean
+  words are found. Nothing is indexed or cached.
+- `icebrewer search` takes `--snapshot`, and `icebrewer.search()` searches a
+  table from Python.
+- `icebrewer ask` and the editor answer a question from the found pieces, with
+  their numbers as sources, through an AI you choose which speaks the OpenAI
+  protocol. Without one nothing changes. A server of your own is sent only as
+  much as a small context holds.
+- `icebrewer mcp TABLE ...` lets AI tools search tables over the Model Context
+  Protocol, and the editor gives the command which connects one.
+- Search reads a table whose columns another tool renamed, and a job which
+  writes the new names can go on loading it.
+
+**Is it still right?**
+
+- Each result says its place by meaning and by words, and the editor keeps a
+  right one in a list of questions.
+- `icebrewer eval TABLE QUESTIONS.csv` measures how many questions find their
+  document, and compares two snapshots.
+- The check `search` stops a load after which fewer questions would find their
+  document, and the editor shows which ones.
+
+### Fixed
+
+- Typing Korean while the side panel is drawn again no longer doubles the
+  syllable, and a long text keeps its place.
+- A large job with many long step names redraws and takes typing much faster.
+- Undo and redo keep a source step open when they change the ID it took from its
+  file or table name.
+- On a canvas wider than 2000 pixels, lines between cards take a clear lane
+  instead of crossing cards.
+- Messages about an input file name it from the project folder, not by its full
+  path on the computer.
+- An S3 address with a list in braces in place of the bucket says what to write
+  instead.
+
 ## 0.1.1 (2026-12-24)
 
 Fixes, found by going through the whole program. Existing jobs, tables and

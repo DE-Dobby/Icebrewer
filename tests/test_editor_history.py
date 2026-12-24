@@ -117,3 +117,34 @@ def test_undo_and_redo_of_a_new_tidy_step(tmp_path, browser, parent):  # noqa: F
         assert page.evaluate("configuration()") == start
         press(page, "ControlOrMeta+Shift+z")
         assert page.evaluate("configuration()") == added
+
+
+def test_undo_of_a_table_name_keeps_the_step_open(tmp_path, browser):  # noqa: F811
+    (tmp_path / "orders.csv").write_text("order_id\n1\n")
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {a: orders.csv}\n"
+        "serve:\n  qa.out: {from: a, mode: overwrite}\n"
+    )
+
+    def press(page, keys):
+        page.evaluate("document.activeElement.blur()")
+        page.keyboard.press(keys)
+
+    with editor(tmp_path, browser, "en") as page:
+        page.locator(".lb").nth(0).click()
+        page.click("[role=menu] [data-t=db]")
+        table = page.locator('#ins [data-c="1"]')
+        for name in ("public.orders", "public.items"):
+            table.fill(name)
+            page.evaluate("document.activeElement.blur()")
+        for keys, name in (
+            ("ControlOrMeta+z", "orders"),
+            ("ControlOrMeta+z", "database"),
+            ("ControlOrMeta+Shift+z", "orders"),
+            ("ControlOrMeta+Shift+z", "items"),
+        ):
+            press(page, keys)
+            assert page.evaluate("sel") == name
+            expected = "" if name == "database" else "public." + name
+            assert table.input_value() == expected
+        assert page.locator("#nm").input_value() == "items"
