@@ -831,6 +831,13 @@ def request(path, action, body, root=None, *, observed=None):
                 Path(item["path"]).parent,
                 preview.readonly(root),
             )
+    if action in ("flow_state", "flow_stop", "flow_rows"):
+        from . import flow
+
+        answer = {
+            "flow_state": flow.state, "flow_stop": flow.stop, "flow_rows": flow.rows,
+        }
+        return answer[action](root, body)
     if action == "list":
         return editor_listing(root)
     if action in ("delete", "start") and not body.get("revision"):
@@ -869,6 +876,7 @@ def request(path, action, body, root=None, *, observed=None):
         "validate-insert",
         "step_input",
         "step",
+        "flow",
     ):
         registered = {}
         if state_path(root, "jobs.db").exists():
@@ -927,6 +935,11 @@ def request(path, action, body, root=None, *, observed=None):
         if info.get("error"):
             return {"error": info["error"]}
         return {"ok": True}
+    if action == "flow":
+        from . import flow
+
+        with dated(rule_of(text, body), body):
+            return flow.request(root, path.parent, body, observed)
     if action in ("step_input", "step"):
         from . import step_action, step_input
 
@@ -1513,6 +1526,10 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             "/dated_file",
             "/step",
             "/step_input",
+            "/flow",
+            "/flow_state",
+            "/flow_stop",
+            "/flow_rows",
             "/busy",
             "/tables",
             "/table",

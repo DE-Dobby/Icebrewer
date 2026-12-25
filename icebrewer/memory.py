@@ -24,6 +24,7 @@ _active = ContextVar("memory_meter", default=None)
 _gate = threading.Condition()
 _running = _counting = 0
 _yields = ContextVar("yields_to_runs", default=False)
+_stops = ContextVar("stops", default=None)
 # A run does not wait longer than this for a count to reach its next check.
 _GIVE_WAY = 60
 # macOS keeps memory which was given back in the resident size of a process
@@ -174,8 +175,25 @@ class RunStarted(BaseException):
     """A run needs the memory a count was using. No step error handler takes it."""
 
 
+class Stopped(BaseException):
+    """Nobody waits for this count any more. No step error handler takes it."""
+
+
 def busy():
     return _running > 0
+
+
+@contextmanager
+def until(stop):
+    """Call ``stop`` at every memory check. It raises ``Stopped`` to end the work."""
+    token = _stops.set(stop)
+    try:
+        yield
+    except Stopped as exc:
+        traceback.clear_frames(exc.__traceback__)
+        raise
+    finally:
+        _stops.reset(token)
 
 
 @contextmanager
@@ -361,6 +379,8 @@ def step(name):
 def check(extra_bytes=0):
     if _yields.get() and _running:
         raise RunStarted
+    if stop := _stops.get():
+        stop()
     if meter := _active.get():
         current = meter.sample()
         if meter.peak >= meter.limit or current + extra_bytes > meter.limit:

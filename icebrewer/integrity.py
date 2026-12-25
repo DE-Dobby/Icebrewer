@@ -124,10 +124,8 @@ def join_stats(left, right, how, out):
     )
 
 
-def paired_stats(left, right, mapping, how, out):
-    if len(mapping) == 1:
-        lk, rk = next(iter(mapping.items()))
-        return join_stats(left[lk], right[rk], how, out)
+def join_codes(left, right, mapping):
+    """Several keys as one text on each side, and what its parts stand for."""
     # Encode each pair together. Only nonnegative dictionary indices are
     # concatenated, so embedded delimiters cannot collide and nulls stay null.
     codes, dictionaries = [], []
@@ -144,9 +142,30 @@ def paired_stats(left, right, mapping, how, out):
         dictionaries.append(encoded.dictionary)
         codes.append(encoded.indices.cast(pa.string()))
     combined = pc.binary_join_element_wise(*codes, ":")
-    stats = join_stats(
-        combined.slice(0, len(left)), combined.slice(len(left)), how, out
+    return combined.slice(0, len(left)), combined.slice(len(left)), dictionaries
+
+
+def unmatched(left, right, mapping):
+    """Which rows of each side join_stats counts as unmatched, as two masks."""
+    if len(mapping) == 1:
+        lk, rk = next(iter(mapping.items()))
+        a, b = left[lk], right[rk]
+        dtype = combine.comparable(a.type, b.type)
+        a, b = (normalized(c if c.type == dtype else c.cast(dtype)) for c in (a, b))
+    else:
+        a, b, _ = join_codes(left, right, mapping)
+    return tuple(
+        pc.index_in(x, value_set=y, skip_nulls=True).is_null()
+        for x, y in ((a, b), (b, a))
     )
+
+
+def paired_stats(left, right, mapping, how, out):
+    if len(mapping) == 1:
+        lk, rk = next(iter(mapping.items()))
+        return join_stats(left[lk], right[rk], how, out)
+    a, b, dictionaries = join_codes(left, right, mapping)
+    stats = join_stats(a, b, how, out)
     for warning in stats["warnings"]:
         warning["keys"] = [
             tuple(d[int(i)].as_py() for d, i in zip(dictionaries, code.split(":")))

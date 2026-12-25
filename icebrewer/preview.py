@@ -239,9 +239,16 @@ def _verify(
     keep=None,
     then=None,
     hints=None,
+    heads=None,
+    progress=None,
+    loads=True,
 ):
     """Preview the pipeline. ``then=(key, call)`` stops after that step's
-    ancestors and adds ``call(table)`` to the report."""
+    ancestors and adds ``call(table)`` to the report.
+
+    ``heads`` reads only the first rows of the sources it names. ``progress``
+    is told each step before it starts, and may still change its settings.
+    ``loads=False`` leaves the target tables alone."""
     from .source_schema import observe
 
     require(
@@ -280,6 +287,8 @@ def _verify(
     if then:
         wanted = files.ancestors(steps, then[0]) if then[0] in steps else set()
         keys = [k for k in keys if k in wanted]
+    if not loads:
+        keys = [k for k in keys if steps[k]["type"] != "load"]
     for k in keys:
         s = steps[k]
         deps = s.get("inputs", [])
@@ -300,7 +309,12 @@ def _verify(
                     steps[dep]["inputs"][0] if steps[dep]["type"] == "check" else dep
                 )
                 require(dep in data, f"Input {source} failed")
-            match "raw" if s.get("save_raw") else s["type"]:
+            if progress:
+                progress(k, keys, s, data, result["steps"])
+            kind = "raw" if s.get("save_raw") else s["type"]
+            match "head" if k in (heads or ()) else kind:
+                case "head":
+                    value = heads[k](s, record)
                 case "raw":
                     value = raw.collect(
                         k, s, cat, base, None, record, engine.read_file, sample

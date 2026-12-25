@@ -58,12 +58,12 @@ def cleaned(submitted):
     }
 
 
-def cells(data):
+def cells(data, limit=80):
     columns = []
     for column in data.columns:
         if pa.types.is_timestamp(column.type) and column.type.unit == "ns":
             column = column.cast(pa.string())
-        columns.append([catalog_browse.text(v) for v in column.to_pylist()])
+        columns.append([catalog_browse.text(v, limit) for v in column.to_pylist()])
     return [list(row) for row in zip(*columns)]
 
 

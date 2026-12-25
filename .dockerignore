@@ -70,6 +70,8 @@
 !icebrewer/export.py
 !icebrewer/files.py
 !icebrewer/formats.py
+!icebrewer/flow.py
+!icebrewer/head.py
 !icebrewer/fonts.html
 !icebrewer/fonts/*.woff2
 !icebrewer/fonts/LICENSE.txt
