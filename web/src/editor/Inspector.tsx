@@ -10,6 +10,7 @@ import { LinePanel } from "./LinePanel";
 import { ColumnsBelow } from "../dialogs/assist/ColumnsBelow";
 import { Pieces } from "../search";
 import { SourceOptions } from "./SourceOptions";
+import { PlaceStep } from "../ui/PlaceStep";
 import { stepDefs, searchTab } from "./registry";
 import { useEditor } from "./useEditor";
 import { EditorPart } from "./EditorPart";
@@ -83,6 +84,7 @@ export function Inspector() {
         <div key={"cfg " + id} style={{ display: "contents" }}>
           <EditorPart><ErrorLine step={step} n={n} /></EditorPart>
           {parents.length > 0 && <p className="mu" id="stepInputs">{t("stepInputs", { names: parents.join(", ") })}</p>}
+          <EditorPart><PlaceStep step={step} /></EditorPart>
           {Panel ? <EditorPart><Panel step={step} n={n} /></EditorPart> : null}
           <EditorPart><SourceOptions step={step} n={n} /></EditorPart>
           {["agg", "dd", "chk"].includes(n.t) ? <EditorPart><ColumnsBelow step={step} n={n} /></EditorPart> : null}

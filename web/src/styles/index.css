@@ -173,6 +173,15 @@
         pointer-events: none;
         width: max-content;
       }
+      .mnPlace {
+        margin: 0 0 5px;
+        padding: 5px 10px 8px;
+        border-bottom: 1px solid var(--ln);
+        color: var(--od);
+        font-size: 12.5px;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
       #menuHint small, .mn.inline small { display: block; }
       .mn.inline { width: 292px; }
       .mn.inline button { min-height: 48px; }
@@ -185,25 +194,44 @@
       .fs details summary {cursor:pointer;color:var(--od);font-size:13px}
       .fs details label {display:block;margin-top:10px}
       .fieldError {display:block;color:#a33100;font-size:12px;margin-top:3px}
-      .pl {
-        opacity: 0;
+      .pl, .px {
         cursor: pointer;
         transition: opacity 0.12s;
       }
-      .eg:hover .pl,
-      .pl:focus-visible,
-      .pl.on {
-        opacity: 1;
+      /* Seen at rest, so that a line shows that a step can go on it. */
+      .pl {
+        opacity: 0.45;
       }
-      .pl circle {
+      .px {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .tools.over :is(.pl, .px),
+      :is(.pl, .px):is(.on, :focus-visible) {
+        opacity: 1;
+        pointer-events: auto;
+      }
+      .pl circle, .px circle {
         fill: #fff;
         stroke: var(--o);
         stroke-width: 1.5;
       }
-      .pl path {
+      .px circle {
+        stroke: #b9a295;
+      }
+      .pl path, .px path {
         stroke: var(--o);
         stroke-width: 1.6;
         fill: none;
+      }
+      .px path {
+        stroke: #705447;
+      }
+      .px:hover circle {
+        stroke: #b42318;
+      }
+      .px:hover path {
+        stroke: #b42318;
       }
       svg.i {
         flex: none;
@@ -410,6 +438,13 @@
       .pt.out {
         bottom: -11px;
         cursor: crosshair;
+      }
+      /* Where a line starts, only the dot itself is pressed: the rest is the line's. */
+      .pt.out:not(.end) {
+        pointer-events: none;
+      }
+      .pt.out:not(.end):after {
+        pointer-events: auto;
       }
       .pt.out:after {
         content: "+";

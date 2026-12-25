@@ -259,7 +259,7 @@ def test_optional_marks_and_red_after_leaving(tmp_path, browser, lang):  # noqa:
         key = chosen(page)
         page.click("#stepFinish")
         # A step with one field has nothing optional to tell apart.
-        add_step(page, "union", "orders")
+        add_step(page, "union", "orders", between=True)
         assert not page.locator("#ins .opt").all_inner_texts()[1:]
         # Reopened unfinished: the missing value shows at once.
         open_step(page, key)

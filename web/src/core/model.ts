@@ -199,6 +199,7 @@ export function serialize({ N, E }: Graph, draft = false): Record<string, any> {
         else s.key = n.pairs.length === 1 && a === b && !n.mappedKey ? a : nameMap(n.pairs);
       }
       if (n.t === "join" && n.take) s.take = n.take;
+      if (draft && n.vacant) s.vacant = n.vacant;
       // Which part of each document is read.
       if (n.t === "file") { if (n.parts) s.parts = n.parts; else delete s.parts; }
       // Only documents are left out, and neither with only_new nor a raw copy.
@@ -275,7 +276,7 @@ export function openGraph(steps: Record<string, any>, otherNames: Record<string,
     N[k] = {
       t: kind,
       c,
-      build: s.build, take: s.take, dateColumn: s.date_column,
+      build: s.build, vacant: s.vacant, take: s.take, dateColumn: s.date_column,
       groupMap, metricMap, keep: s.keep, removeMissing: s.remove_missing, parts: s.parts, unreadable: s.unreadable,
       mappedKey: s.pendingPairs ? s.mappedKey : !!pairs, listKey: Array.isArray(s.unique ?? s.key), pairs, types: s.types, read: s.read, raw: s.save_raw, overwriteRaw: s.overwrite_raw,
       n: s.name != null && s.name === otherNames[kind] ? text[1]

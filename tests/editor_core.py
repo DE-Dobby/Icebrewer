@@ -245,9 +245,10 @@ def open_step(page, key, tab="cfg", leave=False):
         button.click()
 
 
-def add_step(page, kind, source=None):
+def add_step(page, kind, source=None, between=False):
     """A new step, as a user adds it: from the "+" of a card, or else from the
-    button of its band. Returns its step."""
+    button of its band. After a card it becomes a branch, or with between it
+    keeps the place before the next step. Returns its step."""
     before = set(keys(page))
     if source:
         page.locator(f"#cv .n[data-k='{source}']").focus()
@@ -264,6 +265,9 @@ def add_step(page, kind, source=None):
           return now && !before.includes(now.dataset.k)}""",
         arg=list(before),
     )
+    place = page.locator("#placeStep")
+    if source and not between and place.count():
+        place.select_option("free")
     return chosen(page)
 
 

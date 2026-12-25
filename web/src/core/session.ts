@@ -13,6 +13,7 @@ import {
   applyResults, canResume, rawNote, recovery, resumeReason, statusText,
 } from "./outcome.ts";
 import type { Edge } from "./types.ts";
+import { frameCheck } from "./checks.ts";
 import { drop, read, write } from "./kept-in-browser.ts";
 
 /** What only the page can do. Set by editor/page.ts. */
@@ -105,7 +106,8 @@ function draftState() {
     ...(sourceLacks ? { without: sourceLacks } : {}),
     ...(runDate || savedRunDate ? { run_date: runDate } : {}),
     automatic: Object.entries(N).filter(([, n]) => n.autoRaw || n.suggestId).map(([k, n]) => [k, !!n.autoRaw, !!n.suggestId]),
-    pendingInsert: Object.entries(N).filter(([, n]) => n.insert).map(([key, n]) => [key, n.insert]) };
+    pendingInsert: Object.entries(N).filter(([, n]) => n.insert).map(([key, n]) => [key, n.insert]),
+    ...(Object.values(N).some((n) => n.placing) && { placing: Object.entries(N).filter(([, n]) => n.placing).map(([key, n]) => [key, n.placing]) }) };
 }
 export function unconfirmed() {
   // With nothing edited, a draft which is another's now cannot be removed: it holds nobody here.
@@ -640,7 +642,9 @@ async function perform(op: string, payload: any) {
     const unfinished = Object.keys(state.N).find((k) => state.N[k].insert);
     if (unfinished) {
       selectStep(unfinished, true);
-      state.alert = t("finishInsert");
+      // A value to correct is said first, as for a step which is in place.
+      const { bad, missing } = frameCheck(unfinished);
+      state.alert = bad?.message || missing.find((f) => f.message)?.message || t("finishInsert");
       redraw();
       return;
     }
@@ -822,6 +826,7 @@ async function perform(op: string, payload: any) {
           state.runDate = draft.run_date ?? null;
           for (const [key, autoRaw, suggestId] of draft.automatic || []) if (Object.hasOwn(state.N, key)) Object.assign(state.N[key], { autoRaw, suggestId });
           for (const [key, edge] of draft.pendingInsert || []) if (state.N[key]) state.N[key].insert = edge as any;
+          for (const [key, placing] of draft.placing || []) if (state.N[key]) state.N[key].placing = placing;
           keptGraph = graphKey();
         } catch {
           state.N = diskNodes;
@@ -855,7 +860,7 @@ async function perform(op: string, payload: any) {
         if (diskUndo) history.previous.push(diskUndo);
       }
       history.present = configuration();
-      state.removed = false;
+      state.removed = "";
     }
     if (d.no_new_files)
       state.notice = d.last_load
@@ -977,20 +982,20 @@ export function startSession() {
   on("edited", () => {
     queueDraft();
     clearResults();
-    state.removed = false;
+    state.removed = "";
     if (state.review) showTargets();
     // The counts on the screen were made of another graph.
     if (state.previewGraph && state.notice && graphKey() !== state.previewGraph) state.notice = t("stale");
   });
-  on("removed", () => {
-    state.removed = true;
+  on("removed", (said: string) => {
+    state.removed = said;
     clearTimeout(removedTimer);
-    removedTimer = setTimeout(() => { state.removed = false; redraw(); }, 6000);
+    removedTimer = setTimeout(() => { state.removed = ""; redraw(); }, 6000);
     redraw();
   });
   on("amended", queueDraft);
   on("undone", () => {
-    state.removed = false;
+    state.removed = "";
     if (state.review) showTargets();
     clearResults();
     queueDraft();

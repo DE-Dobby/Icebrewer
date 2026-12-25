@@ -5,7 +5,7 @@ import { link, state } from "../core/store";
 
 export function ParentStep({ step, needed }: { step: string; needed: number }) {
   if (state.E.filter((e) => e[1] === step).length >= needed) return null;
-  const kind = state.N[step].t;
+  const { t: kind, vacant } = state.N[step], choose = t(!vacant ? "chooseParent" : vacant[0] !== null ? "joinLeftFirst" : "joinRightFirst");
   const options = Object.keys(state.N).filter(
     (k) => !reach(state.E, step, k) && state.N[k].t !== "load" && (state.N[k].t !== "chk" || kind === "load"),
   );
@@ -13,7 +13,7 @@ export function ParentStep({ step, needed }: { step: string; needed: number }) {
     <label>
       {t("input")}
       <select id="parentStep" value="" onChange={(e) => e.target.value && link(e.target.value, step)}>
-        <option value="">{t("chooseParent")}</option>
+        <option value="">{choose}</option>
         {options.map((k) => (
           <option key={k} value={k}>{`${state.N[k].n} · ${k}`}</option>
         ))}

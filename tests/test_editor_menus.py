@@ -1728,7 +1728,7 @@ def test_graph_undo(tmp_path, browser, lang):
         assert page_job(page) == original
         page.keyboard.press("Control+Shift+z")
         assert page_job(page) == renamed
-        add_step(page, "filt", "orders")
+        add_step(page, "filt", "orders", between=True)
         assert page_job(page) != renamed
         undo(page)
         assert page_job(page) == renamed

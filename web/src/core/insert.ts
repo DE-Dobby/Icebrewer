@@ -3,23 +3,22 @@
 import { t } from "./i18n.ts";
 import { editorRead } from "./server.ts";
 import { configuration, graphKey, history, redraw, serialize, state, tidy } from "./store.ts";
-import { reach } from "./graph.ts";
+import { reach, type Place } from "./graph.ts";
 import { waitedFor } from "./session.ts";
 import { parseData } from "./values.ts";
 
 export async function finishInsert(key: string) {
-  const n = state.N[key], { a, b } = n.insert!;
-  // Removing another step or line moves this one in the list.
-  const i = state.E.findIndex(([from, to]) => from === a && to === b);
+  const n = state.N[key], { a, b, all } = n.insert!;
+  // Removing another step or line moves these in the list.
+  const lines = state.E.flatMap(([from, to], i) => (from === a && to !== key && (all || to === b) ? [i] : []));
   const current = graphKey();
   const steps = serialize();
   const say = (sentence: string) => {
     state.alert = sentence;
     redraw();
   };
-  if (i < 0 || reach(state.E, b, key) || !steps[key].inputs.includes(a)) return say(t("stale"));
-  const pos = state.E.slice(0, i).filter((e) => e[1] === b).length;
-  steps[b].inputs[pos] = key;
+  if (!lines.length || lines.some((i) => reach(state.E, state.E[i][1], key)) || !steps[key].inputs.includes(a)) return say(t("stale"));
+  replaceInputs(steps, lines, key);
   // The step is not part of the graph until the check returns.
   state.checkingInsert = true;
   redraw();
@@ -44,6 +43,36 @@ export async function finishInsert(key: string) {
   if (history.previous.at(-1) === before) history.previous.pop();
   history.present = before;
   delete n.insert;
-  state.E[i] = [key, b];
+  delete n.placing;
+  for (const i of lines) state.E[i] = [key, state.E[i][1]];
   tidy();
+}
+
+/** Puts a step in the place of these lines' starts, each input where it stood. */
+function replaceInputs(steps: Record<string, any>, lines: number[], key: string) {
+  for (const i of lines) {
+    const b = state.E[i][1];
+    steps[b].inputs[state.E.slice(0, i).filter((e) => e[1] === b).length] = key;
+  }
+}
+
+/** Puts the steps which no table takes before the step they were meant for. True once they are there. */
+export async function wire({ end, a, b }: Place) {
+  const i = state.E.findIndex(([from, to]) => from === a && to === b), graph = graphKey(), steps = serialize();
+  if (i < 0) return false;
+  replaceInputs(steps, [i], end);
+  state.checkingInsert = true;
+  redraw();
+  waitedFor(true);
+  const response = await editorRead("validate-insert", { steps, key: end, revision: state.revision, job: state.job })
+    .catch((e) => ({ ok: false, error: e.message }));
+  waitedFor(false);
+  state.checkingInsert = false;
+  const changed = graph !== graphKey();
+  if (changed || !response.ok) state.alert = changed ? t("stale") : response.error || t("checkInsert");
+  redraw();
+  if (changed || !response.ok || state.busy || state.liveRun) return false;
+  state.E[i] = [end, b];
+  tidy();
+  return true;
 }

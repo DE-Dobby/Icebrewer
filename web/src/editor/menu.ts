@@ -146,12 +146,12 @@ export const guard = { run: (proceed: () => void, _opener: HTMLElement | null) =
 // The first control which shows, and the new step where the panel has none.
 export function focusNewStep(key: string | null) {
   const first = [...byId("ins").querySelectorAll<HTMLInputElement>("[data-c],select,.fs input,.fs textarea,.fs button")]
-    .find((e) => e.checkVisibility({ visibilityProperty: true }) && !e.disabled);
+    .find((e) => e.checkVisibility({ visibilityProperty: true }) && !e.disabled && !(e.id === "placeStep" && e.value));
   (first || document.querySelector<HTMLElement>(`#cv [data-k="${CSS.escape(key || "")}"]`))?.focus({ preventScroll: true });
 }
 
 /** The add-step menu. x and y are client pixels. */
-export function stepMenu(x: number, y: number, bands: Band[], choose: (kind: Kind) => void, opener: HTMLElement) {
+export function stepMenu(x: number, y: number, bands: Band[], choose: (kind: Kind) => void, opener: HTMLElement, place = "") {
   const groups: Record<Band, [string, string[]][]> = {
     collect: [[t("collect"), ["file", "db", "ice"]]],
     transform: [[t("cleanSteps"), ["cols", "filt", "dd", "chk"]], [t("combineSteps") + " · " + t("summariseSteps"), ["join", "union", "agg"]], [t("customSteps"), ["sql"]], [t("searchSteps"), ["docsearch", "split", "embed"]]],
@@ -170,6 +170,10 @@ export function stepMenu(x: number, y: number, bands: Band[], choose: (kind: Kin
     flushSync(() => { choose(key as Kind); redraw(); });
     focusNewStep(document.querySelector<HTMLElement>("#cv .n.s")?.dataset.k ?? null);
   }, opener));
+  if (!place || !open) return;
+  const head = Object.assign(document.createElement("p"), { className: "mnPlace", textContent: place });
+  open.prepend(head);
+  open.style.top = clamp(y, 8, innerHeight - open.offsetHeight - 8) + "px";
 }
 
 export function moreMenu(button: HTMLElement) {

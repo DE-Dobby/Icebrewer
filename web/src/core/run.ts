@@ -4,6 +4,8 @@ import { fill, t } from "./i18n.ts";
 import { readData, request } from "./server.ts";
 import { canResume, resumeReason, uncertainTables } from "./outcome.ts";
 import { action, page, refresh, waitedFor } from "./session.ts";
+import { leadsTo, placesFor, reach, unwired } from "./graph.ts";
+import { wire } from "./insert.ts";
 import { graphKey, redraw, serialize, state } from "./store.ts";
 
 export interface Confirm {
@@ -15,6 +17,51 @@ export interface Confirm {
   resumeInstead: () => void;
 }
 export const confirmation: { open: Confirm | null } = { open: null };
+
+/** Steps whose rows no table takes: asked before a run, which would leave them out without a word. */
+export interface Unwired {
+  lines: string[];
+  places: { label: string; put: () => void }[];
+  cancel: () => void;
+  run: () => void;
+}
+export const unwiredQuestion: { open: Unwired | null } = { open: null };
+
+function askUnwired(run: (wired: boolean) => unknown, opener: HTMLElement | null) {
+  const loose = unwired(state), { N, E } = state;
+  const ends = loose.filter((k) => !E.some(([a]) => a === k));
+  if (!ends.length || state.busy || state.liveRun || Object.values(N).some((n) => n.insert)) return false;
+  if (page.focusMissing()) return true;
+  const graph = graphKey();
+  const close = () => {
+    unwiredQuestion.open = null;
+    redraw();
+  };
+  const then = (fn: () => unknown) => () => {
+    close();
+    if (graph !== graphKey() || state.busy || state.liveRun) return say(state.liveRun ? t("jobRunning") : t("stale"));
+    void fn();
+  };
+  const places = ends.map((k) => placesFor(state, k)), several = ends.length > 1;
+  unwiredQuestion.open = {
+    lines: ends.map((k, i) => {
+      const [place] = places[i], name = N[k].n;
+      if (!place) return fill(t("unwiredOnly"), { name });
+      const tables = Object.keys(N).filter((x) => N[x].t === "load" && places[i].some(({ b }) => reach(E, b, x))).map((x) => N[x].n);
+      return fill(t("unwiredRows"), { name, table: tables.join(", "), source: N[place.a].n });
+    }),
+    places: places.flatMap((all, i) => all.map((place) => ({
+      label: fill(t(several ? "unwiredPlaceOf" : "unwiredPlace"), { name: N[ends[i]].n, table: leadsTo(state, place.b) }),
+      put: then(async () => {
+        if (await wire(place)) await run(false);
+      }),
+    }))),
+    cancel: () => { close(); opener?.focus(); },
+    run: then(() => run(true)),
+  };
+  redraw();
+  return true;
+}
 
 /** Run date: asked before a run. Set by the run date part; null means cancelled. */
 export const runDate = {
@@ -51,7 +98,8 @@ export function resumeRun() {
   return action("run", { steps: serialize(), resume: true, run_id: state.outcome.run_id });
 }
 
-export async function startRun(transformOnly: boolean, opener: HTMLElement | null, confirmed?: string, changed = false): Promise<void> {
+export async function startRun(transformOnly: boolean, opener: HTMLElement | null, confirmed?: string, changed = false, wired = false): Promise<void> {
+  if (confirmed === undefined && !wired && askUnwired((ok) => startRun(transformOnly, opener, undefined, false, ok), opener)) return;
   // A later step of the same run already has its date.
   if (confirmed === undefined) {
     runDate.choice = null;

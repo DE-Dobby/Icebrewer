@@ -59,7 +59,8 @@ def test_card_follows_a_change_made_by_click(tmp_path, browser):  # noqa: F811
 
 # Where the line starts which has no button for adding a step on it.
 BARE_LINES = """() => [...document.querySelectorAll('#sv .eg')]
-  .filter(line => !line.querySelector('.pl'))
+  .filter(line => !document.querySelector(
+    `#sv .pl[data-p="${line.querySelector('.hit').dataset.i}"]`))
   .map(line => {
     const path = line.querySelector('.hit');
     const at = path.getPointAtLength(0).matrixTransform(path.getScreenCTM());

@@ -2,8 +2,8 @@
 // every listener is told at once; `version` tells React that something changed.
 // Nothing here may touch the page.
 import { bandOf, kindText } from "./kinds.ts";
-import { arrange, linkProblem, newStep, overlaps, positionRows, rawAppends, reach } from "./graph.ts";
-import { t } from "./i18n.ts";
+import { arrange, checkBefore, connect, inputsOf, linkProblem, newStep, overlaps, positionRows, rawAppends, reach, vacate } from "./graph.ts";
+import { fill, t } from "./i18n.ts";
 import { freeId, openGraph, serialize as write, sourceTitle, suggestedId } from "./model.ts";
 import { nameMap, parseData } from "./values.ts";
 import type { Edge, Kind, RunDate, Step, Steps } from "./types.ts";
@@ -57,8 +57,8 @@ export interface State {
   /** The file was read again: Run waits for a review of these destinations. */
   review: { destinations: string } | null;
   rawConflict: string;
-  /** A step or line was just removed: undoing it is offered for a moment. */
-  removed: boolean;
+  /** What was just removed or changed by itself: undoing it is offered for a moment. */
+  removed: string;
   checkingInsert: boolean;
   liveRun: any;
   localRun: boolean;
@@ -88,7 +88,7 @@ export const state: State = {
   busy: false, msg: "", B2: 386, canvasW: 2000, validating: false, connections: [], connectionKinds: {},
   alert: "", alertTitle: "", notice: "", title: "", unopened: false, inert: false, gone: "",
   draft: { message: "", error: false, discard: false, kept: "", stored: false },
-  conflict: null, review: null, rawConflict: "", removed: false, checkingInsert: false,
+  conflict: null, review: null, rawConflict: "", removed: "", checkingInsert: false,
   liveRun: null, localRun: false, following: false, runs: [],
   outcome: null, lastFailure: null, receipt: null, written: new Set(), previewGraph: null, report: null, liveMatched: false, inspectLive: null,
 };
@@ -127,7 +127,8 @@ export type Event =
   | "amended"  // the editor filled something in: keep the draft
   | "added"    // detail: the new step's key, to scroll to it
   | "selected" // detail: the key of a step which the page chose for the user
-  | "opened" | "arranged" | "removed" | "undone";
+  | "removed"  // detail: the sentence which offers the undo
+  | "opened" | "arranged" | "undone";
 const hooks = new Map<Event, Set<(detail?: any) => void>>();
 export function on(event: Event, hook: (detail?: any) => void) {
   let set = hooks.get(event);
@@ -150,8 +151,8 @@ export const serialize = (draft = false) => write(state, draft);
 
 /** Everything the user can edit, as one text: what undo keeps. */
 export function configuration() {
-  const nodes = Object.entries(state.N).map(([k, { t, c, n, s, x, y, rules, insert, pairs, listKey, mappedKey, raw, read, types, overwriteRaw, autoRaw, defaultTitle, suggestId, columns, skip, table_options, pendingColumns, byGroup, build, take, groupMap, metricMap, keep, dateColumn, autoTitle, removeMissing, unreadable, search, parts }]) =>
-    [k, { t, c, n, s: t === "chk" ? null : s, x, y, rules, insert, pairs, listKey, mappedKey, raw, read, types, overwriteRaw, autoRaw, defaultTitle, suggestId, columns, skip, table_options, pendingColumns, byGroup, build, take, groupMap, metricMap, keep, dateColumn, autoTitle, removeMissing, unreadable, search, parts }]);
+  const nodes = Object.entries(state.N).map(([k, { t, c, n, s, x, y, rules, insert, pairs, listKey, mappedKey, raw, read, types, overwriteRaw, autoRaw, defaultTitle, suggestId, columns, skip, table_options, pendingColumns, byGroup, build, take, groupMap, metricMap, keep, dateColumn, autoTitle, removeMissing, unreadable, search, parts, vacant, placing }]) =>
+    [k, { t, c, n, s: t === "chk" ? null : s, x, y, rules, insert, pairs, listKey, mappedKey, raw, read, types, overwriteRaw, autoRaw, defaultTitle, suggestId, columns, skip, table_options, pendingColumns, byGroup, build, take, groupMap, metricMap, keep, dateColumn, autoTitle, removeMissing, unreadable, search, parts, vacant, placing }]);
   return JSON.stringify(state.runDate ? [nodes, state.E, state.runDate] : [nodes, state.E]);
 }
 
@@ -246,6 +247,7 @@ export function undoEdit(redo = false) {
 export const opens = { count: 0 };
 /** Choose a card. With no result yet, a step opens on its settings. */
 export function choose(k: string) {
+  forgetRefusal();
   if (state.sel != k) {
     state.tab = "main";
     state.pick = null;
@@ -264,6 +266,7 @@ export function selectStep(k: string, settings = false) {
   emit("selected", k);
 }
 export function selectLine(index: number | null) {
+  forgetRefusal();
   state.es = index;
   redraw();
 }
@@ -275,10 +278,11 @@ export function setTab(tab: Tab) {
 }
 
 // ---- the graph ----
-export function add(kind: Kind, x: number, y: number, from?: string, between?: { a: string; b: string; i: number }) {
+export function add(kind: Kind, x: number, y: number, from?: string, between?: Step["insert"], placing?: Step["placing"]) {
   const { k, step } = newStep(state, kind, x, y, from, state.B2, state.canvasW);
   state.N[k] = step;
   if (between) step.insert = between;
+  if (placing) step.placing = placing;
   state.S[k] = "new";
   if (from) state.E.push([from, k]);
   state.sel = k;
@@ -291,31 +295,60 @@ export function add(kind: Kind, x: number, y: number, from?: string, between?: {
   return k;
 }
 
+/** Why the last line was refused. It goes with the next thing the user does. */
+let refusal = "";
+function forgetRefusal() {
+  if (refusal && state.alert === refusal) state.alert = "";
+  refusal = "";
+}
+
 export function link(a: string, b: string) {
-  const problem = linkProblem(state, a, b);
-  if (problem === null) return;
-  if (problem) state.msg = problem;
-  else {
-    edit(() => {
-      if (kindText(state.N[b].t)[3] == 1) state.E = state.E.filter((e) => e[1] != b);
-      state.E.push([a, b]);
-      state.msg = "";
-      if (state.S[b] == "need") state.S[b] = "new";
-    });
-    return;
+  forgetRefusal();
+  // What a table takes goes through its check.
+  const check = checkBefore(state, a, b), to = check ?? b;
+  const problem = linkProblem(state, a, to);
+  if (problem) {
+    state.alert = refusal = problem;
+    return redraw();
   }
-  redraw();
+  const before = kindText(state.N[to].t)[3] == 1 ? inputsOf(state.E, to)[0] : undefined;
+  edit(() => {
+    // In its place, so that the other lines keep theirs.
+    if (before !== undefined) state.E[state.E.findIndex((e) => e[1] === to)] = [a, to];
+    else connect(state, a, to);
+    state.msg = "";
+    if (state.S[to] == "need") state.S[to] = "new";
+  });
+  if (check) emit("removed", fill(t("linkedCheck"), { name: state.N[b].n }));
+  else if (before !== undefined) emit("removed", fill(t("linkReplaced"), { before: state.N[before].n, after: state.N[a].n }));
 }
 
 /** Remove the chosen line or step. */
 export function remove() {
   if (state.busy) return;
   const { es, sel } = state;
+  let said = t("removedEdit");
   if (es !== null) {
+    vacate(state, es);
     state.E.splice(es, 1);
     state.es = null;
+    said = t("removedLine");
   } else if (sel) {
-    state.E = state.E.filter((e) => !e.includes(sel));
+    const inputs = inputsOf(state.E, sel), after = state.E.filter((e) => e[0] === sel);
+    if (inputs.length === 1 && after.length) {
+      // What came in goes on to the next steps, each at the place it had.
+      const [from] = inputs;
+      state.E = state.E.flatMap((e): Edge[] =>
+        e[1] === sel ? [] : e[0] !== sel ? [e]
+          : state.N[e[1]].t === "union" && state.E.some(([a, b]) => a === from && b === e[1]) ? [] : [[from, e[1]]]);
+      said = t("bridged");
+    } else {
+      for (let i; (i = state.E.findIndex((e) => e[0] === sel)) >= 0; ) {
+        vacate(state, i);
+        state.E.splice(i, 1);
+      }
+      state.E = state.E.filter((e) => e[1] !== sel);
+    }
     delete state.N[sel];
     delete state.S[sel];
     state.sel = null;
@@ -324,14 +357,14 @@ export function remove() {
   dropLostInsertions();
   checkpoint();
   redraw();
-  emit("removed");
+  emit("removed", said);
 }
 
 export function dropLostInsertions() {
   for (const [key, n] of Object.entries(state.N)) {
     if (!n.insert) continue;
-    const { a, b } = n.insert, joined = (from: string, to: string) => state.E.some((e) => e[0] === from && e[1] === to);
-    if (!joined(a, b) || !joined(a, key) || reach(state.E, b, key)) delete n.insert;
+    const { a, b, all } = n.insert, joined = (from: string, to: string) => state.E.some((e) => e[0] === from && e[1] === to);
+    if (!(all ? state.E.some((e) => e[0] === a && e[1] !== key) : joined(a, b)) || !joined(a, key) || reach(state.E, b, key)) delete n.insert;
   }
 }
 

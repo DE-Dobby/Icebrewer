@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { jobFromAddress, save, openConnections, startEditor, startSession, switchLanguage } from "../core/session";
 import { composing } from "../core/values";
-import { endTyping, remove, state, tidy, undoEdit } from "../core/store";
+import { endTyping, remove, selectLine, state, tidy, undoEdit } from "../core/store";
 import { App } from "../editor/App";
 import { Part } from "../ui/Part";
 import { guardRunDate } from "../editor/RunDate";
@@ -44,7 +44,10 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (document.querySelector("dialog[open]") || state.localRun || state.liveRun || composing(e)) return;
-  if (e.key === "Escape") shut();
+  if (e.key === "Escape") {
+    if (menuOpen()) shut();
+    else if (state.es !== null) selectLine(null);
+  }
   if (menuOpen()) return;
   const target = e.target as HTMLElement;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !target.closest("input,textarea,[contenteditable]")) {
@@ -52,12 +55,14 @@ document.addEventListener("keydown", (e) => {
     undoEdit(e.shiftKey);
     return;
   }
-  const { sel, es } = state;
+  const line = (target.closest("#sv [data-p]") as SVGElement | null)?.dataset.p;
   if ((e.key === "Delete" || e.key === "Backspace") &&
-    ((sel && (target.closest(".n") as HTMLElement | null)?.dataset.k === sel) ||
-      (es !== null && (target.closest(".pl") as HTMLElement | null)?.dataset.p === String(es)))) {
+    (line !== undefined || (state.sel && (target.closest(".n") as HTMLElement | null)?.dataset.k === state.sel))) {
     e.preventDefault();
-    if (!e.repeat) remove();
+    if (e.repeat || state.busy) return;
+    // A line under the focus need not be chosen first.
+    if (line !== undefined) state.es = Number(line);
+    remove();
   }
 });
 

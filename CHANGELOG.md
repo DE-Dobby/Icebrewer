@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- A step added from the **+** of a card, a line or a band goes between two steps
+  and keeps the load mode, key and checks of the table. With several next steps
+  the place is chosen in its settings.
+- A step whose result reaches no table is marked, and Run asks before leaving it
+  out.
+
+### Changed
+
+- Removing a step with one input connects the steps around it.
+- A selected line is highlighted and has a **✕** beside it. Short lines can be
+  selected too, and a line dropped near an input is connected.
+- A line which cannot be made says why, in the colour of an error.
+
+### Fixed
+
+- A join keeps its left and right inputs when a line is removed and made again.
+
 ## 0.3.0 (2026-12-25)
 
 The screens are rebuilt with React. They look as before, installing is

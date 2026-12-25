@@ -57,7 +57,7 @@ export const Card = memo(function Card(p: Props) {
             <em>{p.kind}</em>
             {" " + p.detail}
           </span>
-          <span className={p.unfinished ? "unfinished" : undefined}>{p.status}</span>
+          <span className={p.unfinished ? "unfinished" : p.tone && "mark " + p.tone}>{p.status}</span>
         </small>
       </span>
       {p.input && <i className="pt in" />}

@@ -83,7 +83,8 @@ export function frameCheck(key: string) {
   const fields: Field[] = [...(checkDefs[n.t]?.fields ?? frameDefault)(key, n)];
   const needed = n.t === "join" || n.t === "union" ? 2 : Number(!!kindText(n.t)[3]);
   for (let i = state.E.filter((e) => e[1] === key).length; i < needed; i++)
-    fields.unshift({ at: "#parentStep", label: t("input"), empty: true, message: t("chooseParent") });
+    fields.unshift({ at: "#parentStep", label: t("input"), empty: true, message: t(!n.vacant ? "chooseParent" : n.vacant[0] !== null ? "joinLeftFirst" : "joinRightFirst") });
+  if (n.placing === "?") fields.unshift({ at: "#placeStep", label: t("placeLabel"), empty: true, message: t("placeChoose") });
   if (n.raw != null) fields.push({ at: "#rawTable", label: t("rawTable"), empty: !n.raw.trim() });
   const missing = fields.filter((f) => !f.optional && f.empty);
   let bad: { at: string; message: string; number?: boolean } | undefined;

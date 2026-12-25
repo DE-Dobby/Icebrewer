@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { B1, H, W, bandY, buttonTops, canvasSize, fitBox, graphY, lineWidth, positionRows, route, rowStretch, viewY, type Spot } from "./layout.ts";
+import { B1, H, W, bandY, buttonTops, canvasSize, fitBox, graphY, lineWidth, nearInput, positionRows, route, rowStretch, toolSpot, viewY, type Spot } from "./layout.ts";
 
 const spot = (band: Spot["band"], x: number, y = 0): Spot => ({ band, x, y });
 
@@ -59,4 +59,20 @@ test("band buttons follow the scroll and stay reachable", () => {
   assert.deepEqual(buttonTops([0, 120, 386], [50, 50, 50], 1, 0, 700), [12, 132, 398]);
   assert.deepEqual(buttonTops([0, 120, 386], [50, 50, 50], 1, 500, 700), [8, 62, 116]);
   assert.deepEqual(buttonTops([0, 120, 386], [50, 50, 50], 1, 0, 300), [12, 132, 238]);
+});
+
+test("the buttons of a line stand beside it, clear of the cards", () => {
+  const a = spot("co", 0, 18), b = spot("tr", 0, B1 + 16);
+  assert.deepEqual(toolSpot(route(a, b, [a, b], 1, 2000), a, b, [a, b], 1), { x: 115, y: (18 + H + B1 + 16) / 2, side: 1 });
+  // The lane passes close to the card in the way: the gap over or under it has room.
+  const between = spot("tr", 0, 220), last = spot("tr", 0, 420), all = [a, between, last];
+  const at = toolSpot(route(a, last, all, 1, 2000), a, last, all, 1);
+  assert.ok(at.side === -1 || at.x > between.x + W || at.y + 12 <= between.y || at.y - 12 >= between.y + H);
+});
+
+test("a line is let go near an input dot", () => {
+  const spots = [spot("tr", 0, 200), spot("tr", 248, 200)];
+  assert.equal(nearInput({ x: 115, y: 188 }, spots, 1, 16), spots[0]);
+  assert.equal(nearInput({ x: 368, y: 190 }, spots, 1, 16), spots[1]);
+  assert.equal(nearInput({ x: 115, y: 180 }, spots, 1, 16), undefined);
 });

@@ -171,10 +171,19 @@ binds to 127.0.0.1. Use one browser tab and trusted pipelines.
 - The gear opens connections, save location, memory and language settings.
   In **Settings**, leave **Parallel steps** on **Auto** or set a maximum.
   Use **•••** for **Run history** and **Arrange**.
-- The **+** on a band adds a disconnected step. The **+** below a card
-  adds a step connected to that card. Drag from it to an existing card
-  to connect them. On an edge, click **+**, configure the new step, then
-  confirm **Insert before**. Only that connection changes.
+- The **+** below a card, on a line and on a band puts the new step between two
+  steps: configure it and choose **Finish step**. The table after it keeps its load
+  mode, key and checks. If several steps come next, choose the one under
+  **Where it goes** in the settings, which can also make the step a branch. Drag from
+  the **+** of a card to another card, or near its input, to connect them.
+- Select a line to highlight it, then remove it with the **✕** beside it or
+  Delete. A line which cannot be made says why in red. Removing a step with one
+  input connects the steps around it, and the note at the bottom offers **Undo**.
+  A join remembers which side lost its input, so connecting it again keeps left
+  and right.
+- A step whose result reaches no table has a caution mark, since a run leaves it
+  out. **Run** then asks whether to put it before the table, run as it is or
+  cancel. Saving is not held back.
 - On a File step, **Choose…** lists the folders and readable data files on the
   computer that runs the editor. It opens beside the current path, or in the
   project folder. Select a file, or use every file of one type in the folder,

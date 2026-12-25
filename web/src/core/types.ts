@@ -22,7 +22,11 @@ export interface Step {
   rules: Rule[];
   defaultTitle?: boolean;
   suggestId?: boolean;
-  insert?: { a: string; b: string; i: number };
+  insert?: { a: string; b: string; i: number; all?: boolean };
+  /** Where a new step goes may still be chosen: "?" where it has to be, "any" among all lines. */
+  placing?: "?" | "free" | "any";
+  /** A join which lost a line: what stood on each side that is empty now. Kept in drafts, never in YAML. */
+  vacant?: [string | null, string | null];
   pairs?: [string, string][];
   listKey?: boolean;
   mappedKey?: boolean;

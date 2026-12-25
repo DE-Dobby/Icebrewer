@@ -6,7 +6,7 @@ import { gearMenu, moreMenu } from "./menu";
 import { Bars, ConflictDialog, goHome, LeaveDialog } from "./Messages";
 import { SaveState } from "./SaveState";
 import { runDate, startRun } from "../core/run";
-import { AppendConfirm, LivePanel, Outcome, Receipt } from "./RunViews";
+import { AppendConfirm, LivePanel, Outcome, Receipt, UnwiredConfirm } from "./RunViews";
 import { LogDialog, preview, ReportDialog } from "./Reports";
 import { RunDatePanel, RunDateQuestion } from "./RunDate";
 import { Inspector } from "./Inspector";
@@ -61,6 +61,7 @@ export function App() {
       <EditorPart><ReportDialog /></EditorPart>
       <EditorPart><LogDialog /></EditorPart>
       <EditorPart><AppendConfirm /></EditorPart>
+      <EditorPart><UnwiredConfirm /></EditorPart>
       <EditorPart><RunDatePanel /></EditorPart>
       <EditorPart><RunDateQuestion /></EditorPart>
       <div id="cardMessages">
