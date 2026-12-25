@@ -873,6 +873,7 @@ async function perform(op: string, payload: any) {
     if (op === "open" && !payload.refresh && !d.counts_version) state.sel = Object.keys(state.N).find((k) => state.S[k] === "failed") ?? state.sel;
     if (op === "run") {
       const notes = [...(d.skip_notes || []), ...Object.values(d.results).map(rawNote).filter(Boolean)];
+      if (d.version_kept === false) notes.push(t("versionNotKept"));
       if (notes.length) state.notice = notes.join(" · ");
     }
     if (op == "verify") {

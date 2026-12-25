@@ -9,6 +9,8 @@
   the place is chosen in its settings.
 - A step whose result reaches no table is marked, and Run asks before leaving it
   out.
+- The definition of a job is kept for every version which was applied or run, in
+  `.icebrewer/versions`.
 
 ### Changed
 

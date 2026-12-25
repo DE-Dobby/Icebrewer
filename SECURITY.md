@@ -41,6 +41,12 @@ paths and YAML. Applied YAML, source paths and run details can persist
 in .icebrewer and metadata. Errors, previews, logs and notifications may
 contain sensitive data. Protect backups and redact reports.
 
+The contents of each job that ran stay in `.icebrewer/versions/` with
+owner-only permissions, also after the YAML changes. Jobs that contain names
+such as `password:` or `token:` are not kept, but a secret without such a
+name is. To remove one, delete the files in that folder that contain it and
+the job's registered copy with `icebrewer delete`.
+
 ## Local safeguards
 
 The editor accepts a single length-delimited JSON object up to 4 MiB.

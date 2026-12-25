@@ -75,7 +75,7 @@ All modules are in `icebrewer/`.
 | Editor pages and strings | `web/src`, `*.html`, `en.json`, `ko.json` |
 | YAML, transforms and checks | `pipeline.py`, `engine.py`, `safe_sql.py`, `integrity.py`, `upsert.py` |
 | Sources | `formats.py`, `files.py`, `database.py`, `s3.py`, `documents.py` |
-| Runs, history and resume | `jobs.py`, `raw.py`, `resume.py`, `memory.py` |
+| Runs, history and resume | `jobs.py`, `job_versions.py`, `raw.py`, `resume.py`, `memory.py` |
 | Preview, comparison and lineage | `preview.py`, `compare.py`, `lineage.py`, `lineage_plan.py` |
 | Catalog and connections | `storage.py`, `connections.py`, `secret_store.py` |
 

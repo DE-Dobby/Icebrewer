@@ -1202,6 +1202,7 @@ def request(path, action, body, root=None, *, observed=None):
                 resume=body.get("resume") is True,
                 date=body.get("date"),
                 transform_only=body.get("transform_only") is True,
+                on_unkept=lambda: response.update(version_kept=False),
             )
             response["memory"] = run.get("memory")
             response["skipped_downstream"] = run.get("skipped_downstream", {})

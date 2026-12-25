@@ -106,6 +106,7 @@
   "csvQuotes": "CSV line {line} has invalid quoting. Check the opening and closing quotes.",
   "startWithSource": "Add a source to start",
   "noneLoaded": "{rows} rows processed, no tables loaded",
+  "versionNotKept": "The job ran, but its contents could not be kept. Check the project folder's permissions.",
   "unusedResult": "No table uses {name}",
   "removedLine": "Line removed.",
   "bridged": "Joined the steps before and after it.",

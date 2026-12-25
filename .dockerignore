@@ -80,6 +80,7 @@
 !icebrewer/header.html
 !icebrewer/integrity.py
 !icebrewer/jobs.html
+!icebrewer/job_versions.py
 !icebrewer/jobs.py
 !icebrewer/ko.json
 !icebrewer/lineage.py

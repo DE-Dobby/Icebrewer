@@ -356,6 +356,9 @@ def dispatch(args):
                 file=sys.stderr,
                 flush=True,
             ),
+            on_unkept=lambda: print(
+                strings(args.lang)["versionNotKept"], file=sys.stderr, flush=True
+            ),
             on_wait=lambda name: print(
                 strings(args.lang)["waitForRun"].format(job=name),
                 file=sys.stderr,

@@ -93,6 +93,10 @@ Removing a Docker image leaves bind mounts intact. Neither removes these files.
 - Editor drafts live in `.icebrewer/drafts/` inside the already ignored
   `.icebrewer/` folder. Keep it with the project when moving or backing up
   unfinished work, including projects mounted in Docker.
+- The contents of every job that ran, in `.icebrewer/versions/`, one YAML file
+  for each different text. A job that matches a name such as `password:` or
+  `token:` is not kept. If the folder cannot be written, the run still goes on
+  and a warning is shown. Deleting a file here changes nothing else.
 - Editor positions in `.icebrewer/<filename>.positions.json` beside each
   YAML file, for example `.icebrewer/orders.yaml.positions.json`.
 - `~/.cache/icebrewer/<revision>/model.onnx` and `tokenizer.json`, if cached.
