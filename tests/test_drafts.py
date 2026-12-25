@@ -355,7 +355,9 @@ def test_http_contract(tmp_path, monkeypatch):
         call("draft_put", {}, status=413)
         assert call("draft_list", {})["drafts"] == []
         result = call("draft_put", body)
-        assert b"serialize()" in call("?draft=" + result["id"])
+        # The address of a draft serves the editor, not the Jobs list.
+        editor = Path(server.__file__).with_name("web") / "editor.js"
+        assert editor.read_bytes() in call("?draft=" + result["id"])
         assert call("draft_put", body)["error"] == "draft_changed"
         assert (
             call("draft_put", dict(draft(None), state={"secret": "bad"}))["error"]

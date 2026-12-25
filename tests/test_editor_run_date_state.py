@@ -6,7 +6,7 @@ from datetime import date
 import pytest
 
 from icebrewer import i18n, storage
-from test_editor_menus import browser, editor  # noqa: F401
+from editor_core import browser, editor  # noqa: F401  (browser is a fixture)
 from test_editor_run_date import run, yesterday
 
 JOB = """collect:

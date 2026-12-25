@@ -3,14 +3,18 @@
 Icebrewer is Apache-2.0. The distributions also carry one font under the
 SIL Open Font License 1.1 (see below). The distribution contains project source, the editor's
 HTML, CSS and JavaScript pages and SVG images, English and Korean strings, examples and guides.
-No third-party library or model is vendored. No separate upstream NOTICE
-was identified for these contents.
+The built page scripts contain React. No model is vendored. No separate upstream
+NOTICE was identified for these contents.
 
 | Bundled | License |
 | --- | --- |
 | IBM Plex Sans KR 1.1.0 (`@ibm/plex-sans-kr`): Regular, Medium, SemiBold and Bold hinted WOFF2, unmodified | OFL-1.1, Copyright © 2017 IBM Corp., Reserved Font Name "Plex" |
+| React, React DOM 19.3.1 and Scheduler 0.28.0, built into the page scripts | MIT, Copyright © Meta Platforms, Inc. and affiliates |
 
-The license text ships beside the files as `icebrewer/fonts/LICENSE.txt`.
+The font's license text ships beside its files as `icebrewer/fonts/LICENSE.txt`,
+and those of the scripts as `icebrewer/web/LICENSES.md`, which the build writes.
+The scripts also hold a few lines of module glue written by the build tool,
+Rolldown (MIT, Copyright © VoidZero Inc.).
 
 | Installed separately | License |
 | --- | --- |

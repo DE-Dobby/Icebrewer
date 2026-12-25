@@ -1,7 +1,9 @@
 """The editor keeps cite and remove_missing, for which it has no control yet."""
 
+from editor_core import undo
+from editor_panels import press_save as save
 from test_editor_menus import browser, editor  # noqa: F401 - shared fixture
-from test_editor_table import save, settings
+from test_editor_table import settings
 
 from icebrewer.pipeline import parse
 
@@ -42,7 +44,11 @@ def test_saved_again(tmp_path, browser):  # noqa: F811
         # Undo and redo keep both.
         settings(page, "pieces")
         page.fill('[data-c="0"]', "200")
-        page.evaluate("()=>{checkpoint();undoEdit();undoEdit(true)}")
+        # Undo and redo, by the keys.
+        undo(page)
+        settings(page, "pieces")
+        assert page.input_value('[data-c="0"]') == "250"
+        undo(page, redo=True)
         save(page)
         steps["transform"]["pieces"]["split"] = 200
         assert parse(path.read_text()) == steps

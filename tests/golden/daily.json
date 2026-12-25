@@ -1,0 +1,215 @@
+{
+ "order": {
+  "draft_put": [
+   "orders",
+   "customers",
+   "paid",
+   "enriched",
+   "totals",
+   "verify",
+   "publish",
+   "publish_2"
+  ],
+  "save": [
+   "orders",
+   "customers",
+   "paid",
+   "enriched",
+   "totals",
+   "verify",
+   "publish",
+   "publish_2"
+  ]
+ },
+ "sent": {
+  "draft_put": {
+   "id": "…",
+   "name": "Daily orders",
+   "path": "orders.yaml",
+   "revision": "…",
+   "state": {
+    "automatic": [],
+    "base": "name: Daily orders\n\ncollect:\n  orders:\n    title: Orders CSV\n    path: daily_orders.csv\n\n  customers:\n    title: Customers CSV\n    path: customers.csv\n\ntransform:\n  paid:\n    title: Positive amounts\n    from: orders\n    filter: amount > 0\n\n  enriched:\n    title: Customer grades\n    join: [paid, customers]\n    by: customer_id\n    how: left\n\n  totals:\n    title: Totals by grade\n    from: enriched\n    group_by: grade\n    metrics:\n      total: CAST(sum(amount) AS BIGINT)\n\nserve:\n  sales.daily_orders:\n    from: enriched\n    mode: append\n    check:\n      title: Check order IDs\n      unique: order_id\n      min_rows: 1\n\n  sales.by_grade:\n    from: totals\n    mode: overwrite\n",
+    "pendingInsert": [],
+    "reviewReload": false,
+    "sel": "orders",
+    "steps": {
+     "customers": {
+      "inputs": [],
+      "name": "Customers CSV",
+      "path": "customers.csv",
+      "type": "file",
+      "x": 924,
+      "y": 18
+     },
+     "enriched": {
+      "how": "left",
+      "inputs": [
+       "paid",
+       "customers"
+      ],
+      "key": "customer_id",
+      "name": "Customer grades",
+      "type": "join",
+      "x": 800,
+      "y": 256
+     },
+     "orders": {
+      "inputs": [],
+      "name": "Golden",
+      "path": "daily_orders.csv",
+      "type": "file",
+      "x": 676,
+      "y": 18
+     },
+     "paid": {
+      "condition": "amount > 0",
+      "inputs": [
+       "orders"
+      ],
+      "name": "Positive amounts",
+      "type": "filter",
+      "x": 800,
+      "y": 136
+     },
+     "publish": {
+      "inputs": [
+       "verify"
+      ],
+      "mode": "append",
+      "table": "sales.daily_orders",
+      "type": "load",
+      "x": 924,
+      "y": 492
+     },
+     "publish_2": {
+      "inputs": [
+       "totals"
+      ],
+      "mode": "overwrite",
+      "table": "sales.by_grade",
+      "type": "load",
+      "x": 676,
+      "y": 492
+     },
+     "totals": {
+      "group_by": "grade",
+      "inputs": [
+       "enriched"
+      ],
+      "metrics": "total: CAST(sum(amount) AS BIGINT)",
+      "name": "Totals by grade",
+      "type": "aggregate",
+      "x": 676,
+      "y": 376
+     },
+     "verify": {
+      "inputs": [
+       "enriched"
+      ],
+      "min_rows": 1,
+      "name": "Check order IDs",
+      "type": "check",
+      "unique": "order_id",
+      "x": 924,
+      "y": 376
+     }
+    },
+    "tab": "cfg"
+   },
+   "token": "…"
+  },
+  "save": {
+   "draft": {
+    "id": "…",
+    "token": "…"
+   },
+   "job": null,
+   "revision": "…",
+   "run_date": null,
+   "steps": {
+    "customers": {
+     "inputs": [],
+     "name": "Customers CSV",
+     "path": "customers.csv",
+     "type": "file",
+     "x": 924,
+     "y": 18
+    },
+    "enriched": {
+     "how": "left",
+     "inputs": [
+      "paid",
+      "customers"
+     ],
+     "key": "customer_id",
+     "name": "Customer grades",
+     "type": "join",
+     "x": 800,
+     "y": 256
+    },
+    "orders": {
+     "inputs": [],
+     "name": "Golden",
+     "path": "daily_orders.csv",
+     "type": "file",
+     "x": 676,
+     "y": 18
+    },
+    "paid": {
+     "condition": "amount > 0",
+     "inputs": [
+      "orders"
+     ],
+     "name": "Positive amounts",
+     "type": "filter",
+     "x": 800,
+     "y": 136
+    },
+    "publish": {
+     "inputs": [
+      "verify"
+     ],
+     "mode": "append",
+     "table": "sales.daily_orders",
+     "type": "load",
+     "x": 924,
+     "y": 492
+    },
+    "publish_2": {
+     "inputs": [
+      "totals"
+     ],
+     "mode": "overwrite",
+     "table": "sales.by_grade",
+     "type": "load",
+     "x": 676,
+     "y": 492
+    },
+    "totals": {
+     "group_by": "grade",
+     "inputs": [
+      "enriched"
+     ],
+     "metrics": "total: CAST(sum(amount) AS BIGINT)",
+     "name": "Totals by grade",
+     "type": "aggregate",
+     "x": 676,
+     "y": 376
+    },
+    "verify": {
+     "inputs": [
+      "enriched"
+     ],
+     "min_rows": 1,
+     "name": "Check order IDs",
+     "type": "check",
+     "unique": "order_id",
+     "x": 924,
+     "y": 376
+    }
+   },
+   "unchanged": false
+  }
+ }
+}

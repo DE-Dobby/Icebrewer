@@ -1,9 +1,12 @@
 """Condition rows mean the same thing in the page, the engine and the parser."""
 
 import datetime as dt
+import json
 import math
 import random
+import shutil
 import struct
+import subprocess
 from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -12,7 +15,6 @@ import pyarrow as pa
 import pytest
 
 from icebrewer import conditions, engine, pipeline, step_input
-from test_editor_menus import browser  # noqa: F401  (fixture)
 
 SEOUL = ZoneInfo("Asia/Seoul")
 UTC = dt.timezone.utc
@@ -270,15 +272,26 @@ def expected(built, python, size):
 
 
 @pytest.fixture(scope="module")
-def build(browser):  # noqa: F811
-    """condSQL exactly as the editor ships it."""
-    page = browser.new_page()
-    page.set_content("<p></p>")
-    for name in ("step-fields.html", "conditions.html"):
-        source = Path(conditions.__file__).with_name(name).read_text()
-        page.add_script_tag(content=source.split("<script>")[1].split("</script>")[0])
-    yield lambda states: page.evaluate("states => states.map(condSQL)", states)
-    page.close()
+def build():
+    """condSQL exactly as the editor ships it, run by Node from its source."""
+    logic = Path(__file__).resolve().parents[1] / "web/src/steps/filter/logic.ts"
+    if not (node := shutil.which("node")) or not logic.is_file():
+        pytest.skip("needs Node and the sources of the editor")
+    script = (
+        f"const {{ condSQL }} = await import({json.dumps(logic.as_uri())});\n"
+        "let text = ''; for await (const part of process.stdin) text += part;\n"
+        "process.stdout.write(JSON.stringify(JSON.parse(text).map(condSQL)));"
+    )
+    args = [node, "--experimental-strip-types", "--input-type=module", "-e", script]
+
+    def convert(states):
+        done = subprocess.run(
+            args, input=json.dumps(states), capture_output=True, text=True
+        )
+        assert not done.returncode, done.stderr
+        return json.loads(done.stdout)
+
+    yield convert
 
 
 def run(table, sql):

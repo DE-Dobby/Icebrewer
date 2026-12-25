@@ -11,7 +11,9 @@ import pytest
 
 from icebrewer import i18n, jobs, server
 from icebrewer.state import Changed
-from test_editor_menus import browser, editor  # noqa: F401  (fixture)
+from editor_core import (  # noqa: F401  (browser is a fixture)
+    browser, editor, refocus, saved,
+)
 
 JOB = """name: good job
 collect: {orders: orders.csv}
@@ -92,7 +94,7 @@ def test_no_dialog_and_nothing_to_build_on(tmp_path, browser, lang):  # noqa: F8
             said = page.locator("#goneNote" if name == "never.yaml" else "#alert")
             said.filter(has_text=word).wait_for()
             page.wait_for_load_state("networkidle")
-            page.evaluate("refresh(true)")
+            refocus(page)
             page.keyboard.press("ControlOrMeta+s")
             assert said.inner_text() and (word is None or word in said.inner_text())
             assert not page.is_visible("#conflict")
@@ -127,7 +129,7 @@ def test_a_draft_of_a_linked_file_which_went_can_be_kept(tmp_path, browser):  # 
         page.reload()
         page.locator("#conflict[open]").wait_for()
         page.click("#keepEdits")
-        page.wait_for_function("() => !busy && !dirty()")
+        saved(page)
         assert "title: Kept name" in path.read_text()
 
 
@@ -200,5 +202,31 @@ def test_a_new_name_is_not_called_saved(tmp_path, browser, lang):  # noqa: F811
         with page.expect_response("**/save"):
             page.click("#save")
         page.locator("#save:disabled").wait_for()
+        saved(page)
         assert page.inner_text("#saveState") == i18n.strings(lang)["savedToFile"]
         assert (tmp_path / "fresh.yaml").is_file()
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_no_job_is_called_empty_before_it_is_read(tmp_path, browser, lang):  # noqa: F811
+    (tmp_path / "orders.csv").write_text("id\n1\n")
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {orders: orders.csv}\nserve:\n  qa.out: {from: orders, mode: overwrite}\n"
+    )
+    t = i18n.strings(lang)
+    with ui(tmp_path, "orders.yaml", lang, browser) as page:
+        page.locator(".n").first.wait_for()
+        held = []
+        page.route("**/open", lambda route: held.append(route))
+        page.reload()
+        page.wait_for_function("() => document.querySelector('#go')")
+        for _ in range(100):
+            if held:
+                break
+            page.wait_for_timeout(50)
+        assert held
+        assert not page.locator("#emptySteps").is_visible()
+        for said in (t["startWithSource"], t["help"]):
+            assert said not in page.inner_text("body")
+        held[0].continue_()
+        page.locator(".n").first.wait_for()

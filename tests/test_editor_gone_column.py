@@ -1,6 +1,7 @@
 """A column picked from the lists which the input lost is said to be missing."""
 
 from icebrewer import i18n
+from editor_core import steps
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
 JOB = """collect: {orders: orders.csv}
@@ -24,5 +25,6 @@ def test_renamed_columns_are_not_shown_as_formulas(tmp_path, browser):  # noqa: 
         assert t["summaryGroupText"] not in panel
         assert t["summaryMissing"].format(column="amt") in panel
         # Nothing was changed, so the text stays as it was written.
-        assert page.evaluate("serialize().total.group_by") == "region"
-        assert page.evaluate("serialize().total.metrics") == "total: sum(amt)"
+        total = steps(page)["total"]
+        assert total["group_by"] == "region"
+        assert total["metrics"] == "total: sum(amt)"

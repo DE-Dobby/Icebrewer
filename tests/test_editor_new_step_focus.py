@@ -1,6 +1,8 @@
 """A step chosen from the menu with the keyboard takes the focus, not the page."""
 
-from test_editor_menus import browser, editor  # noqa: F401  (fixture)
+from editor_core import (  # noqa: F401  (browser is a fixture)
+    browser, editor,
+)
 
 JOB = """collect: {orders: orders.csv}
 serve: {s.t: {from: orders, mode: overwrite}}
@@ -21,8 +23,9 @@ def test_focus_stays_with_the_new_step(tmp_path, browser):  # noqa: F811
             page.wait_for_function(
                 """() => {
                   const a = document.activeElement;
-                  return sel !== "orders" && a !== document.body
-                    && (!!a.closest("#ins") || a.dataset.k === sel);
+                  const chosen = document.querySelector("#cv .n.s")?.dataset.k;
+                  return chosen && chosen !== "orders" && a !== document.body
+                    && (!!a.closest("#ins") || a.dataset.k === chosen);
                 }"""
             )
             page.evaluate("sessionStorage.clear()")

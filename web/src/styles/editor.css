@@ -1,0 +1,25 @@
+/* The styles of the old page, word for word, in the order the page had them. */
+@import "./index.css";
+@import "./assist.css";
+@import "./browse.css";
+@import "./table-step.css";
+@import "./documents.css";
+@import "./searchstart.css";
+@import "./lineage.css";
+@import "./studio.css";
+@import "./stations.css";
+@import "./activation.css";
+@import "./preferences.css";
+@import "./step-fields.css";
+@import "./conditions.css";
+@import "./combine.css";
+@import "./summary.css";
+@import "./tidy.css";
+@import "./checks.css";
+@import "./kept.css";
+@import "./sql-step.css";
+@import "./answer.css";
+@import "./panel-done.css";
+@import "./run-date-dialog.css";
+@import "./run-date.css";
+@import "./parts.css";

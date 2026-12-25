@@ -1,0 +1,15 @@
+    * { box-sizing: border-box; }
+    body { margin: 0; color: #221d1a; font: 14px/1.45 var(--sans); }
+    html { scrollbar-gutter: stable; }
+    a { text-decoration: none; color: inherit; }
+    button, input { font: inherit; color: inherit; }
+    button { cursor: pointer; background: white; border: 1px solid #ded6d1;
+      padding: 6px 12px; border-radius: 30px; }
+    button:disabled { opacity: .55; cursor: default; }
+    [hidden] { display: none !important; }
+    :focus-visible { outline: 2px solid #bf4106; outline-offset: 2px; }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden;
+      clip-path: inset(50%); white-space: nowrap; }
+    #error { color: #c04411; white-space: pre-line; }
+    #error:empty { display: none; }
+  

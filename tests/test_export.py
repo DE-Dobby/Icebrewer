@@ -13,6 +13,7 @@ import pytest
 from pyarrow import csv
 
 from icebrewer import cli, export, memory, server, storage
+from icebrewer.i18n import translate_error
 
 NAME = "shop.orders"
 
@@ -385,3 +386,17 @@ def test_no_hard_links(tmp_path, monkeypatch, code):
     with pytest.raises(FileExistsError):
         export.export_file(tmp_path, NAME, tmp_path / "o.csv")
     assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_the_page_names_only_an_export_it_offers(tmp_path):
+    data = pa.table({"vector": [[1.0]]})
+    storage.catalog(tmp_path).create_namespace_if_not_exists("a")
+    storage.catalog(tmp_path).create_table("a.b", schema=data.schema).append(data)
+    for format in ("csv", "excel"):
+        body = dict(table="a.b", snapshot=None, format=format)
+        with pytest.raises(ValueError) as said:
+            server.download(body, tmp_path, io.BytesIO())
+        assert str(said.value).endswith("vector. Use Parquet.")
+        assert translate_error(str(said.value), "ko").endswith(
+            "(vector). Parquet을 선택하세요."
+        )

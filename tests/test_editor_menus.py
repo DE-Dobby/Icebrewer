@@ -1,95 +1,22 @@
 """Exercise the real editor when Playwright and a local browser are available."""
+# The browser fixture is imported, so each test which asks for it "redefines" it.
+# ruff: noqa: F811
 
+import json
 import os
+import re
 import subprocess
 import sys
-from contextlib import contextmanager, suppress
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from editor_core import (  # noqa: F401  (browser is a fixture)
+    add_step, browser, chosen, click_line, command, drafts, editor, frames, kept, keys,
+    open_step, page_job, preview_says, reply, saved, steps, undo, until, zoom,
+)
 from icebrewer import i18n
-
-
-@pytest.fixture(scope="module")
-def browser():
-    required = os.environ.get("ICEBREWER_BROWSER_REQUIRED") == "1"
-    if required:
-        import playwright.sync_api as playwright
-    else:
-        playwright = pytest.importorskip("playwright.sync_api")
-    with playwright.sync_playwright() as pw:
-        channel = None if Path(pw.chromium.executable_path).exists() else "chrome"
-        try:
-            browser = pw.chromium.launch(
-                channel=channel,
-                args=[
-                    "--disable-background-networking",
-                    "--use-mock-keychain",
-                    "--password-store=basic",
-                ],
-            )
-        except playwright.Error as exc:
-            if not required and (
-                "not found" in str(exc) or "doesn't exist" in str(exc)
-            ):
-                pytest.skip("No local Chromium browser")
-            raise
-        yield browser
-        browser.close()
-
-
-@contextmanager
-def editor(tmp_path, browser, lang, setup=""):
-    root = Path(__file__).resolve().parents[1]
-    path = tmp_path / "orders.yaml"
-    if not path.exists():
-        path.write_bytes((root / "examples/orders.yaml").read_bytes())
-    env = dict(
-        os.environ,
-        HOME=str(tmp_path),
-        PYTHONPATH=str(root),
-        ICEBREWER_CATALOG="local",
-        AWS_CONFIG_FILE=str(tmp_path / "config"),
-        PYICEBERG_HOME=str(tmp_path),
-    )
-    proc = subprocess.Popen(
-        [
-            sys.executable,
-            "-u",
-            "-c",
-            setup + "\nfrom icebrewer.cli import main; main()",
-            "ui",
-            path.name,
-            "--port",
-            "0",
-            "--lang",
-            lang,
-        ],
-        cwd=tmp_path,
-        stdout=subprocess.PIPE,
-        text=True,
-        env=env,
-    )
-    context = browser.new_context(viewport={"width": 1280, "height": 720})
-    page = context.new_page()
-    page.set_default_timeout(20000)
-    try:
-        page.goto(proc.stdout.readline().strip())
-        page.locator(".n:visible, #overview:not([hidden])").first.wait_for()
-        yield page
-    except Exception:
-        if folder := os.environ.get("ICEBREWER_SCREENSHOTS"):
-            # A closed page must not mask the original test failure.
-            with suppress(Exception):
-                page.screenshot(
-                    path=Path(folder) / f"{tmp_path.name}.png", timeout=3000
-                )
-        raise
-    finally:
-        context.close()
-        proc.terminate()
-        proc.wait(timeout=60)
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -345,6 +272,8 @@ def test_focus_click_guard(tmp_path, browser, case, lang):
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_snapshot_selection(tmp_path, browser, lang):
+    from playwright.sync_api import expect
+
     (tmp_path / "orders.yaml").write_text("""collect: {a: orders.csv}
 serve:
   sales.orders: {from: a, mode: upsert, key: id}
@@ -365,15 +294,19 @@ serve:
                 page.locator("#snapshotRows td", has_text="10").wait_for()
         for index in (0, 2, 1, 2, 0):
             page.click(f".sn[data-s='{index}']")
-            assert ("777" in page.inner_text("#ins")) == (index == 2)
-            assert page.locator("#ins .chain").count() == (index == 2)
+            chosen = page.locator("#ins")
+            if index == 2:
+                expect(chosen).to_contain_text("777")
+            else:
+                expect(chosen).not_to_contain_text("777")
+            expect(page.locator("#ins .chain")).to_have_count(int(index == 2))
         with page.expect_download() as download:
             page.click("#exportTable")
         assert "1,10" in download.value.path().read_text()
         page.click("#verify")
         page.click("#closeReport")
         page.click(".sn[data-s='0']")
-        assert "777" not in page.inner_text("#ins")
+        expect(page.locator("#ins")).not_to_contain_text("777")
         page.click("#rb")
         page.locator(".sn.cur[data-s='0']").wait_for()
         page.click(".sn[data-s='2']")
@@ -438,6 +371,8 @@ serve:
     with editor(tmp_path, browser, lang) as page:
         calls = []
         page.on("request", lambda r: calls.append(r.url.split("/")[-1]))
+        later = []  # what was asked once a run had been sent
+        page.on("request", lambda r: "run" in calls and later.append(r))
 
         def stopped(button, focus=False):
             calls.clear()
@@ -452,8 +387,14 @@ serve:
 
         def run(button):
             calls.clear()
-            with page.expect_response("**/run") as response:
-                page.click(button)
+            # After a run the page reads the file again. The read before the
+            # run may still be finishing, so it has to be one sent after it.
+            with page.expect_event(
+                "requestfinished",
+                lambda r: r.url.endswith("/revision") and r in later,
+            ):
+                with page.expect_response("**/run") as response:
+                    page.click(button)
             data = response.value.json()
             assert "error" not in data
             page.locator(".n.ok[data-k=publish]").wait_for()
@@ -465,7 +406,8 @@ serve:
         assert "sales.second" in page.inner_text(".n[data-k=publish]")
         assert run("#go") == "sales.second"
 
-        page.wait_for_function("() => !busy && !checking")
+        page.locator("#go:enabled").wait_for()
+        frames(page)
         path.write_text(path.read_text() + "# external comment\n")
         stopped("#transformOnly")
         # Hold the post-run revision reply while layout changes and focus
@@ -692,22 +634,44 @@ serve:
             page.set_viewport_size({"width": width, "height": 844})
             button = page.locator('#items [data-op="start"]')
             button.wait_for()
-            before = button.bounding_box()
             row = page.locator('#items tr[data-id="orders"]')
             top = row.bounding_box()["y"]
-            page.evaluate("""async () => {
-              const jobs = await request("list");
-              const active = structuredClone(jobs);
-              active[0].last = {status:"running", started:new Date().toISOString(),
-                current:"a".repeat(100), completed:1, total:3};
-              render(active);
-              window.liveBox = document.querySelector('#items tr[data-id="orders"]').getBoundingClientRect().toJSON();
-              render(jobs);
-            }""")
-            assert page.evaluate("window.liveBox.y") == top
+            # A running job's line is as high as any other.
+            reply(
+                page,
+                "**/list",
+                lambda body: body["jobs"][0].update(
+                    last=dict(
+                        status="running",
+                        started=datetime.now(timezone.utc).isoformat(),
+                        current="a" * 100,
+                        completed=1,
+                        total=3,
+                    )
+                ),
+            )
+            list_again(page)
+            row.locator(".state.running").wait_for()
+            assert row.bounding_box()["y"] == top
+            page.unroute("**/list")
+            list_again(page)
+            row.locator(".state.running").wait_for(state="detached")
+            # A run's counts and times change the columns' widths, so the list is
+            # held still: only a click may move the button here.
+            listed = []
+
+            def same(route):
+                if not listed:
+                    listed.append(route.fetch().json())
+                route.fulfill(json=listed[0])
+
+            page.route("**/list", same)
+            list_again(page)
+            before = button.bounding_box()
             for delay in (*delays, 250):
                 once('#items [data-op="start"]', delay, "start")
                 assert button.bounding_box() == before
+            page.unroute("**/list")
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -725,12 +689,17 @@ def test_compact_header_and_dependent_position(tmp_path, browser, lang):
         page.set_viewport_size({"width": 1280, "height": 800})
         first = page.locator(".n[data-k=paid]")
         first.click()
+
+        def place_of_paid():
+            paid = steps(page)["paid"]
+            return paid["x"], paid["y"]
+
         # Fit adjusts the displayed spacing as the graph grows. The input's
         # graph coordinates must stay fixed across that change.
-        original = page.evaluate("[N.paid.x, N.paid.y]")
+        original = place_of_paid()
         page.locator(".lb").nth(1).click()
         page.click("[data-t=join]")
-        assert page.evaluate("[N.paid.x, N.paid.y]") == original
+        assert place_of_paid() == original
         assert page.evaluate("""() => {
           const top = k => parseFloat(document.querySelector('.n[data-k='+k+']').style.top);
           return top('joined') > top('paid') + 46;
@@ -794,7 +763,9 @@ def test_double_click_export_restore_and_delete(tmp_path, browser):
             double("#exportTable")
         assert calls.count("export") == 1
         page.locator(".sn:not(.cur)").first.click()
-        double("#rb")
+        # The page asks for the revision first, so the move goes out later.
+        with page.expect_response("**/rollback"):
+            double("#rb")
         assert calls.count("rollback") == 1
         page.click('a[href="/jobs"]')
         dialogs = []
@@ -1015,10 +986,6 @@ def test_stations(tmp_path, browser, lang):
         page.set_viewport_size({"width": 390, "height": 844})
         page.emulate_media(reduced_motion="reduce")
         assert page.locator(".n .station").count() == 4
-        assert page.evaluate("[12400000,1234567890].map(shortCount)") == [
-            "12,400,000",
-            "1,234,567,890",
-        ]
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.click("#go")
         page.wait_for_selector(".n.running")
@@ -1054,35 +1021,47 @@ def test_stations(tmp_path, browser, lang):
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
+def test_cards_write_large_row_counts(tmp_path, browser, lang):
+    rows = i18n.strings(lang)["rows"]
+    with editor(tmp_path, browser, lang) as page:
+        preview_says(page, {"orders": {"rows": 12400000}, "paid": {"rows": 1234567890}})
+        for key, written in (("orders", "12,400,000"), ("paid", "1,234,567,890")):
+            card = page.locator(f".n[data-k={key}] small span:last-child")
+            assert card.text_content() == written + rows
+
+
+KINDS = ["file", "db", "ice", "split", "embed", "filt", "cols", "union", "join"]
+KINDS += ["agg", "dd", "sql", "chk", "load"]
+
+
+def test_every_kind_has_its_picture_and_a_failed_one(tmp_path, browser):
+    from test_editor_history import JOB, files
+
+    files(tmp_path)
+    (tmp_path / "orders.yaml").write_text(JOB)
+    with editor(tmp_path, browser, "en") as page:
+        found = keys(page)
+        pictures = {
+            key: page.locator(f".n[data-k='{key}'] .station use").get_attribute(
+                "href"
+            )
+            for key in found
+        }
+        assert set(pictures.values()) == {f"#kind-{kind}" for kind in KINDS}
+        preview_says(page, {key: {"status": "failed", "error": "x"} for key in found})
+        art = page.locator("#cv .n .station use")
+        assert art.count() == len(found)
+        assert art.evaluate_all(
+            "all => all.every(a => a.getAttribute('href') === '#kind-error' &&"
+            " a.getBBox().width > 0)"
+        )
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
 def test_station_errors_and_inline_database(tmp_path, browser, lang):
     with editor(tmp_path, browser, lang) as page:
         initial = page.url
         page.set_viewport_size({"width": 390, "height": 844})
-        for step in [
-            "file",
-            "db",
-            "filt",
-            "dd",
-            "join",
-            "union",
-            "agg",
-            "sql",
-            "chk",
-            "split",
-            "embed",
-            "load",
-        ]:
-            assert page.evaluate(
-                """type=>{
-              const item=document.querySelector('.n .station');
-              item.outerHTML=station(type,'failed');
-              const art=document.querySelector('.n .station use');
-              const ref=art.getAttribute('href');
-              return ref==='#kind-error' && art.getBBox().width>0 &&
-                station(type,'new').includes('#kind-'+type)
-            }""",
-                step,
-            )
         page.locator(".lb").first.click()
         page.click("[data-t=db]")
         page.select_option('#ins select[data-c="0"]', "+")
@@ -1131,7 +1110,7 @@ def test_fixed_height_workflow(tmp_path, browser, count):
         page.fill("#findStep", "bined")
         page.press("#findStep", "Enter")
         assert page.is_visible(".n.s[data-k=combined]")
-        assert page.evaluate("z") == 1
+        assert zoom(page) == pytest.approx(1)
         page.keyboard.press("Escape")
         assert page.is_visible("#overview")
         assert page.locator('.cells [aria-pressed="true"]').count() == 1
@@ -1146,31 +1125,62 @@ def test_fixed_height_workflow(tmp_path, browser, count):
             page.click('.cells button:has(use[href="#art-cube"])')
             # The cube can appear before the run ends, while the live panel
             # still stands in for the inspector.
-            page.wait_for_function(
-                "()=>!$('ins').hidden && $('ins').textContent.includes('sales.all_orders')"
-            )
+            page.locator("#ins:visible", has_text="sales.all_orders").wait_for()
             assert page.inner_text("#longest")
         page.click("#switchView")
         assert page.is_visible("#vw")
         if count == 1000:
             page.click("#switchView")
-            page.evaluate("""()=>{
-              clearTimeout(pollTimer);
-              pollRequest?.abort();
-              const steps=Object.fromEntries(Object.keys(N).map((k,i)=>[k,{
-                title:k,status:i<8?"running":"waiting",duration:1
-              }]));
-              liveGraph=graphKey();
-              liveRun={steps,status:"running",duration:1,total:1000,completed:0};
-              paintProgress();
-            }""")
+            running_run(page, running=8, total=1000)
+            page.locator(".cells .running").nth(7).wait_for()
             assert page.locator(".cells .running").count() == 8
             assert page.locator('.workbench use[href="#art-bear"]').count() == 5
             assert "+3 more" in page.inner_text("#overview")
             page.set_viewport_size({"width": 390, "height": 844})
-            page.evaluate("paintProgress()")
+            page.locator("#overview", has_text="+7 more").wait_for()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            assert "+7 more" in page.inner_text("#overview")
+
+
+def running_run(page, running=None, total=None):
+    """The server says that a run is going on, in which the first steps run and
+    the others wait."""
+    asked = []
+
+    def answer(sent):
+        keys = list(sent.request.post_data_json["steps"])
+        asked.append(1)
+        count = len(keys) if running is None else running
+        states = {
+            key: {
+                "title": key,
+                "status": "running" if i < count else "waiting",
+                # Another answer each time, so that the page draws it again.
+                "duration": len(asked),
+            }
+            for i, key in enumerate(keys)
+        }
+        run = dict(
+            run_id="0" * 32, status="running", steps=states, duration=len(asked),
+            total=total or len(keys), completed=0,
+        )
+        sent.fulfill(json=dict(run=run, same_version=True, run_date=None))
+
+    page.route("**/progress", answer)
+
+
+def test_a_running_join_or_union_has_one_bear(tmp_path, browser):
+    (tmp_path / "orders.csv").write_text("id\n1\n")
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {a: orders.csv, b: orders.csv}\n"
+        "transform: {j: {join: [a, b], by: id}, u: {union: [a, b]}}\n"
+        "serve: {qa.j: {from: j, mode: overwrite}, qa.u: {from: u, mode: overwrite}}\n"
+    )
+    with editor(tmp_path, browser, "en") as page:
+        running_run(page)
+        page.locator(".n.running[data-k=u]").wait_for()
+        for key in ("j", "u"):
+            art = page.locator(f'.n.running[data-k={key}] use[href="#art-bear"]')
+            assert art.count() == 1, key
 
 
 _SLOW_JOIN = """
@@ -1186,6 +1196,21 @@ def joining(*args):
     time.sleep(2)
     return transform(*args)
 engine.transform = joining
+"""
+
+
+_HELD = """
+import pathlib
+def until_seen(path, then):
+    def held(*args):
+        for _ in range(1200):
+            if pathlib.Path(path).exists():
+                break
+            time.sleep(0.05)
+        return then(*args)
+    return held
+engine.files.read = until_seen({reading!r}, engine.files.read)
+engine.transform = until_seen({joining!r}, engine.transform)
 """
 
 
@@ -1219,7 +1244,11 @@ def test_partial_run_and_resume_controls(tmp_path, browser, lang):
 
     t = i18n.strings(lang)
     join_project(tmp_path)
-    with editor(tmp_path, browser, lang, _SLOW_JOIN) as page:
+    # The page reads the progress once a second or later, so a slow answer can miss
+    # a state which lasts two seconds. Each holds until it has been seen.
+    reading, joining = tmp_path / "reading-seen", tmp_path / "joining-seen"
+    held = _SLOW_JOIN + _HELD.format(reading=str(reading), joining=str(joining))
+    with editor(tmp_path, browser, lang, held) as page:
         page.set_default_timeout(12000)
         with page.expect_response("**/run") as response:
             page.click("#go")
@@ -1229,12 +1258,14 @@ def test_partial_run_and_resume_controls(tmp_path, browser, lang):
             assert t["waitInputs"].format(ready=0, total=2) in waiting.inner_text()
             page.click(".n[data-k=both]")
             assert all(k in page.inner_text("#live") for k in ("east", "west"))
+            reading.touch()
             page.wait_for_selector(".n.running[data-k=both]")
             # Independent loads may still be running beside this Join.
             assert (
                 page.locator('.n.running[data-k=both] use[href="#art-bear"]').count()
                 == 1
             )
+            joining.touch()
         data = response.value.json()
         assert data["status"] == "partial"
         run_id = data["runs"][0]["run_id"]
@@ -1272,9 +1303,10 @@ def test_resume_refusal_and_restart(tmp_path, browser, lang):
     t = i18n.strings(lang)
     join_project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
-        page.click("#go")
+        with page.expect_response("**/run") as first:
+            page.click("#go")
         page.wait_for_selector("#resumeRun:enabled")
-        run_id = page.evaluate("outcome.run_id")
+        run_id = first.value.json()["runs"][0]["run_id"]
         (tmp_path / "east.csv").write_text("id,amount\n1,20\n")
         with page.expect_response("**/run") as refused:
             page.click("#resumeRun")
@@ -1299,9 +1331,16 @@ def test_resume_refusal_and_restart(tmp_path, browser, lang):
             ("expired", "resumeExpired"),
             ("not_kept", "resumeSize"),
         ]:
-            assert t[key] in page.evaluate(
-                "reason=>resumeReason({available:false,reason})", code
+            reply(
+                page,
+                "**/open",
+                lambda body, code=code: body["runs"][0].update(
+                    resume={"available": False, "reason": code}
+                ),
             )
+            page.reload()
+            page.locator("#resumeReason", has_text=t[key]).wait_for()
+            page.unroute("**/open")
         page.click("#restartRun")
         page.wait_for_selector("#appendConfirm[open]")
         assert not page.is_visible("#preferResume")
@@ -1331,7 +1370,11 @@ def test_parallel_settings(tmp_path, browser, lang):
 def test_job_running_then_partial(tmp_path, browser, lang):
     t = i18n.strings(lang)
     join_project(tmp_path)
-    with editor(tmp_path, browser, lang, _SLOW_JOIN) as page:
+    # The run holds its join until the jobs page has shown it running: a slow
+    # answer can bring that page's list after the run has ended.
+    seen = tmp_path / "running-seen"
+    held = _SLOW_JOIN + _HELD.format(reading=str(tmp_path), joining=str(seen))
+    with editor(tmp_path, browser, lang, held) as page:
         page.click("#go")
         page.wait_for_selector(".n.running")
         listing = page.context.new_page()
@@ -1340,6 +1383,7 @@ def test_job_running_then_partial(tmp_path, browser, lang):
         live = listing.locator('tr[data-id="orders"]')
         live.locator(".state.running").wait_for()
         assert live.locator(".primary").inner_text() == t["view"]
+        seen.touch()
         live.locator(".state.partial").wait_for(timeout=12000)
         assert listing.inner_text(".fix:visible") == t["fixStep"]
         assert listing.inner_text("#attention b") == "1"
@@ -1370,18 +1414,6 @@ def test_station_scale_and_drag(tmp_path, browser):
             node.locator(".out").click()
             page.wait_for_selector('[role="menu"]')
             page.keyboard.press("Escape")
-        for op in ("join", "union"):
-            assert (
-                page.evaluate(
-                    """type=>{
-              const box=document.createElement('div');
-              box.innerHTML=station(type,'running');
-              return box.querySelectorAll('use[href="#art-bear"]').length
-            }""",
-                    op,
-                )
-                == 1
-            )
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -1395,14 +1427,14 @@ def test_restart_ignores_unpublished_append(tmp_path, browser, lang):
     )
     with editor(tmp_path, browser, lang) as page:
         page.set_viewport_size({"width": 1280, "height": 800})
-        initial = page.evaluate("serialize()")
+        initial = page_job(page)
         panel = page.locator("#vw").bounding_box()
         first = page.locator(".n[data-k=east]").bounding_box()
         last = page.locator(".n[data-k=publish]").bounding_box()
         assert last["y"] + last["height"] - first["y"] > panel["height"] * 0.80
         page.set_viewport_size({"width": 1200, "height": 690})
         page.click("#zf")
-        assert page.evaluate("serialize()") == initial
+        assert page_job(page) == initial
         page.click("#go")
         page.wait_for_selector("#restartRun:enabled")
         with page.expect_response("**/run") as response:
@@ -1461,6 +1493,8 @@ serve:
     "entry", ["preview", "transform", "keyboard", "retry", "restart", "refused"]
 )
 def test_append_resume_after_preview(tmp_path, browser, lang, entry):
+    from playwright.sync_api import expect
+
     from icebrewer import storage
 
     (tmp_path / "orders.csv").write_text("id\n1\n2\n")
@@ -1510,7 +1544,8 @@ def test_append_resume_after_preview(tmp_path, browser, lang, entry):
             for control in ("#resumeRun", "#restartRun"):
                 page.wait_for_selector(control + ":enabled")
             expected = "restartRun" if entry == "restart" else "resumeRun"
-            assert page.evaluate("document.activeElement.id") == expected
+            # The dialog gives the focus back to Preview before the page moves it.
+            expect(page.locator("#" + expected)).to_be_focused()
         if entry == "refused":
             (tmp_path / "orders.csv").write_text("id\n1\n2\n3\n")
             with page.expect_response("**/run") as refused:
@@ -1681,19 +1716,22 @@ def test_unsaved_navigation(tmp_path, browser, lang):
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_graph_undo(tmp_path, browser, lang):
     with editor(tmp_path, browser, lang) as page:
-        original = page.evaluate("graphKey()")
+        original = page_job(page)
         page.fill("#nm", "edited")
-        renamed = page.evaluate("graphKey()")
+        renamed = page_job(page)
+        assert renamed != original
         page.click("#del")
+        assert page_job(page) != renamed
         page.click("#undoEdit")
-        assert page.evaluate("graphKey()") == renamed
+        assert page_job(page) == renamed
         page.keyboard.press("Control+z")
-        assert page.evaluate("graphKey()") == original
+        assert page_job(page) == original
         page.keyboard.press("Control+Shift+z")
-        assert page.evaluate("graphKey()") == renamed
-        page.evaluate("add('filt', 410, 340, 'orders')")
-        page.keyboard.press("ControlOrMeta+z")
-        assert page.evaluate("graphKey()") == renamed
+        assert page_job(page) == renamed
+        add_step(page, "filt", "orders")
+        assert page_job(page) != renamed
+        undo(page)
+        assert page_job(page) == renamed
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -1741,28 +1779,45 @@ def test_live_edits(tmp_path, browser, lang):
         page.fill('[data-c="0"]', "amount > 99")
         assert "amount > 99" in page.inner_text(".n.s")
         assert not page.locator(".n.ok,[data-change]").count()
-        page.evaluate("add('sql',430,240,'paid')")
+        add_step(page, "sql", "paid")
         page.fill('[data-c="0"]', "SELECT * FROM paid")
         assert "SELECT * FROM paid" in page.inner_text(".n.s")
         for char in ["x", "가"]:
             page.fill("#nm", char * 120)
             assert page.locator(".n.s").get_attribute("title").startswith(char * 120)
             assert page.evaluate(
-                "document.body.scrollWidth<=innerWidth && ins.scrollWidth<=ins.clientWidth"
+                "document.body.scrollWidth<=innerWidth && "
+                "document.getElementById('ins').scrollWidth<="
+                "document.getElementById('ins').clientWidth"
             )
-        page.evaluate("vw.scrollTop=120;place()")
+        page.evaluate("document.getElementById('vw').scrollTop=120")
+        frames(page)
         assert page.evaluate(
-            "document.querySelector('.lb').getBoundingClientRect().top >= vw.getBoundingClientRect().top"
+            "document.querySelector('.lb').getBoundingClientRect().top >= "
+            "document.getElementById('vw').getBoundingClientRect().top"
         )
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_job_filter(tmp_path, browser, lang):
+    now = datetime.now(timezone.utc)
+    batches = [
+        dict(
+            name=f"Batch {i}",
+            id=f"batch{i}",
+            next=[],
+            last=dict(
+                started=(now - timedelta(seconds=i)).isoformat(),
+                status={10: "success", 3: "partial"}.get(i, "failed"),
+                duration=1,
+            ),
+        )
+        for i in (10, 2, 3)
+    ]
     with editor(tmp_path, browser, lang) as page:
+        reply(page, "**/list", lambda body: body.update(jobs=batches))
         page.click('a[href="/jobs"]')
-        page.wait_for_selector("#items tr")
-        page.evaluate("""render([10,2,3].map(i=>({name:'Batch '+i,id:'batch'+i,next:[],
-          last:{started:new Date(Date.now()-i*1000).toISOString(),status:i===10?'success':i===3?'partial':'failed',duration:1}})))""")
+        page.locator("#items th .title", has_text="Batch 2").wait_for()
         assert page.locator("#items th .title").all_text_contents() == [
             "Batch 2",
             "Batch 3",
@@ -1796,7 +1851,7 @@ def test_no_destination(tmp_path, browser, lang):
         assert "region_17" in page.inner_text(".n.s")
         assert page.evaluate("document.body.scrollWidth<=innerWidth")
         page.fill('[data-c="0"]', "qa.out")
-        page.evaluate("add('filt', 410, 340, 'a')")
+        add_step(page, "filt", "a")
         page.click('[data-f="mode"]')
         page.fill('[data-c="0"]', "id > 0")
         assert page.inner_text("#unused")
@@ -1812,26 +1867,27 @@ def test_raw_receipt_and_zoom(tmp_path, browser, lang):
         "collect: {a: {path: orders.csv, save_raw: raw.orders}}"
     )
     with editor(tmp_path, browser, lang) as page:
-        assert page.evaluate("z") == 1.35
+        assert zoom(page) == pytest.approx(1.35)
         page.click("#go")
         page.locator("#plans").filter(has_text=i18n.strings(lang)["writes"]).wait_for()
         assert "raw.orders" in page.inner_text("#plans")
         assert not page.is_visible("#memoryResult")
         page.locator(".n").first.click()
         page.click("#zi")
-        scale = page.evaluate("z")
-        assert scale > 1.35
+        scale = zoom(page)
+        assert scale > 1.36
         page.set_viewport_size({"width": 1140, "height": 740})
         page.evaluate(
             "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))"
         )
-        assert page.evaluate("z") == scale
+        assert zoom(page) == pytest.approx(scale)
         assert page.evaluate("""() => {
-            const r=document.querySelector('.n').getBoundingClientRect(), b=vw.getBoundingClientRect();
+            const r=document.querySelector('.n').getBoundingClientRect(),
+                  b=document.getElementById('vw').getBoundingClientRect();
             return r.left>=b.left && r.right<=b.right && r.top>=b.top && r.bottom<=b.bottom
         }""")
         page.click("#zf")
-        assert page.evaluate("z") == 1.35
+        assert zoom(page) == pytest.approx(1.35)
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -1944,7 +2000,7 @@ serve:
         assert page.locator('[data-f="k0:1"]').get_attribute("title").startswith(
             "number"
         )
-        page.evaluate("add('filt',420,240,'a')")
+        add_step(page, "filt", "a")
         page.click('[data-f="mode"]')
         page.click("#columnPicker summary")
         page.fill("#columnPicker input", "reg")
@@ -1959,20 +2015,20 @@ def test_insert_one_edge(tmp_path, browser, lang):
         "collect: {a: orders.csv}\nserve: {qa.a: {from: a, mode: overwrite}, qa.b: {from: a, mode: overwrite}}"
     )
     with editor(tmp_path, browser, lang) as page:
-        before = page.evaluate("graphKey()")
+        before = page_job(page)
         page.locator(".pl").first.press("Enter")
         page.click("[data-t=filt]")
         page.click("#applyInsertion")
         page.wait_for_selector("#alert:not(:empty)")
-        assert page.evaluate("serialize().publish.inputs[0]") == "a"
+        assert steps(page)["publish"]["inputs"] == ["a"]
         page.click('[data-f="mode"]')
         page.fill('[data-c="0"]', "id > 0")
         page.click("#applyInsertion")
         page.wait_for_selector("#applyInsertion", state="detached")
-        assert page.evaluate("serialize().publish.inputs[0]") == "filtered"
-        assert page.evaluate("serialize().publish_2.inputs[0]") == "a"
+        assert steps(page)["publish"]["inputs"] == ["filtered"]
+        assert steps(page)["publish_2"]["inputs"] == ["a"]
         page.keyboard.press("Control+z")
-        assert page.evaluate("graphKey()") == before
+        assert page_job(page) == before
         page.locator(".lb").last.click()
         assert page.is_visible('#ins [data-c="0"]')
 
@@ -2001,13 +2057,9 @@ def test_expand_sample(tmp_path, browser, lang):
         assert "string" in page.locator("#wideRows th small").last.get_attribute(
             "title"
         )
-        assert (
-            page.evaluate('sampleType("decimal128(10, 2)")')
-            == t["typeDecimal"] + "(10,2)"
-        )
-        assert page.evaluate('sampleType("date32[day]")') == t["typeDate"]
         assert page.evaluate(
-            'getComputedStyle(drawer).fontFamily===getComputedStyle(document.querySelector(".app")).fontFamily'
+            "getComputedStyle(document.querySelector('#drawer')).fontFamily"
+            "===getComputedStyle(document.querySelector('.app')).fontFamily"
         )
         assert page.evaluate("""()=>{
             const box=document.querySelector("#wideRows");
@@ -2033,7 +2085,7 @@ def test_register_from_file_and_history(tmp_path, browser, lang):
     )
     jobs.run(tmp_path, path)
     with editor(tmp_path, browser, lang) as page:
-        page.evaluate("commands.logs()")
+        command(page, "#more", "logs")
         assert "qa.test" in page.inner_text("#logbody")
         page.click("#logbody button")
         page.wait_for_selector("#logbody table")
@@ -2160,17 +2212,36 @@ serve:
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_review_zoom_space(tmp_path, browser, lang):
+    # The selected card, far to the right and down, where the zoom buttons are.
+    (tmp_path / ".icebrewer").mkdir()
+    (tmp_path / ".icebrewer/orders.yaml.positions.json").write_text(
+        '{"orders": [6, 18], "paid": [6, 250], "verify": [6, 490],'
+        ' "publish": [1100, 710]}'
+    )
     with editor(tmp_path, browser, lang) as page:
+        assert steps(page)["publish"]["x"] == 1100
+        # Zoomed in far enough for the drawing to scroll.
+        for _ in range(12):
+            if zoom(page) >= 1.15:
+                break
+            page.click("#zi")
+        frames(page)
         page.evaluate("""()=>{
-            N[sel].x=1100;N[sel].y=710;autoFit=false;draw();zoom(1.2);
-            const r=cv.querySelector('.n.s').getBoundingClientRect(), c=document.querySelector('.zm').getBoundingClientRect();
-            vw.scrollBy(r.right-c.right,r.bottom-c.bottom);
-            keepVisible();
+            const r=document.querySelector('#cv .n.s').getBoundingClientRect(),
+                  c=document.querySelector('.zm').getBoundingClientRect();
+            document.getElementById('vw').scrollBy(r.right-c.right,r.bottom-c.bottom);
         }""")
-        assert page.evaluate("""()=>{
-            const r=cv.querySelector('.n.s').getBoundingClientRect(),c=document.querySelector('.zm').getBoundingClientRect();
+        frames(page)
+        clear = """()=>{
+            const r=document.querySelector('#cv .n.s').getBoundingClientRect(),
+                  c=document.querySelector('.zm').getBoundingClientRect();
             return r.right<c.left || r.bottom<c.top;
-        }""")
+        }"""
+        assert not page.evaluate(clear), "the card is not under the buttons"
+        # A window which changes size keeps the chosen card in view.
+        page.set_viewport_size({"width": 1279, "height": 720})
+        frames(page)
+        assert page.evaluate(clear)
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -2251,7 +2322,7 @@ def test_review_language_undo(tmp_path, browser, lang):
         old = page.input_value("#nm")
         page.fill("#nm", "dirty switch")
         with page.expect_navigation():
-            page.evaluate("commands.lang()")
+            command(page, "#gear", "lang")
         page.wait_for_selector("#nm")
         assert page.input_value("#nm") == "dirty switch"
         page.keyboard.press("Control+z")
@@ -2268,7 +2339,7 @@ def test_connections_return_draft(tmp_path, browser, lang, how):
         page.click(".n[data-k=paid]")
         page.click("[data-b=cfg]")
         page.fill("#ins textarea", query)
-        key = page.evaluate("graphKey()")
+        key = page_job(page)
         page.click("#gear")
         page.click("#connectionsButton")
         page.wait_for_url("**/connections?back")
@@ -2286,7 +2357,7 @@ def test_connections_return_draft(tmp_path, browser, lang, how):
             assert query not in path.read_text()
             return
         page.wait_for_selector(".n")
-        assert page.evaluate("graphKey()") == key
+        assert page_job(page) == key
         assert page.input_value("#ins textarea") == query
         assert page.is_enabled("#save")
         assert page.evaluate("sessionStorage.getItem(location.href)===null")
@@ -2301,13 +2372,13 @@ def test_connections_return_draft(tmp_path, browser, lang, how):
         # An unrun step opens on its settings; lineage is on the other tab.
         page.click("#ins [data-b=main]")
         page.click("#lineage button")
-        assert page.evaluate("graphKey()") == key
+        assert page_job(page) == key
         page.click('a[href="/jobs"]')
         page.click("#discard")  # unsaved changes now ask
         page.wait_for_url("**/jobs")
         page.go_back()
         page.wait_for_selector(".n")
-        assert page.evaluate("graphKey()") == key
+        assert page_job(page) == key
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -2393,10 +2464,6 @@ def test_rule_repair_focus(tmp_path, browser, lang):
         "collect: {a: orders.csv}\nserve: {qa.out: {from: a, mode: overwrite, check: {min_rows: 6, not_null: [id], values: {id: [1]}, range: {qty: [0,4]}, exists_in: {id: qa.ref.id}}}}"
     )
     with editor(tmp_path, browser, lang) as page:
-        page.evaluate("""()=>{
-          const k=Object.keys(N).find(k=>N[k].t==="chk");
-          S[k]="failed";studio();
-        }""")
         for rule, field in [
             ("unique", "data-c=0"),
             ("min_rows", "data-c=1"),
@@ -2405,13 +2472,41 @@ def test_rule_repair_focus(tmp_path, browser, lang):
             ("range", "data-rule=2"),
             ("exists_in", "data-rule=3"),
         ]:
-            page.evaluate(
-                """rule=>{const n=Object.values(N).find(n=>n.t==="chk");n.record={checks:[{ok:false,rule,columns:[rule==="range"?"qty":"id"]}]}}""",
-                rule,
-            )
+            check = dict(ok=False, rule=rule, columns=["qty" if rule == "range" else "id"])
+            preview_says(page, {"verify": dict(status="failed", checks=[check])})
             page.press("#repair", "Enter")
             attr, idx = field.split("=")
             assert page.locator(f'#ins [{attr}="{idx}"]:focus').count() == 1, rule
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_late_columns_keep_the_typed_box(tmp_path, browser, lang):
+    (tmp_path / "orders.csv").write_text("id,qty\n1,2\n1,3\n")
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {a: orders.csv}\nserve: {qa.out: {from: a, mode: overwrite, check: {min_rows: 6}}}"
+    )
+    with editor(tmp_path, browser, lang) as page:
+        held = []
+        page.route(
+            "**/step_input",
+            lambda route: held.append(route)
+            if route.request.post_data_json.get("mode") == "columns"
+            else route.continue_(),
+        )
+        check = dict(ok=False, rule="unique", columns=["id"])
+        preview_says(page, {"verify": dict(status="failed", checks=[check])})
+        page.press("#repair", "Enter")
+        box = page.locator('#ins input[data-c="0"]')
+        box.press_sequentially("qty")
+        box.press("ArrowLeft")
+        assert held
+        for route in held:
+            route.continue_()
+        # The chip of the typed column is drawn only once the columns are known.
+        page.locator('#ins [data-f="checks:key:0"]').wait_for()
+        assert box.evaluate(
+            "e => [e === document.activeElement, e.value, e.selectionStart]"
+        ) == [True, "qty", 2]
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -2467,18 +2562,15 @@ def test_parallel_receipt(tmp_path, browser, lang):
         page.click("#go")
         # The configured three workers are an upper bound. Memory admission
         # may leave one reader waiting even when all three sources are ready.
-        page.wait_for_function(
-            "() => liveRun && Object.values(liveRun.steps).filter(s => s.status === 'running').length >= 2"
-        )
-        active = page.evaluate(
-            "() => Object.keys(liveRun.steps).filter(k => liveRun.steps[k].status === 'running')"
+        page.locator("#live .step.running").nth(1).wait_for()
+        said, active = page.evaluate(
+            """() => [document.querySelector('#live [role=status]').textContent,
+              [...document.querySelectorAll('#live .step.running span:first-child')]
+                .map(e => e.textContent.replace('● ', ''))]"""
         )
         assert set(active) <= {"online", "store", "app"}
         assert t["planned"] in page.inner_text("#plans")
-        assert page.locator("#live .step.running").count() == len(active)
-        assert page.inner_text("#live [role=status]") == t["liveCurrent"].format(
-            step=", ".join(active)
-        )
+        assert said == t["liveCurrent"].format(step=", ".join(active))
         page.locator("#plans").filter(has_text=t["writes"]).wait_for()
 
 
@@ -2524,6 +2616,7 @@ def test_menu_queued_scroll(tmp_path, browser, lang):
         menu = page.get_by_role("menu")
         # Scroll and open in the same turn, before Chrome delivers the scroll.
         assert page.evaluate("""async () => {
+            const vw = document.getElementById("vw");
             let scrolled = false;
             vw.addEventListener("scroll", () => { scrolled = true; }, {once:true});
             vw.scrollTop += 10;
@@ -2542,7 +2635,7 @@ def test_menu_queued_scroll(tmp_path, browser, lang):
         menu.wait_for(state="detached")
         page.click("#more")
         assert menu.is_visible()
-        page.evaluate("vw.scrollLeft += 10")
+        page.evaluate("document.getElementById('vw').scrollLeft += 10")
         menu.wait_for(state="detached")
         page.click("#gear")
         page.keyboard.press("Escape")
@@ -2603,7 +2696,7 @@ def test_multiple_rules_survive_or_block(tmp_path, browser, lang):
     )
     (tmp_path / "orders.csv").write_text("id,amount\n1,2\n2,\n")
     with editor(tmp_path, browser, lang) as page:
-        page.evaluate('selectStep(Object.keys(N).find(k=>N[k].t==="chk"),true)')
+        open_step(page, "verify", leave=True)
         page.click('[data-f="checks:add"]')
         page.click('[data-f="checks:kind:not_null"]')
         search = page.locator(".checksEdit .sfPop input")
@@ -2616,26 +2709,27 @@ def test_multiple_rules_survive_or_block(tmp_path, browser, lang):
             "id",
         ]
         assert "error" in run.value.json()
-        page.reload()
-        page.wait_for_selector(".n")
-        page.evaluate('selectStep(Object.keys(N).find(k=>N[k].t==="chk"),true)')
-        for kind, arg in [
-            ("values", [1]),
-            ("range", [1, 2]),
-            ("exists_in", "qa.src.id"),
-        ]:
-            # The list opens the rule that is there, so two of a kind for one
-            # column can only come from a restored draft.
-            page.evaluate(
-                """([kind,arg])=>{
-                  const n=Object.values(N).find(n=>n.t==="chk");
-                  const rule={kind,col:"id",arg:[].concat(arg).join(", ")};
-                  n.rules.push(rule,{...rule});
-                  stale();insp();
-                }""",
-                [kind, arg],
-            )
+    from icebrewer import server
+
+    # The list opens the rule that is there, so two of a kind for one column can
+    # only come from a restored draft.
+    for kind, arg in [
+        ("values", [1]),
+        ("range", [1, 2]),
+        ("exists_in", "qa.src.id"),
+    ]:
+        opened = server.request(path, "open", {})
+        check = opened["steps"]["verify"]
+        check["pendingRules"] = [["not_null", check.pop("not_null")]]
+        check["pendingRules"] += [[kind, "id", arg]] * 2
+        for draft in drafts(tmp_path):
+            draft.unlink()
+        drafts_request(tmp_path, path, opened, {"sel": "verify", "tab": "cfg"})
+        with editor(tmp_path, browser, lang) as page:
+            page.locator("#discardDraft").wait_for()
             for button in ("#save", "#verify", "#restartRun"):
+                if button == "#restartRun" and not page.is_visible(button):
+                    continue
                 page.click(button)
                 assert i18n.strings(lang)["duplicateRule"] in page.inner_text("#alert")
             for i in (2, 1):
@@ -2717,7 +2811,7 @@ serve:
         lang,
         "from icebrewer import engine; engine.execute=lambda *a,**kw: None",
     ) as page:
-        page.evaluate('selectStep("verify",true)')
+        open_step(page, "verify", leave=True)
         page.click('[data-f="checks:line:min_rows"]')
         assert page.input_value('[data-c="1"]') == "9007199254740993"
         page.fill("#nm", "Changed")
@@ -2886,10 +2980,6 @@ Path.read_bytes=reading
         page.wait_for_selector(".n.ok[data-k=publish]")
 
 
-def kept(page):
-    page.wait_for_function("() => !!draftRef && !writing && !unconfirmed()")
-
-
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_draft_disk(tmp_path, browser, lang):
     from icebrewer import jobs
@@ -2910,14 +3000,14 @@ def test_draft_disk(tmp_path, browser, lang):
         page.locator("#draftMessage").filter(has_text=t["draftRestored"]).wait_for()
         assert page.input_value("#nm") == "Changed"
         assert not page.inner_text("#st")
-        page.evaluate("undoEdit()")
-        page.wait_for_function("() => !draftRef && !writing")
-        assert not list((tmp_path / ".icebrewer/drafts").glob("*.json"))
+        undo(page)
+        until(page, lambda: not drafts(tmp_path))
         page.fill("#nm", "Save me")
         kept(page)
         with page.expect_response("**/save"):
             page.click("#save")
-        page.wait_for_function("() => !busy && !draftRef")
+        saved(page)
+        until(page, lambda: not drafts(tmp_path))
         assert "Save me" in path.read_text()
         assert not list((tmp_path / ".icebrewer/drafts").glob("*.json"))
         page.fill("#nm", "Discard this")
@@ -2961,12 +3051,12 @@ def test_draft_new(tmp_path, browser, lang):
         page.click('[data-t="sql"]')
         page.fill("#ins textarea", "")
         kept(page)
-        graph = page.evaluate("graphKey()")
+        graph = page_job(page)
         page.click('a[href="/jobs"]')
         page.click("#discard")  # unsaved changes now ask
         page.locator('tr[data-id^="draft:"] th .title').click()
         page.wait_for_selector("#discardDraft")
-        assert page.evaluate("graphKey()") == graph
+        assert page_job(page) == graph
         assert page.input_value("#ins textarea") == ""
         page.click("#save")
         assert not (tmp_path / "brand.yaml").exists()
@@ -3026,8 +3116,25 @@ server.request = delayed
         assert page.input_value("#nm") == "First and last"
 
 
+def drafts_request(root, path, opened, view):
+    """A draft left on the disk of the job as the server opened it."""
+    from icebrewer import drafts
+
+    return drafts.request(
+        root,
+        "draft_put",
+        dict(
+            path=path.name,
+            name="orders",
+            revision=opened["revision"],
+            state={"steps": opened["steps"], **view},
+        ),
+    )
+
+
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_draft_blocked_rule(tmp_path, browser, lang):
+    from icebrewer import server
     from icebrewer.pipeline import parse
 
     path = tmp_path / "orders.yaml"
@@ -3038,14 +3145,18 @@ def test_draft_blocked_rule(tmp_path, browser, lang):
     )
     path.write_text(original)
     (tmp_path / "orders.csv").write_bytes(Path("examples/orders.csv").read_bytes())
+    # The list opens the rule that is there, so two of a kind for one column can
+    # only come from a restored draft.
+    opened = server.request(path, "open", {})
+    check = opened["steps"]["verify"]
+    del check["values"]
+    check["pendingRules"] = [["values", "id", [1, 3]], ["values", "id", [3]]]
+    drafts_request(tmp_path, path, opened, {"sel": "verify", "tab": "cfg"})
     with editor(tmp_path, browser, lang) as page:
-        page.evaluate('selectStep("verify",true)')
-        page.evaluate(
-            """()=>{Object.values(N).find(n=>n.t==="chk").rules
-              .push({kind:"values",col:"id",arg:"3"});stale();insp()}"""
-        )
-        page.click("#save")
+        page.fill("#nm", "Kept")
         kept(page)
+        state = json.loads(drafts(tmp_path)[-1].read_text())["state"]
+        assert len(state["steps"]["verify"]["pendingRules"]) == 2
         page.reload()
         page.click("#save")
         assert path.read_text() == original
@@ -3077,7 +3188,7 @@ def test_draft_failed_save_and_review(tmp_path, browser, lang):
         assert page.input_value("#nm") == "Keep this change"
         assert path.read_bytes().endswith(b"# outside\n")
         page.click("#loadFile")
-        page.wait_for_function("() => !busy && !dirty()")
+        saved(page)
         assert page.input_value("#nm") != "Keep this change"
         assert not list((tmp_path / ".icebrewer/drafts").glob("*.json"))
 
@@ -3157,7 +3268,7 @@ def test_resume_repaired_input(tmp_path, browser, lang, repair):
             # Change the actual step key, not just its display title.
             with page.expect_response("**/save"):
                 page.click("#save")
-            page.wait_for_function("() => !busy && !checking")
+            saved(page)
             path.write_text(path.read_text().replace("paid", "valid"))
             page.reload()
         if repair == "changed":
@@ -3216,16 +3327,17 @@ def test_resume_withdraws_pending_start_over(tmp_path, browser, lang):
         # Saved, so Resume leaves the file and its revision unchanged.
         with page.expect_response("**/save"):
             page.click("#save")
-        page.wait_for_function("() => !busy && !checking")
+        saved(page)
         (tmp_path / "hold").touch()
         with page.expect_request("**/append-risk"):
             page.click("#restartRun")
         with page.expect_response("**/run") as resumed:
             page.click("#resumeRun")
         assert resumed.value.json()["status"] == "success"
-        with page.expect_response("**/append-risk"):
+        with page.expect_response("**/append-risk") as withdrawn:
             (tmp_path / "release").touch()
-        page.wait_for_function("() => !inspectingRisk")
+        withdrawn.value.finished()
+        frames(page)
         assert not page.locator("#appendConfirm[open]").count()
         assert storage.catalog(tmp_path).load_table("qa.a").scan().count() == 2
 
@@ -3253,12 +3365,18 @@ def test_runs_wait_for_inserted_step_check(tmp_path, browser, lang):
         assert resumed.value.json()["runs"][0]["run_id"] == run_id
 
 
-def test_resize_keeps_focus_on_connector(tmp_path, browser):
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_resize_keeps_focus_on_connector(tmp_path, browser, lang):
     failed_append(tmp_path)
-    with editor(tmp_path, browser, "en") as page:
-        page.set_viewport_size({"width": 1440, "height": 1000})
+    with editor(tmp_path, browser, lang) as page:
         connector = page.locator(".pl").first
-        page.wait_for_function("() => !busy && !checking")
+        page.locator("#go:enabled").wait_for()
+        page.set_viewport_size({"width": 1440, "height": 1000})
+        # The page hears of a new size at its next frame. A resize heard late
+        # would be taken for the one below, and then shut the menu.
+        page.evaluate(
+            "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
+        )
         connector.focus()
         before = connector.get_attribute("transform")
         # A taller canvas stretches the rows and redraws every connector.
@@ -3299,7 +3417,7 @@ serve:
         ) as page:
 
             def configure(key):
-                page.evaluate("k=>selectStep(k,true)", key)
+                open_step(page, key, leave=True)
 
             configure("orders")
             page.click('details:has([data-c="1"]) summary')
@@ -3313,7 +3431,6 @@ serve:
             page.fill('[data-c="1"]', "temp")
             configure("j")
             page.click('[data-f="how:inner"]')
-            page.evaluate("flushDraft()")
             kept(page)
             if reload:
                 page.reload()
@@ -3353,9 +3470,8 @@ def test_draft_same_name(tmp_path, browser, lang):
             page.click("[data-t=file]")
             page.fill('[data-c="0"]', "orders.csv")
             page.fill("#nm", name)
-            page.evaluate("flushDraft()")
             kept(page)
-            ids.append(page.evaluate("draftRef.id"))
+            ids.append(drafts(tmp_path)[-1].stem)
             page.click('a[href="/jobs"]')
             page.click("#discard")  # unsaved changes now ask
             page.wait_for_selector('tr[data-id^="draft:"]')
@@ -3366,10 +3482,11 @@ def test_draft_same_name(tmp_path, browser, lang):
             assert not page.is_visible("#conflict")
             assert not page.is_visible("#review")
             assert len(list((tmp_path / ".icebrewer/drafts").glob("*.json"))) == 2 - i
-            with page.expect_response("**/save") as saved:
+            with page.expect_response("**/save") as answered:
                 page.click("#save")
-            assert "error" not in saved.value.json()
-            page.wait_for_function("()=>!busy && !draftRef")
+            assert "error" not in answered.value.json()
+            saved(page)
+            until(page, lambda: len(drafts(tmp_path)) == 1 - i)
             page.click('a[href="/jobs"]')
         assert "First" in (tmp_path / "same.yaml").read_text()
         assert "Second" in (tmp_path / "same-2.yaml").read_text()
@@ -3383,7 +3500,6 @@ def test_draft_name_taken_while_editing(tmp_path, browser, lang):
         page.locator(".lb").first.click()
         page.click("[data-t=file]")
         page.fill('[data-c="0"]', "orders.csv")
-        page.evaluate("flushDraft()")
         kept(page)
         path = tmp_path / "live.yaml"
         path.write_text("collect: {other: other.csv}\n")
@@ -3461,13 +3577,13 @@ def test_draft_object_names(tmp_path, browser, lang):
         page.wait_for_selector("#discardDraft")
         assert page.input_value("#nm") == "hasOwnProperty"
         page.fill("#nm", "Temporary")
-        page.evaluate("undoEdit()")
+        undo(page)
         assert page.input_value("#nm") == "hasOwnProperty"
         with page.expect_response("**/run") as response:
             page.click("#go")
         results = response.value.json()["results"]
         assert results["constructor"]["rows"] == results["__proto__"]["rows"] == 1
-        page.wait_for_function("() => !busy && !checking")
+        page.locator("#go:enabled").wait_for()
         page.click('a[href="/jobs"]')
         page.wait_for_selector('a[href*="job=orders"]')
         assert not errors
@@ -3590,7 +3706,11 @@ Path.open=deny
             page.focus("#nm")
             page.keyboard.press("Home")
         if code == "EIO":
-            page.fill("#nm", "Newer local edit")
+            page.click(".n[data-k=paid]")
+            page.click('#ins [data-b="cfg"]')
+            condition = page.locator("#ins textarea").first
+            first_text = condition.input_value()
+            condition.fill("amount > 5")
         (tmp_path / "restored").touch()
         if code == "EACCES":
             title = page.input_value("#nm")
@@ -3599,27 +3719,36 @@ Path.open=deny
             assert page.evaluate("document.activeElement.selectionStart") == 0
             page.keyboard.type("X")
             assert page.input_value("#nm") == "X" + title
-            page.evaluate("document.activeElement.blur(); undoEdit()")
+            undo(page)
         if code == "EIO":
             page.wait_for_timeout(2300)
-            assert page.input_value("#nm") == "Newer local edit"
+            assert condition.input_value() == "amount > 5"
             assert file.read_bytes() == before
-            page.evaluate("undoEdit()")
-            assert page.evaluate("document.activeElement.id") == "nm"
-            page.locator("#nm").blur()
+            # Nothing is unsaved any more, and the field still has the focus.
+            condition.fill(first_text)
+            page.locator("#saveState.clean").wait_for()
+            assert condition.evaluate("e => e === document.activeElement")
+            condition.blur()
         page.locator("#draftMessage").filter(has_text=t["draftRestored"]).wait_for()
         assert page.input_value("#nm") == "Recovered title"
         assert file.read_bytes() == before
 
 
+def list_again(page):
+    """The jobs page, shown again, asks for its list."""
+    with page.expect_response("**/list") as listed:
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    listed.value.finished()
+    frames(page)
+
+
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_draft_jobs_warning_recovery(tmp_path, browser, lang):
-    from icebrewer import drafts
-
+    drafts_of = drafts
     with editor(tmp_path, browser, lang) as page:
         page.fill("#nm", "Draft for Jobs")
         kept(page)
-        path = drafts.file(tmp_path, page.evaluate("draftRef.id"))
+        (path,) = drafts_of(tmp_path)
         path.chmod(0)
         try:
             page.click('a[href="/jobs"]')
@@ -3632,11 +3761,12 @@ def test_draft_jobs_warning_recovery(tmp_path, browser, lang):
               new MutationObserver(() => notices.push(el.textContent))
                 .observe(el, {childList:true, subtree:true, characterData:true});
             }""")
-            page.evaluate("refresh()")
+            list_again(page)
             assert page.evaluate("notices") == []
         finally:
             path.chmod(0o600)
-        page.evaluate("refresh()")
+        list_again(page)
+        page.wait_for_function("() => notices.length")
         assert warning.inner_text() == ""
         assert page.evaluate("notices") == [""]
 
@@ -3715,9 +3845,9 @@ def test_file_chooser(tmp_path, browser, lang):
         assert page.locator("#csvTypes").is_visible()
 
         # One choice is one undo step.
-        page.evaluate("undoEdit()")
-        assert page.evaluate("Object.values(N).some(n=>n.c[0][1]==='')")
-        page.evaluate("undoEdit(true)")
+        undo(page)
+        assert [s for s in steps(page).values() if s["type"] == "file" and not s.get("path")]
+        undo(page, redo=True)
         page.locator(".n", has_text="목록.csv").click()
         page.click('[data-b="cfg"]')
 
@@ -3766,10 +3896,10 @@ def test_file_chooser(tmp_path, browser, lang):
         page.locator(".chooserItem", has_text="data").click()
         arrive("data")
         page.locator(".chooserItem", has_text="daily[1].csv").click()
-        step = page.evaluate("sel")
-        assert page.evaluate("serialize()[sel].path") == "data/daily[[]1].csv"
+        step = chosen(page)
+        assert steps(page)[step]["path"] == "data/daily[[]1].csv"
         page.click("#del")
-        assert step not in page.evaluate("Object.keys(N)")
+        assert step not in keys(page)
 
         # A pattern that starts with * stays text in the saved YAML.
         (project / "top.csv").write_text("id\n1\n")
@@ -4015,9 +4145,10 @@ def test_large_counts_have_separators(tmp_path, browser, lang):
         check()
         # Ten digits fit on a card without clipping or covering its neighbours.
         assert page.locator(".n").first.evaluate(
-            "e=>{const s=e.querySelector('small span:last-child');"
-            "s.textContent=rowCount(1234567890);"
-            "return s.scrollWidth<=s.clientWidth && e.offsetHeight===84}"
+            "(e,text)=>{const s=e.querySelector('small span:last-child');"
+            "s.textContent=text;"
+            "return s.scrollWidth<=s.clientWidth && e.offsetHeight===84}",
+            "1,234,567,890" + i18n.strings(lang)["rows"],
         )
         page.click("#verify")
         page.locator("#report[open]").wait_for()
@@ -4256,8 +4387,9 @@ def test_insert_after_something_else_is_removed(tmp_path, browser, remove):
         "serve: {qa.b: {from: b, mode: overwrite}, qa.a: {from: a, mode: overwrite}}"
     )
     with editor(tmp_path, browser, "en") as page:
-        line = "E.findIndex(([a, b]) => a === 'a' && b === 'publish_2')"
-        page.locator(f'.pl[data-p="{page.evaluate(line)}"]').press("Enter")
+        before = i18n.strings("en")["beforeStep"].format(name="qa.a")
+        line = page.get_by_role("button", name=before).get_attribute("data-p")
+        page.get_by_role("button", name=before).press("Enter")
         page.click("[data-t=sql]")
         page.fill('#ins [data-c="0"]', "SELECT * FROM a")
         if remove == "other":
@@ -4268,15 +4400,17 @@ def test_insert_after_something_else_is_removed(tmp_path, browser, remove):
             page.click('[data-b="cfg"]')
             page.click("#applyInsertion")
             page.wait_for_selector("#applyInsertion", state="detached")
-            assert page.evaluate("serialize().publish_2.inputs") == ["query"]
+            assert steps(page)["publish_2"]["inputs"] == ["query"]
         else:
             # Without that line there is nothing left to insert into.
-            page.evaluate(f"es = {line}; sel = null; draw()")
+            click_line(page, line)
             page.click("#del")
             page.locator(".n[data-k=query]").click()
             page.click('[data-b="cfg"]')
             assert page.locator("#applyInsertion").count() == 0
-            assert page.evaluate("Object.values(N).every(n => !n.insert)")
+            kept(page)
+            state = json.loads(drafts(tmp_path)[-1].read_text())["state"]
+            assert state["pendingInsert"] == []
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -4400,9 +4534,9 @@ def test_composing_enter_in_the_search_boxes(tmp_path, browser, event):
         search = page.locator('[data-f="addGroup:search"]')
         search.fill("열1")
         composing_enter(search)
-        assert page.evaluate("serialize().s.group_by") == '"열0"'
+        assert steps(page)["s"]["group_by"] == '"열0"'
         search.press("Enter")
-        assert page.evaluate("serialize().s.group_by") != '"열0"'
+        assert steps(page)["s"]["group_by"] != '"열0"'
         # The column search of the tidy step.
         page.locator(".n[data-k=t]").click()
         page.click('[data-b="cfg"]')
@@ -4413,7 +4547,8 @@ def test_composing_enter_in_the_search_boxes(tmp_path, browser, event):
         # The table finder.
         page.locator(".n[data-k=publish]").click()
         page.click('[data-b="cfg"]')
-        page.evaluate("openFinder(sel)")
+        page.click('#tableStep [data-kind="existing"]')
+        page.click("#findTable")
         page.fill("#fdSearch", "qa.새표")
         composing_enter(page.locator("#fdSearch"))
         assert page.locator("#finderDlg[open]").count() == 1
@@ -4423,7 +4558,7 @@ def test_composing_enter_in_the_search_boxes(tmp_path, browser, event):
 def test_a_late_connection_list_keeps_the_typed_form(tmp_path, browser, lang):
     with editor(tmp_path, browser, lang) as page:
         waiting = []
-        page.route("**/connections", waiting.append)
+        page.route("**/connections", lambda route: waiting.append(route))
         page.goto(page.url.split("?")[0].rstrip("/") + "/connections?add")
         page.click("#open")
         page.click("#manual")
@@ -4443,7 +4578,7 @@ def test_a_late_save_leaves_a_newer_connection_form_alone(tmp_path, browser, ans
         page.goto(page.url.split("?")[0].rstrip("/") + "/connections")
         page.locator("#locations section").wait_for()
         waiting = []
-        page.route("**/connections", waiting.append)
+        page.route("**/connections", lambda route: waiting.append(route))
 
         def open_form(name):
             page.click("#open")
@@ -4504,3 +4639,241 @@ def test_a_run_which_loads_no_rows_has_a_history(tmp_path, browser):
         answer = response.value.json()
         assert "history_error" not in answer
         assert answer["history"]["publish"][0]["added"] == 0
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_an_export_failure_stays_with_its_snapshot(tmp_path, browser, lang):
+    from playwright.sync_api import expect
+
+    (tmp_path / "orders.yaml").write_text("""collect: {a: orders.csv}
+serve:
+  sales.orders: {from: a, mode: upsert, key: id}
+""")
+    source = tmp_path / "orders.csv"
+    with editor(tmp_path, browser, lang) as page:
+        page.locator(".n[data-k=publish]").click()
+        for count, amount in enumerate(["10", "99"], 1):
+            source.write_text(f"id,amount\n1,{amount}\n")
+            page.click("#go")
+            expect(page.locator(".sn[data-s]")).to_have_count(count)
+        page.route(
+            "**/export",
+            lambda route: route.fulfill(
+                status=200, content_type="application/json", body='{"error":"disk full"}'
+            ),
+        )
+        page.click("#exportTable")
+        said = page.locator("#exportTable + span")
+        expect(said).to_have_text("disk full")
+        page.click(".sn[data-s='0']")
+        expect(said).to_have_text("")
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_choosing_a_snapshot_again_reads_its_rows_again(tmp_path, browser, lang):
+    (tmp_path / "orders.yaml").write_text("""collect: {a: orders.csv}
+serve:
+  sales.orders: {from: a, mode: upsert, key: id}
+""")
+    source = tmp_path / "orders.csv"
+    with editor(tmp_path, browser, lang) as page:
+        page.locator(".n[data-k=publish]").click()
+        for count, amount in enumerate(["10", "99"], 1):
+            source.write_text(f"id,amount\n1,{amount}\n")
+            page.click("#go")
+            page.locator(".sn[data-s]").nth(count - 1).wait_for()
+        page.route("**/snapshot_rows", lambda route: route.abort())
+        page.click(".sn[data-s='0']")
+        failed = i18n.strings(lang)["snapshotUnavailable"]
+        page.get_by_text(failed).wait_for()
+        page.unroute("**/snapshot_rows")
+        page.click(".sn[data-s='0']")
+        page.locator("#snapshotRows td", has_text="10").wait_for(timeout=5000)
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_one_export_bar_stays_one(tmp_path, browser, lang):
+    from playwright.sync_api import expect
+
+    (tmp_path / "orders.yaml").write_text("""collect: {a: orders.csv}
+serve:
+  sales.orders: {from: a, mode: upsert, key: id}
+""")
+    (tmp_path / "orders.csv").write_text("id,amount\n1,10\n")
+    with editor(tmp_path, browser, lang) as page:
+        page.locator(".n[data-k=publish]").click()
+        page.click("#go")
+        page.locator(".sn[data-s]").wait_for()
+        for _ in range(2):
+            page.click("#verify")
+            page.click("#closeReport")
+            expect(page.locator("#snapshotRows td").first).to_be_visible()
+            expect(page.locator(".exportBar")).to_have_count(1)
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_run_date_question_names_the_job(tmp_path, browser, lang):
+    from playwright.sync_api import expect
+
+    (tmp_path / "orders.yaml").write_text("""name: shop
+collect: {a: orders.csv}
+run_date: {days_ago: 1, timezone: UTC}
+serve:
+  sales.orders: {from: a, mode: overwrite}
+""")
+    (tmp_path / "orders.csv").write_text("id,amount\n1,10\n")
+    with editor(tmp_path, browser, lang) as page:
+        page.click("#go")
+        page.click("#rdRun .rdGo")
+        page.locator(".sn[data-s]").first.wait_for(state="attached")
+        # Opened by its ID, as from the jobs page.
+        page.goto(page.url.split("?")[0].rstrip("/") + "/jobs")
+        page.click("#items a.title")
+        page.locator(".n[data-k=publish]").wait_for()
+        page.click("#go")
+        title = i18n.strings(lang)["rdRunTitle"].replace("{job}", "shop")
+        expect(page.locator("#rdRunTitle")).to_have_text(title)
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_export_of_a_saved_copy_is_new_with_its_snapshot(tmp_path, browser, lang):
+    from playwright.sync_api import expect
+
+    (tmp_path / "orders.yaml").write_text("""collect: {a: {path: orders.csv, save_raw: raw.a}}
+serve:
+  sales.orders: {from: a, mode: overwrite}
+""")
+    source = tmp_path / "orders.csv"
+    source.write_text("id,amount\n1,10\n")
+    with editor(tmp_path, browser, lang) as page:
+        page.click("#go")
+        page.locator(".sn[data-s]").wait_for(state="attached")
+        page.locator(".n[data-k=a]").click()
+        page.route(
+            "**/export",
+            lambda route: route.fulfill(
+                status=200, content_type="application/json", body='{"error":"disk full"}'
+            ),
+        )
+        page.select_option("#exportFormat", "parquet")
+        page.click("#exportTable")
+        said = page.locator("#exportTable + span")
+        expect(said).to_have_text("disk full")
+        source.write_text("id,amount\n1,99\n2,5\n")
+        other = page.context.new_page()
+        other.goto(page.url)
+        other.click("#go")
+        other.locator(".sn[data-s]").nth(1).wait_for(state="attached")
+        expect(said).to_have_text("", timeout=15000)
+        expect(page.locator("#exportFormat")).to_have_value("csv")
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_open_list_of_files_shows_the_new_preview(tmp_path, browser, lang):
+    from playwright.sync_api import expect
+
+    # Two sources read the same files, so each file is listed twice.
+    (tmp_path / "orders.yaml").write_text("""collect:
+  a: {path: data/*.csv, only_new: true}
+  b: {path: data/*.csv, only_new: true}
+transform:
+  u: {union: [a, b]}
+serve:
+  sales.orders: {from: u, mode: append}
+""")
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "x.csv").write_text("id,amount\n1,10\n")
+    (data / "y.csv").write_text("id,amount\n2,20\n")
+    with editor(tmp_path, browser, lang) as page:
+        page.click("#verify")
+        listed = page.locator("#targets details").filter(
+            has_text=i18n.strings(lang)["selectedFiles"]
+        )
+        listed.locator("summary").click()
+        expect(listed.locator("div")).to_have_count(4)
+        (data / "y.csv").unlink()
+        page.click("#closeReport")
+        page.click("#verify")
+        expect(listed.locator("div")).to_have_count(2)
+        # A new preview starts folded.
+        listed.locator("summary").click()
+        assert [Path(x).name for x in listed.locator("div").all_inner_texts()] == ["x.csv"] * 2
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_header_counts_a_run(tmp_path, browser, lang):
+    from playwright.sync_api import expect
+
+    (tmp_path / "orders.yaml").write_text("""collect: {orders: orders.csv}
+transform:
+  all: {from: orders, filter: id > 0}
+serve:
+  sales.orders: {from: all, mode: overwrite}
+""")
+    (tmp_path / "orders.csv").write_text("id,amount\n1,10\n")
+    t = i18n.strings(lang)
+    with editor(tmp_path, browser, lang, _PAUSE_FIRST.replace("sleep(2)", "sleep(4)")) as page:
+        page.click("#go")
+        expect(page.locator("#st")).to_have_text(
+            re.compile(rf"^{t['running']} · \d/\d · \d+{t['sec']}$")
+        )
+        expect(page.locator("#st")).to_have_text(t["completed"], timeout=15000)
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_dialogs_of_the_editor_name_a_silent_server(tmp_path, browser, lang):
+    from playwright.sync_api import expect
+
+    said = i18n.strings(lang)["serverDown"]
+    with editor(tmp_path, browser, lang) as page:
+        page.locator(".lb").first.click()
+        page.click("[data-t=db]")
+        page.select_option('#ins select[data-c="0"]', "+")
+        page.locator("#ins #address").fill("postgresql://reader@localhost/orders")
+        page.locator("#ins #name").click()
+        page.route("**/connections", lambda route: route.abort())
+        page.locator("#ins form #save").click()
+        expect(page.locator("#ins #feedback")).to_contain_text(said)
+        expect(page.locator("#alert")).to_contain_text(said)
+        page.locator("#ins #cancel").click()
+        page.select_option('#ins select[data-c="0"]', "+")
+        expect(page.locator("#ins #notice")).to_contain_text(said)
+
+        page.reload()
+        page.click("#gear")
+        page.get_by_role("menuitem").nth(1).click()
+        expect(page.locator("dialog[open] #memoryFields")).to_be_enabled()
+        page.route("**/memory", lambda route: route.abort())
+        page.locator("dialog[open] #memoryForm").evaluate("form=>form.requestSubmit()")
+        expect(page.locator("#alert")).to_contain_text(said)
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_silent_server_sentence_goes_when_the_next_press_is_answered(
+    tmp_path, browser, lang
+):
+    from playwright.sync_api import expect
+
+    said = i18n.strings(lang)["serverDown"]
+    down = []
+    with editor(tmp_path, browser, lang) as page:
+        page.route(
+            "**/*",
+            lambda route: route.abort()
+            if down and route.request.method == "POST"
+            else route.continue_(),
+        )
+        page.click("#rdChip")
+        page.click("#rdOn")
+        down.append(True)
+        page.select_option("#rdKind", "0")
+        page.click("#rdClose")
+        page.click("#save")
+        expect(page.locator("#alert")).to_contain_text(said)
+        down.clear()
+        page.wait_for_timeout(3500)  # A check by itself does not take it away.
+        expect(page.locator("#alert")).to_contain_text(said)
+        page.click("#go")
+        expect(page.locator("dialog[open]")).to_be_visible()
+        expect(page.locator("#alert")).not_to_contain_text(said)

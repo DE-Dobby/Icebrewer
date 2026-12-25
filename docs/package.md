@@ -6,7 +6,7 @@ Use one YAML file to collect, transform and load data into Apache Iceberg
 without a cluster. Icebrewer runs DataFusion and PyIceberg locally.
 The browser editor and CLI work with the same file.
 
-0.2.0 is an Alpha release. The command line, output formats, editor and behaviour can change
+0.3.0 is an Alpha release. The command line, output formats, editor and behaviour can change
 between 0.x versions, while version 1 YAML stays readable
 ([compatibility](https://github.com/DE-Dobby/Icebrewer/blob/main/docs/maintenance.md)).
 Feedback in [GitHub issues](https://github.com/DE-Dobby/Icebrewer/issues/new/choose) is welcome.

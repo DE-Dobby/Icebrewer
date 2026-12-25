@@ -1,7 +1,7 @@
 """Fitting many long step names must not lay the page out once for each."""
 
 import pytest
-
+from editor_core import frames, zoom
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
 STEPS = 90
@@ -22,14 +22,27 @@ def job(tmp_path):
     (tmp_path / "orders.yaml").write_text("\n".join(lines) + "\n")
 
 
-# What one name after another, the old way, leaves on each card.
-ONE_BY_ONE = """()=>[...cv.querySelectorAll(".n")].map(card=>{
-  const name=N[card.dataset.k].n, b=card.querySelector("b");
-  b.innerHTML=esc(name).replace(/[._]/g,"$&<wbr>");
-  if(name.length>(cv.classList.contains("far")?26:12))fitName(b,name);
-  return b.innerHTML;
-})"""
-NAMES = """()=>[...cv.querySelectorAll(".n b")].map(b=>b.innerHTML)"""
+# The cards whose name is not as fitting it on its own would leave it: it
+# keeps both ends, fits its card, and has lost no more letters than that takes.
+MISFITS = """()=>{
+  const far=document.querySelector("#cv").classList.contains("far");
+  return [...document.querySelectorAll("#cv .n b")].filter(b=>{
+    const shown=b.textContent, full=b.title||shown, [head,tail]=shown.split("…");
+    const wraps=getComputedStyle(b).whiteSpace!=="nowrap";
+    const over=()=>wraps&&b.scrollHeight>b.clientHeight+1||b.scrollWidth>b.clientWidth+1;
+    const chars=Array.from(full), most=Math.min(12,Math.floor(chars.length/2));
+    if(tail===undefined) return chars.length>(far?26:12)&&most>1&&over();
+    const end=Array.from(head).length;
+    if(!full.startsWith(head)||!full.endsWith(tail)||Array.from(tail).length!==end)
+      return true;
+    if(over()) return end>1;
+    if(end>=most) return false;
+    b.textContent=chars.slice(0,end+1).join("")+"…"+chars.slice(-end-1).join("");
+    const fitted=!over();
+    b.textContent=shown;
+    return fitted;
+  }).map(b=>b.textContent);
+}"""
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -46,14 +59,16 @@ def test_names_are_fitted_in_a_few_layouts(tmp_path, browser, lang):  # noqa: F8
             return next(m["value"] for m in metrics if m["name"] == "LayoutCount")
 
         shortened = False
-        for zoom in (1, 0.7, 0.45, 1.6):
-            page.evaluate("z=>{$('overview').hidden=true;zoom(z)}", zoom)
-            before = layouts()
-            page.evaluate("()=>{fitCardNames();document.body.offsetHeight}")
-            # Some for each shortening of the longest name, more of them where
-            # a scrollbar takes room, and not one for each name.
-            assert layouts() - before < LONG / 2, zoom
-            fitted = page.evaluate(NAMES)
-            assert fitted == page.evaluate(ONE_BY_ONE), zoom
-            shortened = shortened or any("…" in name for name in fitted)
+        # Smaller until names are trimmed only to the width, then larger again.
+        for button, times in (("#zo", 3), ("#zo", 3), ("#zi", 9)):
+            for _ in range(times):
+                before = layouts()
+                page.click(button)
+                frames(page)
+                # Some for each shortening of the longest name, more of them
+                # where a scrollbar takes room, and not one for each name.
+                assert layouts() - before < LONG / 2, zoom(page)
+            assert page.evaluate(MISFITS) == [], zoom(page)
+            names = page.locator("#cv .n b").all_text_contents()
+            shortened = shortened or any("…" in name for name in names)
         assert shortened

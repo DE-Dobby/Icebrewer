@@ -1,0 +1,217 @@
+    * { box-sizing: border-box; }
+    body { margin: 0; color: #221d1a; font: 14px/1.45 var(--sans); }
+    html { scrollbar-gutter: stable; }
+    a { text-decoration: none; color: inherit; }
+    button, input { font: inherit; color: inherit; }
+    button { cursor: pointer; background: white; border: 1px solid #ded6d1;
+      padding: 6px 12px; border-radius: 30px; }
+    button:disabled { opacity: .55; cursor: default; }
+    [hidden] { display: none !important; }
+    :focus-visible { outline: 2px solid #bf4106; outline-offset: 2px; }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden;
+      clip-path: inset(50%); white-space: nowrap; }
+    #error { color: #c04411; white-space: pre-line; }
+    #error:empty { display: none; }
+      main { max-width: 1240px; margin: auto; padding: 24px 20px 48px; }
+    #copyNotice { max-width: 1240px; margin: auto; padding: 8px 20px 0; color: #bf4106; overflow-wrap: anywhere; }
+    #copyNotice p { margin: 4px 0; }
+    .heading, form:not([hidden]) { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    main .heading { position: sticky; top: 0; z-index: 20; background: white;
+      margin: -10px 0 4px; padding: 10px 0; min-height: 56px;
+      border-bottom: 1px solid transparent; }
+    main .heading[data-scrolled] { border-bottom-color: #eee6e1; }
+    h1 { font-size: 22px; margin: 0 4px 0 0; }
+    #count { display: contents; }
+    #count button { padding: 4px 12px; font-weight: 500; color: #4d4540; border-color: #e6deda; }
+    #count button b { font-weight: 600; margin-left: 5px; font-variant-numeric: tabular-nums; }
+    #count #attention { color: #b0123f; border-color: #eab6c5; }
+    #count button[aria-pressed=true] { background: #221d1a; border-color: #221d1a; color: white; }
+    #jobSearch { padding: 6px 12px; width: 200px; max-width: 100%;
+      border: 1px solid #ded6d1; border-radius: 8px; }
+    #newJob { margin-left: auto; }
+    #newJob, #submitJob { background: #d4470c; border-color: #d4470c; color: white; font-weight: 600; }
+    form { background: #fff6f0; padding: 16px; border-radius: 12px; margin-bottom: 8px; }
+    form label { flex: 1; min-width: 160px; max-width: 360px; font-weight: 600; }
+    form input { display: block; width: 100%; margin-top: 6px; border: 1px solid #d8c9c2;
+      padding: 9px; border-radius: 8px; }
+    #submitJob { align-self: flex-end; margin-bottom: 3px; }
+    output { width: 100%; overflow-wrap: anywhere; }
+    #draftWarning, #skipped, #error { overflow-wrap: anywhere; }
+
+    .wrap { container-type: inline-size; }
+    table { border-collapse: separate; border-spacing: 0; width: 100%; table-layout: fixed; }
+    col.cState { width: 140px; } col.cTables { width: 17%; } col.cRows { width: 172px; }
+    col.cLast { width: 154px; } col.cHistory { width: 112px; } col.cActions { width: 170px; }
+    table.saved col.cActions { width: 208px; }
+    th, td { text-align: left; padding: 9px 8px; vertical-align: middle; overflow-wrap: anywhere; }
+    thead th { position: sticky; top: var(--bar, 56px); z-index: 10; background: white;
+      font-weight: 500; color: #6d645f; font-size: 13px; padding-block: 7px;
+      border-bottom: 1px solid #e6deda; }
+    tbody th, tbody td { border-bottom: 1px solid #f0ebe8; height: 64px; font-weight: 400; }
+    th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tbody tr:is([data-state=failed],[data-state=partial],[data-state=interrupted]) { background: #fff6f8; }
+    tbody tr[data-state=running] { background: #fffaf6; }
+    small, .sub { color: #6d645f; font-size: 12.5px; display: block; line-height: 18px; }
+    .title { font-weight: 600; font-size: 15px; margin-right: 6px; }
+    th.jobCell { position: relative; }
+    a.title::after { content: ""; position: absolute; inset: 0; }
+    .sub.line { position: relative; z-index: 1; }
+    .title:hover { color: #c04411; text-decoration: underline; }
+    .ident { color: #6d645f; font-size: 12px; }
+    .sub.bad { color: #b0123f; }
+    .sub.line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      font-variant-numeric: tabular-nums; }
+    .draftMark { color: #8a4b00; font-weight: 600; }
+    .note { color: #a33b0b; }
+
+    .state { overflow-wrap: normal; font-weight: 600; display: flex; align-items: center; gap: 7px; }
+    .state i { flex: none; font: 700 11px/1 var(--sans); display: grid; place-items: center;
+      width: 18px; height: 18px; border-radius: 50%; color: white; background: #6d645f; }
+    .success { color: #1f7a45; } .success i { background: #1f7a45; }
+    .failed, .partial, .interrupted { color: #b0123f; }
+    .failed i, .partial i, .interrupted i { background: #b0123f; }
+    .running, .waiting { color: #b43805; } .running i, .waiting i { background: #d4470c; }
+    .notsaved { color: #8a4b00; } .notsaved i { background: #a86a12; }
+    .notrun, .differs { color: #6d645f; }
+    .notrun i { background: white; border: 1.5px dashed #8f8580; }
+    .differs i { background: white; border: 1.5px solid #8f8580; color: #6d645f; }
+
+    .pair { min-height: 40px; display: flex; flex-direction: column; justify-content: center; }
+    .pair + .pair { margin-top: 3px; }
+    /* Both cells start at the same line, whatever follows their tables. */
+    tr.multi :is(td.tables, td.rows) { vertical-align: top; }
+    /* A name reads on the line of its count, above the change. */
+    tr.multi .pair { justify-content: flex-start; line-height: 20px; }
+    tr.multi .pair small { line-height: 18px; }
+    .tname { display: none; }
+    .fold { border: 0; background: none; padding: 0; color: #a33b0b; font-size: 12.5px;
+      text-decoration: underline; text-align: left; }
+    td.rows .fold { display: none; }
+    time { cursor: default; }
+    .duration { min-height: 18px; font-variant-numeric: tabular-nums; }
+
+    .history { display: flex; justify-content: flex-start; height: 24px; }
+    .history > * { width: 13px; height: 24px; display: flex; align-items: center; justify-content: center; }
+    .history a:hover { background: #f3ece8; }
+    .history i { display: block; width: 8px; height: 17px; border-radius: 2px; }
+    .history .none i { height: 3px; background: #ddd5d1; }
+    .history [data-run=success] i { background: #4d9e6d; }
+    .history [data-run=partial] i { border: 1.5px solid #9a5b00;
+      background: linear-gradient(#fff 50%, #c98214 50%); }
+    .history [data-run=failed] i { height: 9px; width: 9px; border-radius: 1px; background: #b0123f; }
+    .history [data-run=interrupted] i { height: 9px; width: 9px; border: 2px solid #b0123f;
+      border-radius: 50%; }
+    .history [data-run=running] i { width: 0; height: 0; border-radius: 0;
+      border-left: 9px solid #d4470c; border-block: 5px solid transparent; }
+
+    td.actions { position: relative; white-space: nowrap; text-align: right; padding-inline: 4px; }
+    .actions .primary, .actions .run { display: inline-block; padding: 5px 13px; font-weight: 600;
+      border: 1px solid #ded6d1; border-radius: 30px; line-height: 20px; vertical-align: middle; }
+    .actions .run.saved { font-size: 13px; padding-inline: 8px; }
+    .actions .primary:not([hidden]) + .run { margin-left: 4px; }
+    .actions .fix { background: #b0123f; border-color: #b0123f; color: white; }
+    .actions .fix:hover { text-decoration: underline; }
+    .actions .primary:not(.fix):hover { color: #ab3600; border-color: #c9bdb6; }
+    .more { min-width: 36px; min-height: 32px; padding: 3px 8px; margin-left: 4px; vertical-align: middle; }
+    .more.none { visibility: hidden; }
+    .menu { position: absolute; right: 4px; top: calc(50% + 18px); z-index: 15; background: white;
+      border: 1px solid #e5dfdd; border-radius: 10px; box-shadow: 0 4px 14px #42221224;
+      padding: 5px; min-width: 190px; text-align: left; }
+    .menu > * { display: block; width: 100%; text-align: left; border: 0; border-radius: 6px;
+      padding: 8px 12px; background: white; }
+    .menu > :hover { background: #fff4ee; }
+    .menu .remove { color: #b0123f; }
+
+    tr.empty td { color: #6d645f; text-align: center; padding: 40px 8px; border: 0; }
+    #startExample, #startSearch { margin-top: 4px; padding: 7px 16px; color: #a8380a; border-color: #e8b8a0; font-weight: 600; }
+    tr.empty .note { margin: 10px 0 0; font-size: 13px; color: #6d645f; }
+    #fileNote { color: #6d645f; margin: 10px 8px; }
+    #tip { position: fixed; z-index: 40; max-width: min(360px, 92vw); background: #221d1a;
+      color: white; font-size: 12.5px; padding: 6px 10px; border-radius: 7px;
+      pointer-events: none; white-space: pre-line; overflow-wrap: anywhere; }
+
+    @container (max-width: 1059px) { .cHistory, .history-col { display: none; } }
+    @container (max-width: 919px) {
+      tr:not([data-state=running]) .duration { display: none; }
+      /* The job column gets the room the others leave empty. */
+      col.cRows { width: 158px; } col.cLast { width: 118px; }
+      col.cActions { width: 124px; } table.saved col.cActions { width: 164px; }
+      .actions .primary, .actions .run { padding-inline: 9px; white-space: normal; max-width: 92px; }
+      th.jobCell { overflow-wrap: break-word; }
+      .ident { display: block; margin: 0; }
+    }
+    @container (max-width: 799px) {
+      .cTables, .tables { display: none; }
+      .tname { display: block; color: #4d4540; font-size: 12.5px; }
+      td.rows .fold { display: inline; }
+      col.cState { width: 134px; } col.cRows { width: 150px; } col.cLast { width: 112px; }
+      col.cActions { width: 132px; } table.saved col.cActions { width: 140px; }
+      .actions .primary, .actions .run { padding-inline: 9px; white-space: normal; max-width: 92px; }
+      .ident { display: block; margin: 0; }
+      /* Two fixed lines, so the step count stays visible and nothing moves. */
+      .sub.line { white-space: normal; height: 36px; display: -webkit-box;
+        -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+    }
+    @container (max-width: 639px) {
+      table, tbody, tbody th, tbody td { display: block; }
+      colgroup { display: none; }
+      thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+      tbody tr { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,auto);
+        grid-template-areas: "state actions" "job job" "rows last";
+        gap: 2px 10px; padding: 10px 4px; border-bottom: 1px solid #eee6e1; }
+      tbody th, tbody td { border: 0; height: auto; padding: 2px 4px; }
+      td.stateCell { grid-area: state; align-self: center; }
+      th.jobCell { grid-area: job; }
+      td.rows { grid-area: rows; text-align: left; }
+      td.last { grid-area: last; text-align: right; }
+      td.actions { grid-area: actions; }
+      td.tables, td.history-col { display: none; }
+      .pair { min-height: 0; }
+      tr:not([data-state=running]) .duration { display: block; }
+      .ident { display: inline; }
+      .actions .primary, .actions .run { max-width: none; }
+      tr.empty { display: block; }
+      #jobSearch { flex: 1; min-width: 120px; }
+    }
+    @media (max-width: 850px) {
+      main .heading { gap: 6px; }
+      #count button { padding: 3px 9px; font-size: 13px; }
+      #jobSearch { flex: 1 1 110px; width: auto; min-width: 110px; }
+    }
+    @media (max-width: 700px) {
+      main { padding: 18px 12px 40px; }
+      main .heading { gap: 6px; }
+      h1 { font-size: 20px; }
+    }
+    @media (max-height: 560px) {
+      main .heading, thead th { position: static; }
+    }
+  /* Title and actions of a scrolling dialog or panel stay above its content.
+   The bar takes over the container's top padding, so nothing shows above it. */
+dialog:has(>[data-bar]), .ins:has(>[data-bar]) {padding-top:0}
+dialog>[data-bar] {--pad:1em;position:sticky;top:0;z-index:5;margin:0 calc(-1*var(--pad));padding:var(--pad) var(--pad) 8px;background:white;border-bottom:1px solid transparent}
+.ins>[data-bar] {position:sticky;top:0;z-index:5;margin:0 -14px 8px;padding:10px 14px 0;background:white;border-bottom:1px solid transparent}
+.ins>[data-bar] .tabs {margin-bottom:0}
+dialog>[data-bar] h3 {margin-bottom:0}
+dialog>[data-bar][data-scrolled], .ins>[data-bar][data-scrolled] {border-bottom-color:#eee6e1}
+.ins>[data-bar][data-scrolled] .tabs {border-bottom-color:transparent}
+@media(max-width:1079px) {.ins>[data-bar] {position:static}}
+#rdRun{width:min(380px,94vw);border:0;border-radius:16px;box-shadow:0 12px 48px #30160633;padding:18px 20px;text-align:left;overflow-wrap:anywhere;font:500 14px/1.45 var(--sans);color:#221d1a}
+#rdRun form{display:block;margin:0;padding:0;border:0;background:none}
+#rdRun::backdrop{background:#27160740}
+#rdRun h3{margin:0 0 12px;font-size:17px}
+#rdRun label{display:block;font-weight:600;margin:0 0 4px}
+#rdRun .rdField{display:flex;align-items:center;gap:8px}
+#rdRun input{flex:1;min-width:0;font:inherit;color:inherit;border:1px solid #d5cbc5;border-radius:8px;padding:7px 10px;background:#fff}
+#rdRun .rdDay{color:#6d645f;white-space:nowrap}
+#rdRun .rdSmall{display:block;margin:5px 0 0;font-size:13px;color:#6d645f}
+#rdRun .rdNote{background:#fff6f1;border-radius:8px;padding:9px 11px;margin:12px 0 0;font-size:13px;color:#5d544f}
+#rdRun .rdNote:empty{display:none}
+#rdRun .rdNote b{color:#221d1a}
+#rdRun .rdButtons{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+#rdRun .rdButtons button{font:600 14px/1.45 var(--sans);border:1px solid #d5cbc5;border-radius:99px;padding:6px 16px;background:#fff;color:inherit;cursor:pointer;white-space:nowrap}
+#rdRun .rdButtons .rdGo{background:#d4470c;border-color:#d4470c;color:#fff}
+#rdRun details{margin-top:14px;font-size:13px;color:#5d544f}
+#rdRun summary{cursor:pointer}
+#rdRun code{display:block;margin-top:6px;padding:8px 10px;border:1px solid #e6deda;border-radius:8px;background:#faf7f5;font:12.5px ui-monospace,Menlo,monospace;user-select:all}
+/*$vite$:1*/

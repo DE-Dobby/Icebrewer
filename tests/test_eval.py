@@ -27,7 +27,7 @@ from icebrewer import (
     storage,
     vectors,
 )
-from test_editor_checks import saved
+from test_editor_checks import sent
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
 TOPICS = ("refund", "delivery", "password", "환불", "배송", "비밀번호")
@@ -632,9 +632,12 @@ def test_the_editor_saves_a_job_with_the_rule(tmp_path, browser, lang):  # noqa:
         "    mode: overwrite\n"
         "    check:\n      search: {questions: questions.csv, top: 2, min: 1}\n"
     )
+    from editor_core import saved
+    from playwright.sync_api import expect
+
     with editor(tmp_path, browser, lang) as page:
         errors = []
-        page.on("pageerror", errors.append)
+        page.on("pageerror", lambda error: errors.append(error))
         page.locator(".n[data-k^=verify]").click()
         page.click('[data-b="cfg"]')
         page.locator(".checks").wait_for()
@@ -643,9 +646,10 @@ def test_the_editor_saves_a_job_with_the_rule(tmp_path, browser, lang):  # noqa:
         page.click('[data-f="checks:add"]')
         page.click('[data-f="checks:kind:min_rows"]')
         page.locator('[data-f="checks:min"]').fill("1")
-        assert saved(page)["min_rows"] == 1
+        assert sent(page)["min_rows"] == 1
         page.keyboard.press("ControlOrMeta+s")
-        page.wait_for_function("()=>!busy && $('save').disabled")
+        saved(page)
+        expect(page.locator("#save")).to_be_disabled()
         assert not errors
     written = pipeline.parse((tmp_path / "orders.yaml").read_text())
     check = written["serve"]["qa.out"]["check"]

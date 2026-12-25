@@ -1,0 +1,169 @@
+{
+ "order": {
+  "draft_put": [
+   "orders",
+   "customers",
+   "paid",
+   "enriched",
+   "by_grade",
+   "publish"
+  ],
+  "save": [
+   "orders",
+   "customers",
+   "paid",
+   "enriched",
+   "by_grade",
+   "publish"
+  ]
+ },
+ "sent": {
+  "draft_put": {
+   "id": "…",
+   "name": "Sales by grade",
+   "path": "orders.yaml",
+   "revision": "…",
+   "state": {
+    "automatic": [],
+    "base": "name: Sales by grade\nafter: [raw]\n\ncollect:\n  orders:\n    table: raw.orders\n\n  customers:\n    table: raw.customers\n\ntransform:\n  paid:\n    from: orders\n    filter: amount > 0\n\n  enriched:\n    join: [paid, customers]\n    by: customer_id\n\n  by_grade:\n    from: enriched\n    group_by: grade\n    metrics:\n      orders: count(*)\n      total: CAST(sum(amount) AS BIGINT)\n\nserve:\n  reports.by_grade:\n    from: by_grade\n    mode: overwrite\n",
+    "pendingInsert": [],
+    "reviewReload": false,
+    "sel": "orders",
+    "steps": {
+     "by_grade": {
+      "group_by": "grade",
+      "inputs": [
+       "enriched"
+      ],
+      "metrics": "orders: count(*)\ntotal: CAST(sum(amount) AS BIGINT)",
+      "name": "by_grade",
+      "type": "aggregate",
+      "x": 800,
+      "y": 376
+     },
+     "customers": {
+      "inputs": [],
+      "name": "raw.customers",
+      "table": "raw.customers",
+      "type": "iceberg",
+      "x": 924,
+      "y": 18
+     },
+     "enriched": {
+      "how": "inner",
+      "inputs": [
+       "paid",
+       "customers"
+      ],
+      "key": "customer_id",
+      "name": "enriched",
+      "type": "join",
+      "x": 800,
+      "y": 256
+     },
+     "orders": {
+      "inputs": [],
+      "name": "Golden",
+      "table": "raw.orders",
+      "type": "iceberg",
+      "x": 676,
+      "y": 18
+     },
+     "paid": {
+      "condition": "amount > 0",
+      "inputs": [
+       "orders"
+      ],
+      "name": "paid",
+      "type": "filter",
+      "x": 800,
+      "y": 136
+     },
+     "publish": {
+      "inputs": [
+       "by_grade"
+      ],
+      "mode": "overwrite",
+      "table": "reports.by_grade",
+      "type": "load",
+      "x": 800,
+      "y": 492
+     }
+    },
+    "tab": "cfg"
+   },
+   "token": "…"
+  },
+  "save": {
+   "draft": {
+    "id": "…",
+    "token": "…"
+   },
+   "job": null,
+   "revision": "…",
+   "run_date": null,
+   "steps": {
+    "by_grade": {
+     "group_by": "grade",
+     "inputs": [
+      "enriched"
+     ],
+     "metrics": "orders: count(*)\ntotal: CAST(sum(amount) AS BIGINT)",
+     "name": "by_grade",
+     "type": "aggregate",
+     "x": 800,
+     "y": 376
+    },
+    "customers": {
+     "inputs": [],
+     "name": "raw.customers",
+     "table": "raw.customers",
+     "type": "iceberg",
+     "x": 924,
+     "y": 18
+    },
+    "enriched": {
+     "how": "inner",
+     "inputs": [
+      "paid",
+      "customers"
+     ],
+     "key": "customer_id",
+     "name": "enriched",
+     "type": "join",
+     "x": 800,
+     "y": 256
+    },
+    "orders": {
+     "inputs": [],
+     "name": "Golden",
+     "table": "raw.orders",
+     "type": "iceberg",
+     "x": 676,
+     "y": 18
+    },
+    "paid": {
+     "condition": "amount > 0",
+     "inputs": [
+      "orders"
+     ],
+     "name": "paid",
+     "type": "filter",
+     "x": 800,
+     "y": 136
+    },
+    "publish": {
+     "inputs": [
+      "by_grade"
+     ],
+     "mode": "overwrite",
+     "table": "reports.by_grade",
+     "type": "load",
+     "x": 800,
+     "y": 492
+    }
+   },
+   "unchanged": false
+  }
+ }
+}

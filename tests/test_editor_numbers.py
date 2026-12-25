@@ -4,8 +4,9 @@ import pytest
 import yaml
 
 from icebrewer import i18n
+from editor_panels import Drafts
 from test_editor_menus import browser, editor  # noqa: F401
-from test_editor_tidy import field, project, stored
+from test_editor_tidy import field, project
 
 JOB = """collect:
   docs: {path: "*.txt"}
@@ -49,7 +50,7 @@ def test_panel_number_says_its_limit(tmp_path, browser, step, index, typed, leas
         assert f"{least} or more" in page.locator("#alert").inner_text()
         assert (tmp_path / "orders.yaml").read_text() == JOB
         box.fill("5")
-        page.wait_for_function("!document.querySelector('#ins [data-number-bad]')")
+        page.wait_for_function("() => !document.querySelector('#ins [data-number-bad]')")
         assert page.locator("#ins .fieldError", has_text="or more").count() == 0
 
 
@@ -57,6 +58,7 @@ def test_panel_number_says_its_limit(tmp_path, browser, step, index, typed, leas
 def test_days_ago_out_of_range_is_not_applied(tmp_path, browser, typed):  # noqa: F811
     (tmp_path / "orders.yaml").write_text(JOB)
     with editor(tmp_path, browser, "en") as page:
+        drafts = Drafts(page)
         page.locator("#rdChip").click()
         page.locator("#rdKind").select_option("n")
         box = page.locator("#rdAgo")
@@ -65,7 +67,7 @@ def test_days_ago_out_of_range_is_not_applied(tmp_path, browser, typed):  # noqa
         page.keyboard.press("Tab")
         assert box.input_value() == typed
         assert "from 0 to 366" in page.locator("#rdAgoLimit").inner_text()
-        assert page.evaluate("runDate.days_ago") == 2
+        assert drafts.state()["run_date"]["days_ago"] == 2
         page.keyboard.press("Escape")
         page.locator("#go").click()
         assert page.locator("#rdPanel").is_visible()
@@ -73,7 +75,7 @@ def test_days_ago_out_of_range_is_not_applied(tmp_path, browser, typed):  # noqa
         box.fill("30")
         box.press("Tab")
         assert page.locator("#rdAgoLimit").is_hidden()
-        assert page.evaluate("runDate.days_ago") == 30
+        assert drafts.state()["run_date"]["days_ago"] == 30
     assert yaml.safe_load((tmp_path / "orders.yaml").read_text())["run_date"]["days_ago"] == 1
 
 
@@ -98,6 +100,7 @@ def test_parallel_number_says_its_limit(tmp_path, browser, lang, said):  # noqa:
 def test_tidy_decimal_size_stays_as_typed(tmp_path, browser, part, typed):  # noqa: F811
     project(tmp_path)
     with editor(tmp_path, browser, "en") as page:
+        drafts = Drafts(page)
         page.locator(".n[data-k=paid]").press("+")
         page.locator(".mn section").first.locator("button").first.press("Enter")
         page.locator("#tidy .tidyRow").first.wait_for()
@@ -107,4 +110,4 @@ def test_tidy_decimal_size_stays_as_typed(tmp_path, browser, part, typed):  # no
         assert box.input_value() == typed
         said = page.locator("#tidy").inner_text()
         assert i18n.strings("en")["tidyBadDecimal"] in said
-        assert stored(page)["columns"]["amount"]["type"].count(typed) == 1
+        assert drafts.step()["columns"]["amount"]["type"].count(typed) == 1

@@ -1,12 +1,16 @@
 """The Filter step's condition rows in the real editor."""
 
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from icebrewer import i18n
 from icebrewer.pipeline import parse
+from editor_core import add_step, steps, undo
+from editor_panels import Drafts
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
 WIDE = "아주 긴 이름을 가진 매출 지역 구분 열 " * 4
@@ -38,16 +42,26 @@ def settings(page, key="paid"):
     page.click('[data-b="cfg"]')
 
 
-def condition(page):
-    return page.evaluate("N[sel].c[0][1]")
+def condition(drafts):
+    return drafts.step()["condition"]
+
+
+def unchanged(page):
+    """The condition where nothing is edited: what Preview would send."""
+    assert page.locator("#save").is_disabled()
+    return steps(page)["paid"]["condition"]
 
 
 def counted(page, lang, kept, total):
     t = i18n.strings(lang)
     name = "condStayOne" if kept == 1 else "condStay"
-    page.locator("#condCount.done b").filter(
-        has_text=t[name].format(kept=kept)
-    ).wait_for()
+    try:
+        page.locator("#condCount.done b").filter(
+            has_text=t[name].format(kept=kept)
+        ).wait_for()
+    except Exception as exc:
+        # What it says instead tells a slow count from a refused one.
+        raise AssertionError(page.inner_text("#condCount")) from exc
     assert t["condGone"].format(gone=total - kept, total=total) in page.inner_text(
         "#condCount"
     )
@@ -71,7 +85,8 @@ def test_new_filter_from_keyboard_to_saved_yaml(tmp_path, browser, lang):  # noq
     t = i18n.strings(lang)
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
-        page.evaluate("add('filt', 410, 340, 'orders')")
+        drafts = Drafts(page)
+        add_step(page, "filt", "orders")
         card = page.locator("#conditions .sfCard")
         card.wait_for()
         assert card.count() == 1
@@ -94,7 +109,7 @@ def test_new_filter_from_keyboard_to_saved_yaml(tmp_path, browser, lang):  # noq
         value.fill("")
         value.press_sequentially("100")
         assert value.evaluate("e=>e===document.activeElement")
-        assert condition(page) == '"amount" > 100'
+        assert condition(drafts) == '"amount" > 100'
         counted(page, lang, 3, 5)
 
         page.click('[data-f="add"]')
@@ -103,7 +118,7 @@ def test_new_filter_from_keyboard_to_saved_yaml(tmp_path, browser, lang):  # noq
         page.fill('[data-f="1:a"]', "2026-12-05")
         counted(page, lang, 2, 5)
         page.click('[data-f="match:any"]')
-        assert condition(page) == (
+        assert condition(drafts) == (
             '"amount" > 100 OR "order_date" < DATE \'2026-12-05\''
         )
         counted(page, lang, 5, 5)
@@ -138,12 +153,13 @@ def test_date_operators_and_typed_separators(tmp_path, browser, lang):  # noqa: 
     t = i18n.strings(lang)
     project(tmp_path, "amount > 0")
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page)
         page.locator('[data-f="0:a"]').fill("1,5")
         page.click("#verify")
         assert t["condNeedWhole"] in page.inner_text("#alert")
         page.locator('[data-f="0:a"]').fill("1,000")
-        assert condition(page) == '"amount" > 1000'
+        assert condition(drafts) == '"amount" > 1000'
         counted(page, lang, 0, 5)
         page.locator('[data-f="0:a"]').fill("0")
 
@@ -164,7 +180,7 @@ def test_date_operators_and_typed_separators(tmp_path, browser, lang):  # noqa: 
         ]
         for op, sign, kept in cases:
             page.select_option(select, op)
-            assert condition(page) == f"\"order_date\" {sign} DATE '2026-12-03'"
+            assert condition(drafts) == f"\"order_date\" {sign} DATE '2026-12-03'"
             counted(page, lang, kept, 5)
         page.select_option(select, "between")
         page.fill('[data-f="0:b"]', "2026-12-04")
@@ -193,22 +209,24 @@ def test_written_sql_is_kept(tmp_path, browser, lang):  # noqa: F811
     project(tmp_path, text)
     with editor(tmp_path, browser, lang) as page:
         original = (tmp_path / "orders.yaml").read_text()
+        drafts = Drafts(page)
         settings(page)
         # Read as rows, but left exactly as written until a row changes.
         page.locator('[data-f="1:a"]').wait_for()
-        assert condition(page) == text and page.locator("#save").is_disabled()
+        assert unchanged(page) == text
         page.click('[data-f="mode"]')
         assert page.input_value('#ins [data-c="0"]') == text
         page.click('[data-f="mode"]')
-        assert condition(page) == text and page.locator("#save").is_disabled()
+        assert unchanged(page) == text
         value = page.locator('[data-f="0:a"]')
         value.fill("200")
-        assert condition(page) == '"amount" > 200 AND "id" < 5'
+        assert condition(drafts) == '"amount" > 200 AND "id" < 5'
         value.fill("100")
-        assert condition(page) == text
+        page.locator("#save:disabled").wait_for()
+        assert unchanged(page) == text
         page.click('[data-f="add"]')
         page.click('[data-f="2:remove"]')
-        assert condition(page) == text and page.locator("#save").is_disabled()
+        assert unchanged(page) == text
 
         # SQL that rows cannot say stays SQL, and says why.
         page.click('[data-f="mode"]')
@@ -217,7 +235,7 @@ def test_written_sql_is_kept(tmp_path, browser, lang):  # noqa: F811
         counted(page, lang, 2, 5)
         page.click('[data-f="mode"]')
         page.locator("#conditions .sfNote").filter(has_text=t["condNotRows"]).wait_for()
-        assert page.is_visible('#ins [data-c="0"]') and condition(page) == other
+        assert page.is_visible('#ins [data-c="0"]') and condition(drafts) == other
         assert not page.locator("#conditions .sfCard").count()
         page.keyboard.press("Escape")
         assert (tmp_path / "orders.yaml").read_text() == original
@@ -233,7 +251,8 @@ def test_value_list_and_empty_rows(tmp_path, browser, lang):  # noqa: F811
         tmp_path, rows=rows + [f"{100 + i},1,2026-12-01,v{i:03}" for i in range(250)]
     )
     with editor(tmp_path, browser, lang) as page:
-        page.evaluate("add('filt', 410, 340, 'orders')")
+        drafts = Drafts(page)
+        add_step(page, "filt", "orders")
         pick_column(page, 0, "region")
         page.select_option('[data-f="0:op"]', "oneof")
         page.click("#verify")
@@ -255,7 +274,7 @@ def test_value_list_and_empty_rows(tmp_path, browser, lang):  # noqa: F811
         search.fill("")
         items.nth(200).wait_for()
         page.locator('[data-f="0:v:empty"]').check()
-        assert condition(page) == (
+        assert condition(drafts) == (
             '("region" IN (\'Seoul\') OR "region" IS NULL OR "region" = \'\')'
         )
         counted(page, lang, 30, 290)
@@ -283,17 +302,17 @@ def test_value_list_and_empty_rows(tmp_path, browser, lang):  # noqa: F811
             return c.measureText(e.selectedOptions[0].text).width<e.clientWidth-30}"""
         )
         page.locator(".sfList input").first.check()
-        assert condition(page) == '("region" NOT IN (\'Seoul\') OR "region" IS NULL)'
+        assert condition(drafts) == '("region" NOT IN (\'Seoul\') OR "region" IS NULL)'
         counted(page, lang, 270, 290)
         page.locator('[data-f="0:v:empty"]').check()
         assert label.inner_text() == t["condNoneofDrops"]
-        assert condition(page) == "\"region\" NOT IN ('Seoul', '')"
+        assert condition(drafts) == "\"region\" NOT IN ('Seoul', '')"
         counted(page, lang, 260, 290)
 
         page.select_option('[data-f="0:op"]', "isnot")
         assert label.inner_text() == t["condIsnot"]
         page.fill('[data-f="0:a"]', "O'Brien")
-        assert condition(page) == "(\"region\" <> 'O''Brien' OR \"region\" IS NULL)"
+        assert condition(drafts) == "(\"region\" <> 'O''Brien' OR \"region\" IS NULL)"
         counted(page, lang, 290, 290)
 
 
@@ -366,21 +385,22 @@ source_schema.local_schema = unknown
 def test_rows_survive_drafts_undo_and_language(tmp_path, browser, lang):  # noqa: F811
     project(tmp_path, "amount > 100")
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page)
         page.locator('[data-f="0:a"]').wait_for()
-        start = page.evaluate("graphKey()")
         page.click('[data-f="add"]')
         pick_column(page, 1, "region")
         page.click('[data-f="match:any"]')
         for _ in range(3):
-            page.evaluate("undoEdit()")
-        assert page.evaluate("graphKey()") == start
+            undo(page)
+        # Back at the saved job, so there is nothing to save.
+        page.locator("#save:disabled").wait_for()
         assert page.locator("#conditions .sfCard").count() == 1
         for _ in range(3):
-            page.evaluate("undoEdit(true)")
+            undo(page, redo=True)
         assert page.locator("#conditions .sfCard").count() == 2
         assert page.get_attribute('[data-f="match:any"]', "aria-pressed") == "true"
-        page.evaluate("flushDraft()")
+        drafts.state()
         page.reload()
         page.locator('[data-f="1:col"]').wait_for()
         assert "region" in page.inner_text('[data-f="1:col"]')
@@ -404,7 +424,7 @@ def test_search_before_columns_arrive(tmp_path, browser, lang):  # noqa: F811
         errors, held = [], []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.route("**/step_input", lambda route: held.append(route))
-        page.evaluate("add('filt', 410, 340, 'orders')")
+        add_step(page, "filt", "orders")
         page.click('[data-f="0:col"]')
         page.fill('[data-f="0:col:search"]', "reg")
         assert i18n.strings(lang)["fieldReading"] in page.inner_text(".sfPop")
@@ -427,14 +447,16 @@ def test_many_long_columns(tmp_path, browser, lang):  # noqa: F811
         "collect: {orders: orders.csv}\nserve: {qa.out: {from: orders, mode: overwrite}}\n"
     )
     with editor(tmp_path, browser, lang) as page:
-        page.evaluate("add('filt', 410, 340, 'orders')")
+        drafts = Drafts(page)
+        add_step(page, "filt", "orders")
         page.click('[data-f="0:col"]')
         options = page.locator(".sfList .sfOption")
         options.nth(199).wait_for()
 
         def fits():
             return page.evaluate(
-                "['ins','conditions'].every(i=>$(i).scrollWidth<=$(i).clientWidth+1)"
+                "['ins','conditions'].map(i=>document.getElementById(i))"
+                ".every(e=>e.scrollWidth<=e.clientWidth+1)"
             )
 
         assert fits()
@@ -444,7 +466,7 @@ def test_many_long_columns(tmp_path, browser, lang):  # noqa: F811
         search.press("ArrowDown")
         page.keyboard.press("ArrowDown")
         page.keyboard.press("Enter")
-        assert page.evaluate("N[sel].build.rows[0].col") == names[1]
+        assert drafts.step()["build"]["rows"][0]["col"] == names[1]
         add = page.locator('[data-f="add"]').bounding_box()["y"]
         page.locator('[data-f="0:op"]').select_option("oneof")
         assert page.locator('[data-f="add"]').bounding_box()["y"] == add
@@ -475,3 +497,84 @@ memory.busy = lambda: Path("running").exists()
         # The count appears by itself once the run has ended.
         (tmp_path / "running").unlink()
         counted(page, lang, 5, 5)
+
+
+def test_cancel_takes_back_the_run_date_a_condition_turned_on(tmp_path, browser):  # noqa: F811
+    project(tmp_path, "order_date = DATE '2026-12-05'")
+    with editor(tmp_path, browser, "en") as page:
+        off = page.inner_text("#rdChip")
+        settings(page)
+        page.select_option('[data-f="0:rel"]', "day")
+        assert page.inner_text("#rdChip") != off
+        page.click("#stepCancel")
+        assert page.inner_text("#rdChip") == off
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_value_list_stays_open_when_the_match_changes(tmp_path, browser, lang):  # noqa: F811
+    project(tmp_path, condition="region IN ('Seoul') AND id > 0")
+    with editor(tmp_path, browser, lang) as page:
+        settings(page)
+        page.click('[data-f="0:values"]')
+        page.locator('[data-f="0:find"]').wait_for()
+        page.click('[data-f="match:any"]')
+        assert page.get_attribute('[data-f="match:any"]', "aria-pressed") == "true"
+        assert page.get_attribute('[data-f="0:values"]', "aria-expanded") == "true"
+        assert page.locator('[data-f="0:find"]').count() == 1
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_value_list_stays_open_when_the_operator_changes(tmp_path, browser, lang):  # noqa: F811
+    project(tmp_path)
+    with editor(tmp_path, browser, lang) as page:
+        add_step(page, "filt", "orders")
+        pick_column(page, 0, "region")
+        page.select_option('[data-f="0:op"]', "oneof")
+        page.click('[data-f="0:values"]')
+        page.locator(".sfList .sfOption").first.wait_for()
+        page.select_option('[data-f="0:op"]', "noneof")
+        assert page.get_attribute('[data-f="0:values"]', "aria-expanded") == "true"
+        assert page.locator(".sfList .sfOption").count()
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_value_search_keeps_the_focus_after_a_run_elsewhere(tmp_path, browser, lang):  # noqa: F811
+    project(tmp_path, condition="region IN ('Seoul')")
+    with editor(tmp_path, browser, lang) as page:
+        settings(page)
+        page.click('[data-f="0:values"]')
+        page.locator(".sfList .sfOption").first.wait_for()
+        page.locator('[data-f="0:find"]:focus').wait_for()
+        # A run in another tab: the values are read again.
+        asked = lambda request: '"values"' in (request.post_data or "")
+        with page.expect_request(asked, timeout=60000):
+            subprocess.run(
+                [sys.executable, "-c", "from icebrewer.cli import main; main()", "run", "orders.yaml"],
+                cwd=tmp_path,
+                env=dict(os.environ, HOME=str(tmp_path), ICEBREWER_CATALOG="local"),
+                check=True,
+                capture_output=True,
+            )
+        page.locator(".sfList .sfOption").first.wait_for()
+        page.keyboard.type("Bu")
+        assert page.input_value('[data-f="0:find"]') == "Bu"
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_condition_is_marked_required_while_the_columns_are_read_again(tmp_path, browser, lang):  # noqa: F811
+    project(tmp_path)
+    with editor(tmp_path, browser, lang) as page:
+        page.route("**/step_input", lambda route: route.fulfill(json={"error": "no input"}))
+        page.route("**/schema", lambda route: route.fulfill(json={"error": "no input"}))
+        add_step(page, "filt", "orders")
+        load = page.locator('#conditions [data-f="load"]')
+        load.wait_for()
+        held = []
+        page.route("**/step_input", lambda route: held.append(route))
+        # Read again: no row is there while the answer is awaited.
+        load.click()
+        load.wait_for(state="detached")
+        mark = page.locator("#ins .reqHead .req")
+        assert mark.is_visible()
+        assert mark.inner_text() == i18n.strings(lang)["requiredMark"]
+        page.unroute_all(behavior="ignoreErrors")

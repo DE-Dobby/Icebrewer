@@ -3,7 +3,9 @@
 import pytest
 
 from icebrewer import drafts, i18n, jobs
-from test_editor_menus import browser, editor  # noqa: F401  (fixture)
+from editor_core import (  # noqa: F401  (browser is a fixture)
+    browser, editor, saved,
+)
 
 # Name, parent, notification, run date, version and comments: what the editor
 # does not show, or shows elsewhere than on a card.
@@ -80,7 +82,7 @@ def test_keeping_my_edits_writes_the_whole_job(tmp_path, browser, how, reload): 
             page.click("#save")
         page.locator("#conflict[open]").wait_for()
         page.click("#keepEdits")
-        page.wait_for_function("() => !busy && !dirty()")
+        saved(page)
         text = path.read_text()
         assert [line for line in KEPT if line not in text] == []
         assert "title: Paid ones" in text

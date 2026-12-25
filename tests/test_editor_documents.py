@@ -4,8 +4,9 @@ import os
 from pathlib import Path
 
 import pytest
+from editor_core import idle
+from editor_panels import press_save
 from test_editor_menus import browser, editor  # noqa: F401 - shared fixture
-from test_editor_table import save
 
 from icebrewer import i18n, jobs
 
@@ -120,8 +121,10 @@ def test_the_documents_of_a_table(tmp_path, browser, lang, width):  # noqa: F811
         assert not switch.is_checked()
         # A job which stops cannot be saved while a document is damaged.
         (tmp_path / "docs/contract.txt").write_text("The contract.")
-        save(page)
+        press_save(page)
+        idle(page)
         assert "unreadable: stop" in (tmp_path / "orders.yaml").read_text()
         switch.check()
-        save(page)
+        press_save(page)
+        idle(page)
         assert "unreadable: skip" in (tmp_path / "orders.yaml").read_text()

@@ -1,0 +1,35 @@
+#rdChip{margin:0!important;font-size:13px;border-radius:99px;white-space:nowrap}
+#rdChip.on{border:0;background:var(--o2);color:var(--od);font-weight:600;padding:2px 11px}
+#rdChip.off{border:0;background:none;color:var(--mu);text-decoration:underline;padding:2px 2px;font-size:12px}
+#rdChip:disabled{opacity:.55}
+#rdPanel{width:min(300px,94vw);margin:0;padding:14px 16px 16px;text-align:left;border:1px solid #e0d6d0;overflow-wrap:anywhere}
+#rdPanel::backdrop{background:transparent}
+#rdPanel h3{margin:0;font-size:16px}
+#rdPanel .rdTop{display:flex;justify-content:space-between;align-items:center;margin:0 0 10px}
+#rdPanel label{display:block;font-weight:600;margin:12px 0 4px}
+#rdPanel :is(select,input[type=number]){width:100%;min-width:0;border:1px solid #d5cbc5;border-radius:8px;padding:7px 9px;background:#fff}
+#rdPanel .rdSwitch{display:flex;justify-content:space-between;align-items:center;margin:0}
+#rdPanel .rdSwitch input{appearance:none;flex:none;width:36px;height:21px;margin:0;padding:3px;border:0;border-radius:20px;background:#999;cursor:pointer}
+#rdPanel .rdSwitch input:checked{background:var(--o)}
+#rdPanel .rdSwitch input:before{content:"";display:block;background:#fff;height:15px;width:15px;border-radius:50%}
+#rdPanel .rdSwitch input:checked:before{margin-left:auto}
+#rdAgoRow{display:flex;align-items:center;gap:8px;margin-top:6px}
+#rdAgoRow[hidden],#rdPanel [hidden]{display:none}
+#rdPanel #rdAgo{width:6em}
+.rdHint{background:var(--o1);border-radius:8px;padding:9px 11px;margin:12px 0 0;font-size:13px;color:#5d544f;overflow-wrap:anywhere}
+.rdHint b{color:var(--tx)}
+#rdOff{margin-top:12px;border:1px solid var(--o3);border-radius:9px;padding:10px 12px;font-size:13px}
+#rdOff ul{margin:6px 0;padding-left:18px}
+#rdOff div{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
+.rdTool{display:grid;gap:6px;margin:6px 0 10px;min-width:0}
+.rdTool .bt{justify-self:start}
+.rdTool .rdHint{margin:0}
+.rdMissing{display:grid;gap:4px;background:var(--o1);border:1px solid #e8590c;border-radius:8px;padding:9px 11px;font-size:13px;overflow-wrap:anywhere}
+.rdMissing ul{margin:0;padding-left:18px}
+.rdTool select{width:100%}
+.rdDays{border-collapse:collapse;font-size:13px;margin:6px 0}
+.app .rdDays :is(td,th){padding:5px 12px 5px 0;border-bottom:1px solid var(--ln);text-align:left;white-space:nowrap;background:none}
+.rdDays th{color:var(--mu);font-weight:500}
+#rdPreview{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0;font-size:13px}
+#rdPreview[hidden]{display:none}
+#rdPreview input{border:1px solid #d5cbc5;border-radius:8px;padding:5px 9px;background:#fff}

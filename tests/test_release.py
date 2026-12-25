@@ -144,7 +144,8 @@ def test_local_page(tmp_path, monkeypatch, capsys, route, env, flags, cookie, ex
                 assert "Max-Age=31536000" in html
             assert f'<script nonce="{nonce}">' in html
             assert 'rel="icon" href="/icebrewer.svg"' in html
-            assert 'src="/icebrewer.svg"' in html
+            # A React page may draw its header from the script it holds.
+            assert re.search(r"""src[=:]["`]/icebrewer\.svg["`]""", html)
             assert "img-src 'self'" in policy
             assert "<script>" not in html
             assert " onclick=" not in html
@@ -410,6 +411,23 @@ def test_the_browser_jobs_together_run_every_browser_test():
     whole = collect("1/1")
     pieces = [test for p in parts for test in collect(f"{p}/{len(parts)}")]
     assert sorted(pieces) == sorted(whole)
+
+
+def test_the_tests_are_collected_without_playwright():
+    """The test jobs of CI install no Playwright: a test file which imports it
+    at the top stops the collection of all of them."""
+    code = (
+        "import sys; sys.modules['playwright'] = None; import pytest; "
+        "sys.exit(pytest.main(['--collect-only', '-q', '-p', 'no:cacheprovider', 'tests']))"
+    )
+    child = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert child.returncode == 0, child.stdout[-4000:] + child.stderr[-4000:]
 
 
 WHEEL = "icebrewer-0.0.0-py3-none-any.whl"

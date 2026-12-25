@@ -1,0 +1,50 @@
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 var(--sans);color:#221d1a}
+section,.actions,.submit{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+a{text-decoration:none;color:inherit}
+main{max-width:1060px;margin:auto;padding:22px}
+h1{font-size:17px;margin:0 0 12px}
+section{padding:10px 0;border-bottom:1px solid #eee6e1;overflow-wrap:anywhere}
+section b{width:16%}
+.detail{flex:1;min-width:110px;color:#655c56}
+.status{font-size:13px;color:#685e56}
+.ok{color:#217350}
+.error{color:#aa3306;overflow-wrap:anywhere}
+.actions{gap:4px}
+button,input,select{font:inherit;border:1px solid #ded6d1;border-radius:7px;background:white;color:inherit;padding:7px 10px}
+button{cursor:pointer;font-weight:600}
+button:disabled{opacity:.55}
+.actions button,.link{color:#87411c;padding:6px;border-color:transparent;font-size:13px}
+button:hover,a:hover{color:#ab3600;text-decoration:underline}
+.primary,.primary:hover{color:white;background:#c84209;border-color:#c84209}
+form{margin-top:18px;background:#fff8f3;border:1px solid #ffc7a6;padding:16px;border-radius:12px}
+input:not([type=checkbox]),select{width:100%;min-width:0}
+.grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));align-items:end;margin-top:10px}
+.submit{margin:8px 0;gap:10px;align-items:end}
+.submit label{flex:1;min-width:160px}
+label,small{font-size:13px;color:#655c56}
+label input,label select{display:block;color:#221d1a;font-size:14px}
+#tls{display:inline}
+#open,#back{margin:12px 0}
+main:not(.inline)>h1{font-size:24px;margin:10px 0 16px}
+main:not(.inline)>b{display:block;border-top:1px solid #eee6e1;padding-top:14px}
+#open.primary{background:transparent;color:#b83b07;border:none;padding-left:0}
+main:not(.inline)>section{border-top:1px solid #eee6e1;border-bottom:none;padding:18px 0}
+#locations section{padding:0}
+#feedback:empty,#notice:empty{display:none}
+[hidden]{display:none!important}
+@media(max-width:650px){
+ main{padding:12px}
+ section b{width:auto}
+ .detail{flex-basis:54%}
+ .actions{width:100%}
+ button,.actions button{min-height:40px}
+ .submit label{flex-basis:100%}
+}
+#parallelSettings :is(input,select){width:auto;max-width:9em}
+#locations{flex:1;min-width:190px}#locations section{border:none}
+#locations b{width:auto}
+.inline .outside,.inline #items,.inline #open{display:none}
+.inline,.inline form{margin:0;padding:0;border:0;background:white}
+.inline .grid,.inline .submit{display:grid;grid-template-columns:1fr}
+.inline button{min-height:36px}

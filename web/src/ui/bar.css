@@ -1,0 +1,10 @@
+/* Title and actions of a scrolling dialog or panel stay above its content.
+   The bar takes over the container's top padding, so nothing shows above it. */
+dialog:has(>[data-bar]), .ins:has(>[data-bar]) {padding-top:0}
+dialog>[data-bar] {--pad:1em;position:sticky;top:0;z-index:5;margin:0 calc(-1*var(--pad));padding:var(--pad) var(--pad) 8px;background:white;border-bottom:1px solid transparent}
+.ins>[data-bar] {position:sticky;top:0;z-index:5;margin:0 -14px 8px;padding:10px 14px 0;background:white;border-bottom:1px solid transparent}
+.ins>[data-bar] .tabs {margin-bottom:0}
+dialog>[data-bar] h3 {margin-bottom:0}
+dialog>[data-bar][data-scrolled], .ins>[data-bar][data-scrolled] {border-bottom-color:#eee6e1}
+.ins>[data-bar][data-scrolled] .tabs {border-bottom-color:transparent}
+@media(max-width:1079px) {.ins>[data-bar] {position:static}}

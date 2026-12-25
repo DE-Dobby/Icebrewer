@@ -1,5 +1,7 @@
 """Keeping a right answer on a result card, and making a check of the list."""
 
+from editor_core import open_step
+from editor_panels import Drafts, open_search
 from test_editor_menus import browser, editor  # noqa: F401 - shared fixture
 from test_editor_rag import JOB
 
@@ -17,9 +19,18 @@ evaluation.trial = lambda *args: {'total': 1, 'found': 1, 'top': 3, 'failed': []
 def test_keep_take_back_and_make_the_check(tmp_path, browser):  # noqa: F811
     (tmp_path / "orders.yaml").write_text(JOB, encoding="utf-8")
     listed = tmp_path / "questions.csv"
-    with editor(tmp_path, browser, "ko", STAND_IN) as page:
-        page.evaluate("selectStep(Object.keys(N).find(k=>N[k].t==='load'))")
-        page.click('#ins [data-b="search"]')
+    missed = tmp_path / "miss"
+    # A later try misses one, so that what was missed is listed.
+    stand_in = STAND_IN + (
+        "import os\n"
+        f"evaluation.trial = lambda *args: ({{'total': 2, 'found': 1, 'top': 3, 'failed': [\n"
+        "    {'question': 'q', 'documents': ['a.md'], 'instead': ['b.md']}]}\n"
+        f"    if os.path.exists({str(missed)!r}) else\n"
+        "    {'total': 1, 'found': 1, 'top': 3, 'failed': []})\n"
+    )
+    with editor(tmp_path, browser, "ko", stand_in) as page:
+        drafts = Drafts(page)
+        open_search(page)
         page.fill("#searchForm input", "refund?")
         page.click("#searchForm button")
         keep = page.locator("#hits .keepRight")
@@ -44,15 +55,18 @@ def test_keep_take_back_and_make_the_check(tmp_path, browser):  # noqa: F811
         page.click("#keptMake")
         page.locator(".checksBar").wait_for()
         rule = dict(questions="questions.csv", top=3, min=1)
-        assert page.evaluate(
-            "()=>Object.values(serialize()).find(s=>s.type==='check').search"
-        ) == rule
+        assert drafts.of("check")["search"] == rule
         page.get_by_text("questions.csv에 질문 1개가 있어요").wait_for()
 
-        failed = """()=>checksSearchResult({total:2,found:1,failed:[
-          {question:"q",documents:["a.md"],instead:["b.md"]}]},{min:2},"t")
-          .map(e=>e.className)"""
-        assert page.evaluate(failed) == [
+        missed.touch()
+        page.locator('#ins [data-f="checks:found"]').fill("2")
+        page.locator('#ins [data-f="checks:trySearch"]:enabled').click()
+        page.locator(".checksMissed li").wait_for()
+        shown = page.locator(".checksScore").evaluate(
+            "e=>{const found=[];for(;e&&found.length<4;e=e.nextElementSibling)"
+            "found.push(e.className);return found}"
+        )
+        assert shown == [
             "checksScore fail",
             "checksBar",
             "sfNote checksHint",
@@ -68,8 +82,9 @@ retrieval.search = lambda cat, table, question: [] if question == 'none' else [
     for n, path in enumerate(['a.md', 'b.md', 'b.md'], 1)]
 """
 CARDS = """()=>[1,2,3].map(n=>{
-  const card=$("hits").querySelector(`.hit[data-n="${n}"]`);
-  return [card===$("hits").children[n-1],
+  const hits=document.getElementById("hits");
+  const card=hits.querySelector(`.hit[data-n="${n}"]`);
+  return [card===hits.children[n-1],
     card.querySelector(".hitFoot span").textContent];
 })"""
 
@@ -82,8 +97,7 @@ def test_cards_say_what_is_kept_and_numbers_find_their_card(
     listed = tmp_path / "questions.csv"
     listed.write_text("question,document\nrefund?,b.md\n", encoding="utf-8")
     with editor(tmp_path, browser, "en", TWO_PIECES) as page:
-        page.evaluate("selectStep(Object.keys(N).find(k=>N[k].t==='load'))")
-        page.click('#ins [data-b="search"]')
+        open_search(page)
 
         def ask(question):
             page.fill("#searchForm input", question)
@@ -112,8 +126,7 @@ def test_the_parts_list_follows_the_path(tmp_path, browser):  # noqa: F811
     (tmp_path / "docs/a.md").write_text("one", encoding="utf-8")
     (tmp_path / "docs/b.txt").write_text("two", encoding="utf-8")
     with editor(tmp_path, browser, "en") as page:
-        page.evaluate("selectStep('docs',true)")
-        page.click('#ins [data-b="cfg"]')
+        open_step(page, "docs")
         names = page.locator(".ptRow b")
         names.get_by_text("a.md").wait_for()
         path = page.locator('#ins input[data-c="0"]')

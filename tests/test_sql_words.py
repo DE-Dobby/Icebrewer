@@ -44,8 +44,8 @@ FORMS = (
 
 
 def test_every_word_which_needs_quotes_is_listed():
-    page = Path(__file__).resolve().parents[1] / "icebrewer/step-fields.html"
-    found = re.search(r'const sqlWords=new Set\("([^"]*)"', page.read_text())
+    page = Path(__file__).resolve().parents[1] / "web/src/core/values.ts"
+    found = re.search(r'const sqlWords = new Set\("([^"]*)"', page.read_text())
     listed = set(found[1].split())
     context = SessionContext()
 

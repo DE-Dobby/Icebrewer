@@ -1,0 +1,16 @@
+.docCard{border:1px solid var(--ln);border-radius:12px;background:#fff;padding:10px 12px;margin:10px 0}
+.docCard h3{margin:0 0 6px;font-size:15px}
+.docCounts{display:flex;gap:6px;flex-wrap:wrap}
+.app .docCounts button,.docState{border:0;border-radius:20px;padding:3px 10px;font-size:12px;font-weight:700;white-space:nowrap}
+.app .docCounts button[aria-pressed=true]{box-shadow:inset 0 0 0 2px currentColor}
+.docCard [data-state=new]{background:#e6f4ea;color:#1d6b35}
+.docCard [data-state=changed]{background:#e6f0fb;color:#1f5693}
+.docCard [data-state=same]{background:#f2efec;color:#57514c}
+.docCard [data-state=removed]{background:#fdf0e2;color:#8a4b0c}
+.docCard [data-state=unreadable]{background:#fce8ee;color:#a1103c}
+.docCard ul{list-style:none;margin:8px 0 0;padding:0;max-height:340px;overflow:auto}
+.docCard li,.docFold{display:flex;gap:10px;align-items:center;border-top:1px solid var(--ln);padding:7px 0}
+.docCard li>div,.docFold>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.docCard li small{display:block;color:var(--mu);font-size:12px}
+.docCard li small.docWhy{color:#a1103c}
+.docCard>p{margin:6px 0 0;font-size:12px;color:var(--mu)}

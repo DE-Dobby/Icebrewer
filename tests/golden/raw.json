@@ -1,0 +1,119 @@
+{
+ "order": {
+  "draft_put": [
+   "orders",
+   "customers",
+   "publish",
+   "publish_2"
+  ],
+  "save": [
+   "orders",
+   "customers",
+   "publish",
+   "publish_2"
+  ]
+ },
+ "sent": {
+  "draft_put": {
+   "id": "…",
+   "name": "Raw orders and customers",
+   "path": "orders.yaml",
+   "revision": "…",
+   "state": {
+    "automatic": [],
+    "base": "name: Raw orders and customers\n\ncollect:\n  orders: daily_orders.csv\n\n  customers: customers.csv\n\nserve:\n  raw.orders:\n    from: orders\n    mode: overwrite\n\n  raw.customers:\n    from: customers\n    mode: overwrite\n",
+    "pendingInsert": [],
+    "reviewReload": false,
+    "sel": "orders",
+    "steps": {
+     "customers": {
+      "inputs": [],
+      "name": "customers",
+      "path": "customers.csv",
+      "type": "file",
+      "x": 924,
+      "y": 18
+     },
+     "orders": {
+      "inputs": [],
+      "name": "Golden",
+      "path": "daily_orders.csv",
+      "type": "file",
+      "x": 676,
+      "y": 18
+     },
+     "publish": {
+      "inputs": [
+       "orders"
+      ],
+      "mode": "overwrite",
+      "table": "raw.orders",
+      "type": "load",
+      "x": 676,
+      "y": 256
+     },
+     "publish_2": {
+      "inputs": [
+       "customers"
+      ],
+      "mode": "overwrite",
+      "table": "raw.customers",
+      "type": "load",
+      "x": 924,
+      "y": 256
+     }
+    },
+    "tab": "cfg"
+   },
+   "token": "…"
+  },
+  "save": {
+   "draft": {
+    "id": "…",
+    "token": "…"
+   },
+   "job": null,
+   "revision": "…",
+   "run_date": null,
+   "steps": {
+    "customers": {
+     "inputs": [],
+     "name": "customers",
+     "path": "customers.csv",
+     "type": "file",
+     "x": 924,
+     "y": 18
+    },
+    "orders": {
+     "inputs": [],
+     "name": "Golden",
+     "path": "daily_orders.csv",
+     "type": "file",
+     "x": 676,
+     "y": 18
+    },
+    "publish": {
+     "inputs": [
+      "orders"
+     ],
+     "mode": "overwrite",
+     "table": "raw.orders",
+     "type": "load",
+     "x": 676,
+     "y": 256
+    },
+    "publish_2": {
+     "inputs": [
+      "customers"
+     ],
+     "mode": "overwrite",
+     "table": "raw.customers",
+     "type": "load",
+     "x": 924,
+     "y": 256
+    }
+   },
+   "unchanged": false
+  }
+ }
+}

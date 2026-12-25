@@ -60,7 +60,7 @@ context. Review the stage names, wheel mount and LICENSE copy when changing
 that file.
 
 1. Update `project.version` in `pyproject.toml`. Give the matching CHANGELOG
-   section a heading like `## 0.2.0 (YYYY-MM-DD)` with the actual release
+   section a heading like `## 0.3.0 (YYYY-MM-DD)` with the actual release
    date. Remove `(unreleased)` and review the text through the next level-two
    heading. This becomes the GitHub release description.
 2. Merge to main and wait for CI on that commit, including Docker checks.
@@ -74,7 +74,7 @@ that file.
    notes before tagging.
 
    ```sh
-   version=0.2.0
+   version=0.3.0
    GITHUB_REF_NAME="v$version" python .github/release.py
    cat notes.md
    rm notes.md

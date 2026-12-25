@@ -42,6 +42,29 @@ CI runs them in three parts, `1/3` to `3/3`.
 
 Docker tests for MySQL and Polaris are [opt-in](docs/live-checks.md).
 
+## The pages
+
+The editor, the Jobs list and Connections are written in TypeScript and React
+under `web/src`. The built scripts and styles in `icebrewer/web/` are committed,
+so installing Icebrewer and building its image need no Node. To change a page,
+use the Node version in `web/.nvmrc` and run
+
+```sh
+cd web
+npm ci --ignore-scripts
+npm run check   # types
+npm test        # logic tests
+npm run build   # writes icebrewer/web/
+```
+
+Never edit `icebrewer/web/` by hand, and resolve a conflict there by building
+again. The server reads the built files each time it serves a page, so reload
+the page after a build. `npm run watch` builds on every change.
+
+CI runs these four commands, `npm audit --audit-level=high` and
+`npm audit signatures`. On main it also fails when `icebrewer/web/` differs
+from what the sources build. A pull request need not commit the built files.
+
 ## Where things are
 
 All modules are in `icebrewer/`.
@@ -49,7 +72,7 @@ All modules are in `icebrewer/`.
 | Area | Files |
 | --- | --- |
 | Commands and local editor server | `cli.py`, `server.py` |
-| Editor pages and strings | `*.html`, `en.json`, `ko.json` |
+| Editor pages and strings | `web/src`, `*.html`, `en.json`, `ko.json` |
 | YAML, transforms and checks | `pipeline.py`, `engine.py`, `safe_sql.py`, `integrity.py`, `upsert.py` |
 | Sources | `formats.py`, `files.py`, `database.py`, `s3.py`, `documents.py` |
 | Runs, history and resume | `jobs.py`, `raw.py`, `resume.py`, `memory.py` |

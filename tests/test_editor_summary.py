@@ -7,6 +7,8 @@ import pytest
 
 from icebrewer import i18n
 from icebrewer.pipeline import parse
+from editor_core import add_step, saved as core_saved, step, take_option
+from editor_panels import Drafts, switch_language
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
 LONG = "아주 긴 이름을 가진 매출 지역 구분 열 " * 3 + '"quoted"'
@@ -51,18 +53,15 @@ def pick(page, opener, column):
     """Keyboard only: open a column list, search and take the first match."""
     field(page, opener).press("Enter")
     search = page.locator(f'[data-f="{opener}:search"]:focus')
-    search.fill(column)
-    search.press("Enter")
-
-
-def step(page):
-    return page.evaluate("serialize().step")
+    take_option(search, column)
 
 
 def saved(page, tmp_path, key="step"):
     with page.expect_response("**/save") as response:
         page.click("#save")
     assert response.value.ok
+    # The panel takes no key until the page has taken in the answer.
+    core_saved(page)
     return parse((tmp_path / "orders.yaml").read_text())["transform"][key]
 
 
@@ -89,6 +88,7 @@ def test_text_job_opens_as_rows_and_is_not_rewritten(tmp_path, browser, lang):  
     project(tmp_path, AGG)
     before = (tmp_path / "orders.yaml").read_text()
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page)
         assert field(page, "g0").inner_text() == "region"
         assert field(page, "c0:fn").input_value() == "sum"
@@ -99,7 +99,7 @@ def test_text_job_opens_as_rows_and_is_not_rewritten(tmp_path, browser, lang):  
         assert page.locator("#save").is_disabled()
         # A change and its return keep the text as it was written.
         field(page, "c0:fn").select_option("avg")
-        assert step(page)["metrics"].startswith("total: avg(amount)")
+        assert drafts.step("step")["metrics"].startswith("total: avg(amount)")
         assert page.locator("#save").is_enabled()
         field(page, "c0:fn").select_option("sum")
         assert page.locator("#save").is_disabled()
@@ -164,21 +164,22 @@ def test_written_sql_is_kept(tmp_path, browser, lang):  # noqa: F811
     )
     before = (tmp_path / "orders.yaml").read_text()
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page)
         assert page.locator("#ins .fs input:visible").input_value() == "upper(region)"
         assert field(page, "c0:expr").input_value() == "sum(amount * 2)"
         assert page.locator("#save").is_disabled()
         field(page, "c0:expr").fill("sum(amount * 3)")
-        assert step(page)["group_by"] == "upper(region)"
+        assert drafts.step("step")["group_by"] == "upper(region)"
         field(page, "c0:mode").press("Enter")
         assert field(page, "c0:expr").input_value() == "sum(amount * 3)"
         assert t["summaryNotList"] in page.inner_text("#summaryStep")
         field(page, "addCalc").press("Enter")
         field(page, "c1:fn").select_option("count")
-        assert step(page)["group_by"] == "upper(region)"
+        assert drafts.step("step")["group_by"] == "upper(region)"
         page.locator("#ins .fs input:visible").fill("lower(region)")
         page.locator("#ins .fs input:visible").blur()
-        assert step(page)["group_by"] == "lower(region)"
+        assert drafts.step("step")["group_by"] == "lower(region)"
         assert field(page, "c1:fn").input_value() == "count"
         page.locator("#ins .fs input:visible").fill("upper(region)")
         page.locator("#ins .fs input:visible").blur()
@@ -194,6 +195,7 @@ def test_remove_duplicates(tmp_path, browser, lang):  # noqa: F811
     project(tmp_path, DEDUPE)
     before = (tmp_path / "orders.yaml").read_text()
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page)
         assert field(page, "keep:any").is_checked()
         effect(page, t["summaryStay"].format(rows=3))
@@ -209,18 +211,18 @@ def test_remove_duplicates(tmp_path, browser, lang):  # noqa: F811
         field(page, "keep:latest").press("Space")
         # The only date column is chosen already.
         assert "order_date" in field(page, "by").inner_text()
-        assert step(page)["keep"] == {"latest": "order_date"}
+        assert drafts.step("step")["keep"] == {"latest": "order_date"}
         kept = page.locator("#stepEffect tr.kept")
         kept.filter(has_text="2026-02-05").wait_for()
         assert t["summaryStays"] in kept.inner_text()
         pick(page, "addKey", "region")
-        assert step(page)["key"] == ["order_id", "region"]
+        assert drafts.step("step")["key"] == ["order_id", "region"]
         field(page, "keep:oldest").press("Space")
         kept.filter(has_text="2026-01-05").wait_for()
         page.keyboard.press("ControlOrMeta+z")
-        assert step(page)["keep"] == {"latest": "order_date"}
+        assert drafts.step("step")["keep"] == {"latest": "order_date"}
         page.keyboard.press("ControlOrMeta+Shift+z")
-        assert step(page)["keep"] == {"oldest": "order_date"}
+        assert drafts.step("step")["keep"] == {"oldest": "order_date"}
         result = saved(page, tmp_path)
         assert result["dedupe"] == ["order_id", "region"]
         assert result["keep"] == {"oldest": "order_date"}
@@ -242,11 +244,12 @@ def test_unfinished_rows_survive_draft_and_language(tmp_path, browser, lang):  #
     other = {"en": "ko", "ko": "en"}[lang]
     project(tmp_path, AGG)
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page)
         field(page, "addCalc").press("Enter")
         field(page, "c2:fn").select_option("max")
         # Finished rows are written, the unfinished one is not.
-        assert step(page)["metrics"].count("\n") == 1
+        assert drafts.step("step")["metrics"].count("\n") == 1
         page.click("#gear")
         with page.expect_navigation():
             page.click("#lang")
@@ -321,17 +324,18 @@ def test_awkward_names_and_times_run(tmp_path, browser, lang):  # noqa: F811
         ],
     )
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page)
         pick(page, "addGroup", "at")
         # A time is grouped by day unless chosen otherwise.
-        assert step(page)["group_by"] == {"at_day": "date_trunc('day', at)"}
+        assert drafts.step("step")["group_by"] == {"at_day": "date_trunc('day', at)"}
         for i, column in enumerate(["Amount", "매출", "order"], 1):
             field(page, "addCalc").press("Enter")
             if column == "order":
                 field(page, f"c{i}:fn").select_option("distinct")
             field(page, f"c{i}:col").press("Enter")
             page.locator(f'#summaryStep [data-name^="{column}"]').first.click()
-        metrics = step(page)["metrics"]
+        metrics = drafts.step("step")["metrics"]
         assert metrics == {
             "n": "count(*)",
             "total_Amount": 'sum("Amount")',
@@ -340,14 +344,13 @@ def test_awkward_names_and_times_run(tmp_path, browser, lang):  # noqa: F811
         }
         effect(page, i18n.strings(lang)["summaryGives"].format(rows=2))
         # Mappings come back from a draft as they were.
-        before = step(page)
-        page.click("#gear")
-        with page.expect_navigation():
-            page.click("#lang")
-        page.locator(".n").first.wait_for()
+        before = drafts.step("step")
+        switch_language(page)
         settings(page)
-        assert step(page)["metrics"] == before["metrics"]
-        assert step(page)["group_by"] == before["group_by"]
+        # Read from the restored page, not from what was sent before it.
+        after = step(page, "step")
+        assert after["metrics"] == before["metrics"]
+        assert after["group_by"] == before["group_by"]
         saved(page, tmp_path)
         page.click("#go")
         page.locator(".n.ok[data-k=step]").wait_for(timeout=20000)
@@ -364,7 +367,7 @@ def test_new_steps_and_engine_errors(tmp_path, browser, lang):  # noqa: F811
         field(page, "k0:remove").press("Enter")
         pick(page, "addKey", "region")
         effect(page, t["summaryStay"].format(rows=2))
-        page.evaluate("add('agg', 420, 420, 'orders')")
+        add_step(page, "agg", "orders")
         page.locator("#summaryStep .sumCalc").wait_for()
         assert page.locator("#sumGroupLine").inner_text() == t["summaryOneRow"]
         effect(page, t["summaryGivesOne"].format(rows=1))
@@ -381,20 +384,21 @@ def test_new_dedupe_key_starts_empty(tmp_path, browser, lang):  # noqa: F811
     t = i18n.strings(lang)
     project(tmp_path, DEDUPE)
     with editor(tmp_path, browser, lang) as page:
-        page.evaluate("add('dd', 420, 420, 'orders')")
+        drafts = Drafts(page)
+        add_step(page, "dd", "orders")
         page.locator('#summaryStep [data-f="suggestKey"]').wait_for()
-        assert page.evaluate("N[sel].c[0][1]") == ""
+        assert "key" not in drafts.step()
         assert t["summaryNoKey"] in page.inner_text(".n.s")
         page.click("#save")
         assert (
             page.inner_text("#alert") == t["summaryNeedKey"] + " " + t["cannotSaveJob"]
         )
         field(page, "suggestKey").press("Enter")
-        assert page.evaluate("serialize()[sel].key") == "order_id"
+        assert drafts.step()["key"] == "order_id"
         assert field(page, "keep:any").is_checked()
         assert not field(page, "suggestKey").count()
         field(page, "keep:latest").press("Space")
-        assert page.evaluate("serialize()[sel].keep") == {"latest": "order_date"}
+        assert drafts.step()["keep"] == {"latest": "order_date"}
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -415,21 +419,25 @@ def test_ties_are_said(tmp_path, browser, lang):  # noqa: F811
 def test_chosen_column_named_like_sql_is_the_column(tmp_path, browser, name):  # noqa: F811
     project(tmp_path, AGG, [f"region,amount,{name}", "a,10,x", "a,20,y", "b,30,y"])
     with editor(tmp_path, browser, "en") as page:
+        drafts = Drafts(page)
         settings(page)
         field(page, "g0:remove").press("Enter")
         pick(page, "addGroup", name)
         effect(page, i18n.strings("en")["summaryGives"].format(rows=2))
-        assert step(page)["group_by"] == f'"{name}"'
+        assert drafts.step("step")["group_by"] == f'"{name}"'
 
 
 def test_second_group_column_named_like_sql_runs(tmp_path, browser):  # noqa: F811
-    project(tmp_path, AGG, ["region,amount,view", "a,10,x", "a,20,y", "b,30,y"])
+    project(tmp_path, AGG, ["region,amount,view,sort", "a,10,x,s", "a,20,y,s", "b,30,y,s"])
     with editor(tmp_path, browser, "en") as page:
+        drafts = Drafts(page)
         settings(page)
         pick(page, "addGroup", "view")
         effect(page, i18n.strings("en")["summaryGives"].format(rows=3))
-        assert step(page)["group_by"] == 'region, "view"'
-        assert page.evaluate('sqlStepIdent("sort")') == '"sort"'
+        assert drafts.step("step")["group_by"] == 'region, "view"'
+        pick(page, "addGroup", "sort")
+        effect(page, i18n.strings("en")["summaryGives"].format(rows=3))
+        assert drafts.step("step")["group_by"] == 'region, "view", "sort"'
         saved(page, tmp_path)
         page.click("#go")
         page.locator(".n.ok[data-k=publish]").wait_for()

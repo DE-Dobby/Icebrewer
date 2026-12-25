@@ -1,0 +1,369 @@
+"""What the browser tests of the editor share.
+
+They use only what a user or the server sees, so that they hold for the pages
+of today and for the pages which replace them: roles, text, ids, classes and
+data- attributes, the keyboard and the mouse, the requests and the files.
+No test reads or sets a name of the page's scripts.
+
+In place of a name of the old page:
+
+    selectStep(key)    card(page, key).click(), or open_step for its settings
+    serialize(), N     steps(page), one step with step(page, key)
+    add(kind, ...)     add_step(page, kind, source)
+    draw()             redraw(page)
+    !busy              idle(page)
+    commands.x()       command(page, menu, item)
+    $("id")            page.locator("#id")
+"""
+
+import contextlib
+import json
+import os
+import subprocess
+import sys
+from contextlib import contextmanager, suppress
+from pathlib import Path
+
+import pytest
+
+from icebrewer import i18n
+
+LANGS = ["en", "ko"]
+
+
+def either(key):
+    """A label in both languages, for a helper which is not told the language."""
+    return [i18n.strings(lang)[key] for lang in LANGS]
+
+
+@pytest.fixture(scope="module")
+def browser():
+    required = os.environ.get("ICEBREWER_BROWSER_REQUIRED") == "1"
+    if required:
+        import playwright.sync_api as playwright
+    else:
+        playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        channel = None if Path(pw.chromium.executable_path).exists() else "chrome"
+        try:
+            browser = pw.chromium.launch(
+                channel=channel,
+                args=[
+                    "--disable-background-networking",
+                    "--use-mock-keychain",
+                    "--password-store=basic",
+                ],
+            )
+        except playwright.Error as exc:
+            if not required and (
+                "not found" in str(exc) or "doesn't exist" in str(exc)
+            ):
+                pytest.skip("No local Chromium browser")
+            raise
+        yield browser
+        browser.close()
+
+
+# One token for each word, which is enough to check the pieces of a test.
+LOCAL_TOKENIZER = """
+from types import SimpleNamespace
+from icebrewer import vectors
+vectors.tokenizer = lambda model, preview=False: SimpleNamespace(
+    encode=lambda text: SimpleNamespace(ids=text.split()))
+"""
+
+
+@contextmanager
+def editor(tmp_path, browser, lang, setup=""):
+    root = Path(__file__).resolve().parents[1]
+    path = tmp_path / "orders.yaml"
+    if not path.exists():
+        path.write_bytes((root / "examples/orders.yaml").read_bytes())
+    env = dict(
+        os.environ,
+        HOME=str(tmp_path),
+        PYTHONPATH=str(root),
+        ICEBREWER_CATALOG="local",
+        AWS_CONFIG_FILE=str(tmp_path / "config"),
+        PYICEBERG_HOME=str(tmp_path),
+    )
+    if "ICEBREWER_TEST_TOKENIZER" in os.environ:  # The local_tokenizer fixture.
+        setup = LOCAL_TOKENIZER + setup
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-u",
+            "-c",
+            setup + "\nfrom icebrewer.cli import main; main()",
+            "ui",
+            path.name,
+            "--port",
+            "0",
+            "--lang",
+            lang,
+        ],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    context = browser.new_context(viewport={"width": 1280, "height": 720})
+    page = context.new_page()
+    page.set_default_timeout(20000)
+    try:
+        page.goto(proc.stdout.readline().strip())
+        page.locator(".n:visible, #overview:not([hidden])").first.wait_for()
+        yield page
+    except Exception:
+        if folder := os.environ.get("ICEBREWER_SCREENSHOTS"):
+            # A closed page must not mask the original test failure.
+            with suppress(Exception):
+                page.screenshot(
+                    path=Path(folder) / f"{tmp_path.name}.png", timeout=3000
+                )
+        raise
+    finally:
+        context.close()
+        proc.terminate()
+        proc.wait(timeout=60)
+
+
+def until(page, ready, seconds=20):
+    """Wait for something no page wait can see: a file or a list of requests.
+    The page keeps answering meanwhile."""
+    for _ in range(int(seconds / 0.05)):
+        if found := ready():
+            return found
+        page.wait_for_timeout(50)
+    raise AssertionError("Waited in vain")
+
+
+def kept(page):
+    """The draft of the latest edit is on the disk. The page takes the words
+    away at an edit and says them again once the server has answered."""
+    page.wait_for_function(
+        """said => ["draftKept", "draftMessage"].some(id =>
+          said.includes(document.getElementById(id).textContent))""",
+        arg=either("draftKept") + either("draftRestored"),
+    )
+
+
+def card(page, key):
+    return page.locator(f"#cv .n[data-k='{key}']")
+
+
+def focused(page, selector):
+    return page.locator(selector).evaluate("e => e === document.activeElement")
+
+
+def take_option(search, name):
+    """In an open column list, search and take the first match. The columns may
+    still be on their way: until they arrive the list has no option, and Enter
+    would do nothing."""
+    search.fill(name)
+    search.page.locator(".sfPop .sfOption", has_text=name).first.wait_for()
+    search.press("Enter")
+
+
+def drafts(root):
+    """The draft files of a project, the newest last."""
+    found = []
+    for path in (root / ".icebrewer/drafts").glob("*.json"):
+        # The server may remove a draft between the listing and the look at it.
+        with contextlib.suppress(FileNotFoundError):
+            found.append((path.stat().st_mtime_ns, path))
+    return [path for _, path in sorted(found)]
+
+
+def draft_state(root):
+    """What the newest draft on disk holds."""
+    return json.loads(drafts(root)[-1].read_text())["state"]
+
+
+def page_job(page):
+    """The job as the page holds it: what it sends when it asks how a run is
+    going, which it does as soon as it is shown again."""
+    with page.expect_request("**/progress") as sent:
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    body = sent.value.post_data_json
+    return {"steps": body["steps"], "run_date": body.get("run_date")}
+
+
+def steps(page):
+    return page_job(page)["steps"]
+
+
+def step(page, key):
+    """One step as the page would save it."""
+    return steps(page)[key]
+
+
+def saved(page):
+    """Nothing is left to save and nothing is running."""
+    page.locator("#saveState.clean").wait_for()
+    page.locator("#ins:not([inert])").wait_for(state="attached")
+
+
+def keys(page):
+    """The step of every card."""
+    return page.locator("#cv .n").evaluate_all("all => all.map(n => n.dataset.k)")
+
+
+def chosen(page):
+    """The step of the card which looks chosen, or None."""
+    found = page.locator("#cv .n.s").evaluate_all("all => all.map(n => n.dataset.k)")
+    assert len(found) <= 1, found
+    return found[0] if found else None
+
+
+def shown_tab(page):
+    """The tab of the step panel: cfg, main or search."""
+    found = page.locator("#ins .tabs [aria-selected=true]")
+    return found.get_attribute("data-b") if found.count() else None
+
+
+def zoom(page):
+    """How large the canvas is drawn."""
+    return page.locator("#cv .n").first.evaluate(
+        "n => n.getBoundingClientRect().width / n.offsetWidth"
+    )
+
+
+def view(page):
+    """The chosen step and the tab of its panel."""
+    return [chosen(page), shown_tab(page)]
+
+
+def open_step(page, key, tab="cfg", leave=False):
+    """Choose a card and one of its tabs, by default the settings. With leave,
+    an unfinished step which is open is left as it is."""
+    card(page, key).click()
+    if leave and page.locator("#stepLeave[open]").count():
+        page.click('#stepLeave [data-choice="leave"]')
+    button = page.locator(f'#ins [data-b="{tab}"]')
+    if button.get_attribute("aria-selected") != "true":
+        button.click()
+
+
+def add_step(page, kind, source=None):
+    """A new step, as a user adds it: from the "+" of a card, or else from the
+    button of its band. Returns its step."""
+    before = set(keys(page))
+    if source:
+        page.locator(f"#cv .n[data-k='{source}']").focus()
+        page.keyboard.press("+")
+        page.click(f'[role=menu] [data-t="{kind}"]')
+    elif kind == "load":
+        page.locator(".lb").nth(2).click()  # Its band adds a table at once.
+    else:
+        band = 0 if kind in ("file", "db", "ice") else 1
+        page.locator(".lb").nth(band).click()
+        page.click(f'[role=menu] [data-t="{kind}"]')
+    page.wait_for_function(
+        """before => {const now = document.querySelector("#cv .n.s");
+          return now && !before.includes(now.dataset.k)}""",
+        arg=list(before),
+    )
+    return chosen(page)
+
+
+def undo(page, redo=False):
+    """Ctrl or Cmd+Z outside a field, which is the job's own."""
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("ControlOrMeta+Shift+z" if redo else "ControlOrMeta+z")
+
+
+def command(page, menu, item):
+    """An entry of the More or the Settings menu."""
+    page.click(menu)
+    page.click(f"#{item}")
+
+
+def reply(page, route, change):
+    """Let the server answer and change what it said."""
+
+    def answer(sent):
+        real = sent.fetch()
+        body = real.json()
+        change(body)
+        sent.fulfill(response=real, json=body)
+
+    page.route(route, answer)
+
+
+def refocus(page):
+    """The window gets the focus again, at which the page reads the file."""
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+
+def frames(page):
+    """Two frames, in which the page has acted on an answer it was given."""
+    page.evaluate(
+        "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))"
+    )
+
+
+def idle(page):
+    """Wait until the page is not saving, previewing or starting a run. Preview
+    is greyed all that while. It also is for a job with no steps, while a run
+    goes on, and for an append which is refused, so do not wait for it there."""
+    from playwright.sync_api import expect
+
+    expect(page.locator("#verify")).to_be_enabled()
+
+
+def redraw(page):
+    """Draw the panel of the chosen step again, and once more with what the
+    answers to the first drawing brought. It takes the focus from a field."""
+    for _ in range(2):
+        for tab in ("main", "cfg"):
+            page.click(f'#ins .tabs [data-b="{tab}"]')
+        page.wait_for_load_state("networkidle")
+        frames(page)
+
+
+def preview_says(page, results):
+    """A preview whose server answers with these results, one for each step."""
+    page.route(
+        "**/verify",
+        lambda sent: sent.fulfill(
+            json=dict(
+                ok=False, errors=["refused"], targets={}, results=results,
+                steps={}, run_date=None,
+            )
+        ),
+    )
+    page.click("#verify")
+    page.click("#closeReport")
+    page.unroute("**/verify")
+
+
+def click_line(page, index):
+    """Choose a line between two cards, at a point of it away from its button.
+    No card is then chosen."""
+    point = page.locator(f'#sv .hit[data-i="{index}"]').evaluate(
+        "p => {const at = p.getPointAtLength(p.getTotalLength() * .2)"
+        ".matrixTransform(p.getScreenCTM()); return [at.x, at.y]}"
+    )
+    page.mouse.click(*point)
+    page.locator("#cv .n.s").wait_for(state="detached")
+
+
+@contextmanager
+def late_columns(page):
+    """The columns of the input arrive when the block calls them in."""
+    held, open_ = [], []
+
+    def hold(sent):
+        asked = sent.request.post_data_json.get("mode") == "columns"
+        held.append(sent) if asked and not open_ else sent.continue_()
+
+    def arrive():
+        until(page, lambda: held)
+        open_.append(True)
+        for sent in held:
+            sent.continue_()
+
+    page.route("**/step_input", hold)
+    yield arrive
+    assert open_, "The columns were never let in"

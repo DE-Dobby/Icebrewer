@@ -1,9 +1,11 @@
 import os
 import secrets
 import shutil
+import socketserver
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import ExitStack
 from datetime import datetime
@@ -13,6 +15,35 @@ from zoneinfo import ZoneInfo
 import pytest
 
 SERVICES = ("polaris", "mysql")
+# What a test, or a process it started, asked of huggingface.co.
+DOWNLOADS = []
+
+
+class NoDownloads(socketserver.StreamRequestHandler):
+    """A proxy which refuses, so that a download fails at once."""
+
+    def handle(self):
+        asked = self.rfile.readline().decode("latin-1").split()
+        while self.rfile.readline().strip():
+            pass
+        if len(asked) > 1 and "huggingface.co" in asked[1]:
+            DOWNLOADS.append(asked[1])
+        self.wfile.write(b"HTTP/1.1 403 Tests do not download\r\n\r\n")
+
+
+def refuse_downloads():
+    """Send every https request of the tests and their processes to NoDownloads.
+
+    The environment reaches the servers which tests start, where no patch does.
+    """
+    proxy = socketserver.ThreadingTCPServer(("127.0.0.1", 0), NoDownloads)
+    proxy.daemon_threads = True
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    address = "http://127.0.0.1:%d" % proxy.server_address[1]
+    for name in ("https_proxy", "HTTPS_PROXY"):
+        os.environ[name] = address
+    for name in ("no_proxy", "NO_PROXY"):
+        os.environ[name] = "localhost,127.0.0.1,::1"
 
 
 def pytest_addoption(parser):
@@ -63,6 +94,7 @@ def pytest_unconfigure(config):
 
 def pytest_configure(config):
     isolate_profiles()
+    refuse_downloads()
     for service in SERVICES:
         config.addinivalue_line(
             "markers", f"{service}: requires local Docker and --{service}"
@@ -91,6 +123,25 @@ def keep_browser_part(config, items, part):
     kept = set(chosen)
     config.hook.pytest_deselected(items=[i for i in items if i not in kept])
     items[:] = chosen
+
+
+@pytest.fixture(autouse=True)
+def no_downloads():
+    before = len(DOWNLOADS)
+    yield
+    if asked := DOWNLOADS[before:]:
+        pytest.fail(
+            f"This test tried to download from {asked[0]}. Give it the "
+            "local_tokenizer fixture (tests/conftest.py) or a stub of its own.",
+            pytrace=False,
+        )
+
+
+@pytest.fixture
+def local_tokenizer(monkeypatch):
+    """The browser test's server counts an Embed step's tokens itself, without
+    the model's tokenizer file. editor_core.editor reads this."""
+    monkeypatch.setenv("ICEBREWER_TEST_TOKENIZER", "1")
 
 
 @pytest.fixture(autouse=True)

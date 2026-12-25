@@ -7,6 +7,7 @@ import sys
 
 import pytest
 import test_editor_menus as menus
+from editor_core import command
 
 from icebrewer import i18n, jobs, server, storage
 
@@ -102,7 +103,7 @@ def test_the_editor_shows_where_a_run_stopped(tmp_path, browser, lang):
     with menus.editor(tmp_path, browser, lang) as page:
         page.goto(page.url.split("?")[0] + "?file=daily.yaml")
         page.wait_for_load_state("networkidle")
-        page.evaluate("commands.logs()")
+        command(page, "#more", "logs")
         words = i18n.strings(lang)
         line = page.locator("#logbody button").first
         line.wait_for()
@@ -291,7 +292,7 @@ def test_the_editor_shows_a_resumed_run_as_done(tmp_path, browser, lang, old_rec
         page.locator(".n.already").first.wait_for()
         assert page.locator(".n.skipped").count() == 0
         assert words["notStarted"] not in page.locator("body").inner_text()
-        page.evaluate("commands.logs()")
+        command(page, "#more", "logs")
         line = page.locator("#logbody button").first
         line.wait_for()
         assert words["notStarted"] not in line.inner_text()

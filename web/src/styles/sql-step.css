@@ -1,0 +1,54 @@
+#ins:has(.sqlStep) #columnPicker{display:none}
+.sqlStep{margin-top:10px;min-width:0;display:grid;gap:8px}
+.sqlStep p{margin:0}
+.sqlHead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sqlHead .sqlHint{color:var(--mu);font-size:12px;flex:1;min-width:0}
+.sqlBody{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.sqlColumns{display:grid;gap:6px;align-content:start;min-width:0}
+.sqlInput{display:grid;gap:4px;min-width:0}
+.sqlChips{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+.sqlStep .sqlChips button{border:0;border-radius:7px;background:var(--o2);padding:3px 8px;font-weight:600;max-width:100%;overflow-wrap:anywhere;text-align:left}
+.sqlStep .sqlChips button.sqlName{background:var(--o1);box-shadow:inset 0 0 0 1px var(--o3)}
+.sqlStep .sqlMore{border:0;background:none;color:var(--od);font-weight:600;padding:3px 4px}
+.sqlStep input[type=search]{width:100%;min-width:0;border:1px solid #d9d2cd;border-radius:8px;background:#fff;padding:5px 9px}
+.sqlList{max-height:180px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--ln);border-radius:8px;padding:4px}
+.sqlStep .sqlList button{display:flex;justify-content:space-between;gap:8px;width:100%;border:0;background:none;text-align:left;border-radius:6px;padding:4px 8px}
+.sqlStep .sqlList button:hover,.sqlStep .sqlList button:focus-visible{background:var(--o1)}
+.sqlList span{min-width:0;overflow-wrap:anywhere}
+.sqlList small{flex:none;color:var(--mu)}
+.sqlMain{display:grid;gap:8px;align-content:start;min-width:0;min-height:0}
+.sqlWrite{position:relative;min-width:0}
+.sqlWrite label{display:block;color:var(--mu);font-size:12.5px}
+.sqlWrite textarea{display:block;width:100%;height:132px;resize:vertical;margin-top:4px;border:0;box-shadow:inset 0 0 0 1px #d9d2cd;border-radius:8px;padding:8px 10px;background:#fff;color:var(--tx);font:12.5px/1.6 var(--font-mono,ui-monospace,monospace)!important;letter-spacing:0!important;tab-size:2}
+.sqlWrite textarea:focus-visible{outline:2px solid var(--o);outline-offset:-1px}
+.sqlPop{position:absolute;z-index:5;width:min(280px,100%);max-height:180px;overflow:auto;overscroll-behavior:contain;background:#fff;border:1px solid var(--ln);border-radius:10px;box-shadow:0 8px 24px #0000001c;padding:5px}
+.sqlPop[hidden]{display:none}
+.sqlPop div{display:flex;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:6px;cursor:pointer}
+.sqlPop div[aria-selected=true]{background:var(--o1);font-weight:700}
+.sqlPop span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sqlPop small{flex:none;color:var(--mu);font-weight:400}
+.sqlResult{min-height:112px;border-radius:9px;background:#faf8f6;padding:8px 10px;min-width:0;display:grid;gap:6px;align-content:start}
+.sqlResult.sqlDone{background:#edf6f0}
+.sqlSummary{font-weight:600}
+.sqlDone .sqlSummary{color:#1f7a46}
+.sqlResult .sqlFail{color:#b0123f;font-weight:600;overflow-wrap:anywhere}
+.sqlTable{overflow:auto;max-height:230px;background:#fff;border-radius:7px;min-width:0}
+.sqlTable table{width:100%;border-collapse:collapse;font-size:12.5px;white-space:nowrap}
+.sqlTable th,.sqlTable td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--ln);max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.sqlTable th{position:sticky;top:0;background:#fff4ec;font-weight:600}
+.sqlTable th small{display:block;color:var(--mu);font-weight:400}
+.sqlOld .sqlTable{opacity:.5}
+.sqlStep .sqlFix{justify-self:start}
+.sqlShade{position:fixed;inset:0;background:#2b17084d;z-index:40}
+.sqlStep.sqlBig{position:fixed;inset:max(8px,3vh) max(8px,3vw);z-index:41;margin:0;background:#fff;border-radius:16px;box-shadow:0 12px 48px #30160633;padding:12px 14px;grid-template-rows:auto minmax(0,1fr)}
+.sqlBig .sqlBody{grid-template-columns:minmax(0,240px) minmax(0,1fr);min-height:0;gap:14px}
+.sqlBig .sqlColumns{overflow:auto;min-height:0}
+.sqlBig .sqlMain{overflow:auto}
+.sqlBig .sqlWrite textarea{height:42vh}
+.sqlBig .sqlList{max-height:none}
+.sqlStep .sqlNothing{display:none}
+.sqlStep.sqlBig .sqlNothing{display:inline}
+/* Stack only on tall narrow screens: a short one keeps the columns beside. */
+@media (max-width:640px) and (min-height:521px){
+  .sqlBig .sqlBody{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,28%) minmax(0,1fr)}
+}

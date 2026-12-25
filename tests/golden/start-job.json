@@ -1,0 +1,261 @@
+{
+ "order": {
+  "draft_put": [
+   "orders",
+   "members",
+   "products",
+   "paid",
+   "with_members",
+   "order_lines",
+   "category_totals",
+   "verify",
+   "publish",
+   "publish_2"
+  ],
+  "save": [
+   "orders",
+   "members",
+   "products",
+   "paid",
+   "with_members",
+   "order_lines",
+   "category_totals",
+   "verify",
+   "publish",
+   "publish_2"
+  ]
+ },
+ "sent": {
+  "draft_put": {
+   "id": "…",
+   "name": "Shop sales",
+   "path": "orders.yaml",
+   "revision": "…",
+   "state": {
+    "automatic": [],
+    "base": "name: Shop sales\n\ncollect:\n  orders:\n    title: Orders\n    path: example/orders.csv\n  members:\n    title: Members\n    path: example/members.json\n  products:\n    title: Products\n    path: example/products.csv\n\ntransform:\n  paid:\n    title: Paid orders\n    from: orders\n    filter: status = 'paid'\n  with_members:\n    title: Add member grade\n    join: [paid, members]\n    by: member_id\n    how: left\n  order_lines:\n    title: Add product info\n    join: [with_members, products]\n    by: product_id\n    how: left\n  category_totals:\n    title: Sales by category\n    from: order_lines\n    group_by: category\n    metrics:\n      quantity: CAST(sum(quantity) AS BIGINT)\n      amount: CAST(sum(quantity * unit_price) AS BIGINT)\n\nserve:\n  demo.order_lines:\n    from: order_lines\n    mode: upsert\n    key: order_id\n    check:\n      title: Check order IDs\n      unique: order_id\n      min_rows: 1\n  demo.sales:\n    from: category_totals\n    mode: overwrite\n",
+    "pendingInsert": [],
+    "reviewReload": false,
+    "sel": "orders",
+    "steps": {
+     "category_totals": {
+      "group_by": "category",
+      "inputs": [
+       "order_lines"
+      ],
+      "metrics": "quantity: CAST(sum(quantity) AS BIGINT)\namount: CAST(sum(quantity * unit_price) AS BIGINT)",
+      "name": "Sales by category",
+      "type": "aggregate",
+      "x": 676,
+      "y": 496
+     },
+     "members": {
+      "inputs": [],
+      "name": "Members",
+      "path": "example/members.json",
+      "type": "file",
+      "x": 800,
+      "y": 18
+     },
+     "order_lines": {
+      "how": "left",
+      "inputs": [
+       "with_members",
+       "products"
+      ],
+      "key": "product_id",
+      "name": "Add product info",
+      "type": "join",
+      "x": 800,
+      "y": 376
+     },
+     "orders": {
+      "inputs": [],
+      "name": "Golden",
+      "path": "example/orders.csv",
+      "type": "file",
+      "x": 552,
+      "y": 18
+     },
+     "paid": {
+      "condition": "status = 'paid'",
+      "inputs": [
+       "orders"
+      ],
+      "name": "Paid orders",
+      "type": "filter",
+      "x": 800,
+      "y": 136
+     },
+     "products": {
+      "inputs": [],
+      "name": "Products",
+      "path": "example/products.csv",
+      "type": "file",
+      "x": 1048,
+      "y": 18
+     },
+     "publish": {
+      "inputs": [
+       "verify"
+      ],
+      "key": "order_id",
+      "mode": "upsert",
+      "table": "demo.order_lines",
+      "type": "load",
+      "x": 924,
+      "y": 612
+     },
+     "publish_2": {
+      "inputs": [
+       "category_totals"
+      ],
+      "mode": "overwrite",
+      "table": "demo.sales",
+      "type": "load",
+      "x": 676,
+      "y": 612
+     },
+     "verify": {
+      "inputs": [
+       "order_lines"
+      ],
+      "min_rows": 1,
+      "name": "Check order IDs",
+      "type": "check",
+      "unique": "order_id",
+      "x": 924,
+      "y": 496
+     },
+     "with_members": {
+      "how": "left",
+      "inputs": [
+       "paid",
+       "members"
+      ],
+      "key": "member_id",
+      "name": "Add member grade",
+      "type": "join",
+      "x": 800,
+      "y": 256
+     }
+    },
+    "tab": "cfg"
+   },
+   "token": "…"
+  },
+  "save": {
+   "draft": {
+    "id": "…",
+    "token": "…"
+   },
+   "job": null,
+   "revision": "…",
+   "run_date": null,
+   "steps": {
+    "category_totals": {
+     "group_by": "category",
+     "inputs": [
+      "order_lines"
+     ],
+     "metrics": "quantity: CAST(sum(quantity) AS BIGINT)\namount: CAST(sum(quantity * unit_price) AS BIGINT)",
+     "name": "Sales by category",
+     "type": "aggregate",
+     "x": 676,
+     "y": 496
+    },
+    "members": {
+     "inputs": [],
+     "name": "Members",
+     "path": "example/members.json",
+     "type": "file",
+     "x": 800,
+     "y": 18
+    },
+    "order_lines": {
+     "how": "left",
+     "inputs": [
+      "with_members",
+      "products"
+     ],
+     "key": "product_id",
+     "name": "Add product info",
+     "type": "join",
+     "x": 800,
+     "y": 376
+    },
+    "orders": {
+     "inputs": [],
+     "name": "Golden",
+     "path": "example/orders.csv",
+     "type": "file",
+     "x": 552,
+     "y": 18
+    },
+    "paid": {
+     "condition": "status = 'paid'",
+     "inputs": [
+      "orders"
+     ],
+     "name": "Paid orders",
+     "type": "filter",
+     "x": 800,
+     "y": 136
+    },
+    "products": {
+     "inputs": [],
+     "name": "Products",
+     "path": "example/products.csv",
+     "type": "file",
+     "x": 1048,
+     "y": 18
+    },
+    "publish": {
+     "inputs": [
+      "verify"
+     ],
+     "key": "order_id",
+     "mode": "upsert",
+     "table": "demo.order_lines",
+     "type": "load",
+     "x": 924,
+     "y": 612
+    },
+    "publish_2": {
+     "inputs": [
+      "category_totals"
+     ],
+     "mode": "overwrite",
+     "table": "demo.sales",
+     "type": "load",
+     "x": 676,
+     "y": 612
+    },
+    "verify": {
+     "inputs": [
+      "order_lines"
+     ],
+     "min_rows": 1,
+     "name": "Check order IDs",
+     "type": "check",
+     "unique": "order_id",
+     "x": 924,
+     "y": 496
+    },
+    "with_members": {
+     "how": "left",
+     "inputs": [
+      "paid",
+      "members"
+     ],
+     "key": "member_id",
+     "name": "Add member grade",
+     "type": "join",
+     "x": 800,
+     "y": 256
+    }
+   },
+   "unchanged": false
+  }
+ }
+}

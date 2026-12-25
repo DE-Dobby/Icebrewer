@@ -40,7 +40,8 @@ def preview(page):
 
 
 def history(page):
-    page.evaluate("commands.logs()")
+    page.click("#more")
+    page.click("#logs")
     page.locator("#logbody button").first.click()
     page.locator("#logbody table").wait_for()
 

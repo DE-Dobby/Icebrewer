@@ -1,0 +1,26 @@
+#dsDialog{width:min(480px,92vw)}
+#dsDialog form{grid-template-columns:minmax(0,1fr);gap:10px}
+#dsDialog h2{margin:0;font-size:15px}
+#dsDialog .dsRow{display:flex;gap:8px;align-items:flex-end}
+#dsDialog .dsRow label{flex:1;min-width:0}
+#dsDialog label input{width:100%}
+#dsDialog p{margin:0;overflow-wrap:anywhere}
+#dsDialog p:empty{display:none}
+#dsDialog .dsInstall{display:block;margin-top:4px;user-select:all}
+#dsDialog .dsFoot{display:flex;justify-content:flex-end;gap:8px}
+.pieces{display:grid;gap:8px;margin-top:12px}
+.pieces .pcBar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pieces .pcBar select{flex:1;min-width:140px;border:1px solid var(--ln);border-radius:8px;padding:7px 10px;background:#fff}
+.pieces p{margin:0}
+.pcCard{border:1px solid var(--ln);border-radius:10px;padding:8px 10px}
+.pcHead{display:flex;gap:8px;align-items:baseline;color:var(--mu);font-size:12px;margin-bottom:4px}
+.pcHead b{color:var(--od)}
+.pcHead span{flex:1;min-width:0;overflow-wrap:anywhere}
+.pcText{white-space:pre-wrap;overflow-wrap:anywhere}
+.pcDim{opacity:.45}
+.aiTools{margin-top:16px;border-top:1px solid var(--ln);padding-top:8px}
+.aiTools summary{cursor:pointer;font-weight:600}
+.aiTools .aiKinds{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+.aiTools [aria-pressed=true]{background:var(--o1);color:var(--od)}
+.aiTools pre{margin:0 0 8px;white-space:pre-wrap;overflow-wrap:anywhere;background:#f7f4f2;border-radius:8px;padding:8px;font-size:12px;user-select:all}
+.aiTools p{margin:6px 0}

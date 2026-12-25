@@ -97,6 +97,35 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The pages built from web/ are committed, so that installing needs no Node.
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: web/.nvmrc
+      - run: |
+          npm ci --ignore-scripts
+          npm run check
+          npm test
+          npm run build
+      # Who changes a page need not commit the built files: the branch which
+      # joins the work, and main, must hold what the sources build.
+      - name: The committed pages are those which the sources build
+        if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'integrat')
+        run: |
+          git status --porcelain --untracked-files=all -- ../icebrewer/web
+          test -z "$(git status --porcelain --untracked-files=all -- ../icebrewer/web)"
+      - run: npm audit --audit-level=high
+      - run: npm audit signatures
+
   image:
     strategy:
       matrix:

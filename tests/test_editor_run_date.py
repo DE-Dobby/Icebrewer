@@ -6,7 +6,9 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from icebrewer import i18n, run_date, storage
-from test_editor_menus import browser, editor  # noqa: F401
+from editor_core import (  # noqa: F401  (browser is a fixture)
+    browser, editor,
+)
 
 pytestmark = pytest.mark.usefixtures("one_day")
 
@@ -36,12 +38,13 @@ def dated_job(tmp_path):
 
 
 def note(page, day):
-    asked = lambda r: r.url.endswith("/revision") and str(day) in (
-        r.request.post_data or ""
-    )
-    with page.expect_response(asked):
+    asked = lambda r: r.url.endswith("/revision") and str(day) in (r.post_data or "")
+    # The answer to this question: an earlier one about the same day can still be on its way.
+    with page.expect_request(asked) as request:
         page.fill("#rdRunDate", str(day))
-    page.wait_for_timeout(200)
+    request.value.response().finished()
+    # Until the page has drawn what it read.
+    page.evaluate("() => new Promise(done => requestAnimationFrame(() => setTimeout(done)))")
     note = page.locator("#rdRunNote")
     return note.inner_text() if note.is_visible() else ""
 
@@ -72,7 +75,8 @@ def test_loaded_day_is_named_in_the_dialog_and_snapshots(
         assert note(page, days[3]) == ""
         page.click("#rdRunCancel")
         page.locator(".n:has-text('shop.daily')").click()
-        page.get_by_text(f"{i18n.strings(lang)['rdName']} {days[2]}").first.wait_for()
+        settings = page.locator("#ins")
+        settings.get_by_text(f"{i18n.strings(lang)['rdName']} {days[2]}").first.wait_for()
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -226,5 +230,28 @@ def test_the_date_goes_before_the_whole_ending_of_a_compressed_file(
     endings = [".csv"] + [f".csv.{c}" for c in ("gz", "zst", "bz2", "xz")]
     endings += [ending.upper() for ending in endings] + [".Jsonl.Zst"]
     with editor(tmp_path, browser, "en") as page:
-        written = page.evaluate("e=>e.map(x=>rdPut('data/x'+x))", endings)
+        page.locator(".n[data-k=orders]").click()
+        page.click('[data-b="cfg"]')
+        field = page.locator('#ins [data-c="0"]')
+        written = []
+        for ending in endings:
+            field.fill("data/x" + ending)
+            page.click('#rdPath [data-f="rdInsert"]')
+            written.append(field.input_value())
     assert written == ["data/x_{run_date}" + ending for ending in endings]
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_name_the_server_refuses_stays_as_typed(tmp_path, browser, lang):  # noqa: F811
+    from playwright.sync_api import expect
+
+    days = dated_job(tmp_path)
+    (tmp_path / "orders.yaml").write_text(JOB.replace("orders.csv", '"orders_{run_date}.csv"'))
+    with editor(tmp_path, browser, lang) as page:
+        page.locator(".n[data-k=orders]").click()
+        page.click('[data-b="cfg"]')
+        name = page.locator("#rdPath > .rdHint b")  # not the warning that no such file is there
+        expect(name).to_have_text(f"orders_{days[0]}.csv")
+        page.route("**/dated_file", lambda route: route.fulfill(json={"error": "no"}))
+        page.fill('#ins [data-c="0"]', "other_{run_date}.csv")
+        expect(name).to_have_text("other_{run_date}.csv")

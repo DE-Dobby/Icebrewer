@@ -1,0 +1,41 @@
+.sumChips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0}
+.sumChip{display:inline-flex;align-items:center;max-width:100%;min-width:0;background:var(--o2,#ffe8da);border-radius:7px;font-weight:600}
+.sumChip.bad{box-shadow:0 0 0 1px var(--o)}
+.sumChip button{border:0;background:none;padding:4px 9px;color:var(--tx);min-width:0;min-height:30px}
+.sumChip button:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.sumChip button+button{padding-left:4px;color:var(--mu);flex:none}
+.sumColumns,.sumCalc{display:grid;grid-template-columns:minmax(0,7em) minmax(0,1fr) minmax(0,1fr) auto;gap:6px;align-items:center}
+.sumColumns{color:var(--mu);font-size:12px;padding-top:4px;border-top:1px solid var(--ln)}
+/* A required hint goes under the row, not into the next column. */
+.sumCalc>.fieldError{grid-column:1/-1;order:1}
+#ins .sumCalc>.fieldError:empty{display:none}
+.sumColumns span:last-child{width:28px}
+.sumRow{display:grid;gap:4px;min-width:0}
+.sf .sumCalc .sfCombo small{display:none}
+/* Three fields share a narrow panel, so each gives up some padding. */
+.sf .sumCalc select{padding:5px 2px}
+.sf .sumCalc :is(input,.sfCombo){padding:5px 7px;gap:4px}
+.sf .sumCalc button.sfDel{width:28px;padding:5px 0}
+.sumAll{grid-column:span 1;border:1px dashed var(--ln);border-radius:8px;padding:5px 9px;color:var(--mu);min-height:32px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.sumWritten{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+.sf .sumRow textarea{width:100%;min-width:0;min-height:52px;margin:0;border:1px solid #d9d2cd;border-radius:8px;padding:6px 9px;resize:vertical;font:12.5px/1.6 var(--font-mono,ui-monospace,monospace)}
+.sumFoot{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.sumFoot .sfNote{padding:0;min-width:0}
+.sumFoot .sfNote.warn{color:var(--od)}
+.sumFoot .sfLink{flex:none;font-size:12px}
+.sumKeep{border:1px solid var(--ln);border-radius:10px;padding:8px 10px;display:grid;gap:8px;min-width:0}
+.sumKeep.on{border-color:var(--o);background:var(--o1)}
+#ins .sumKeep>label{display:flex;gap:8px;align-items:center;margin:0;color:var(--tx);font-weight:600}
+#ins .sumKeep input{accent-color:var(--o);width:14px;height:14px;min-height:0;margin:0;padding:0;flex:none;box-shadow:none}
+.sumBy{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:center;margin-left:22px}
+.sumBy+.sfPop{margin-left:22px}
+#stepEffect{min-height:60px;margin-top:10px;padding:9px 12px;border-radius:9px;background:#faf8f6;color:var(--mu);overflow-wrap:anywhere}
+#stepEffect.done{background:#edf6f0}
+#stepEffect>b{display:block;color:#1f7a46}
+#stepEffect small{display:block;font-size:12px}
+.sumExample{margin-top:8px;background:#fff;border:1px solid var(--ln);border-radius:8px;overflow:auto;max-height:230px}
+.sumExample table{border-collapse:collapse;font-size:12px;color:var(--tx);width:100%}
+.sumExample :is(th,td){text-align:left;padding:5px 7px;border-bottom:1px solid var(--ln);white-space:nowrap;max-width:14em;overflow:hidden;text-overflow:ellipsis}
+.sumExample th{color:var(--mu)}
+.sumExample tr.kept td{background:var(--o2,#ffe8da);font-weight:600}
+#ins.sumRows #columnPicker{display:none}

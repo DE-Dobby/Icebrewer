@@ -7,6 +7,7 @@ import pytest
 
 from icebrewer import i18n
 from icebrewer.pipeline import parse
+from editor_panels import Drafts
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
 HEADER = 'id,amount,Amount,order,region name,지역,"say ""hi"""'
@@ -35,10 +36,6 @@ def settings(page):
     return page.locator('textarea[data-c="0"]')
 
 
-def query(page):
-    return page.evaluate("N.paid.c[0][1]")
-
-
 def options(page):
     return page.locator(".sqlPop:not([hidden]) [role=option] span").all_inner_texts()
 
@@ -53,57 +50,60 @@ def shot(page, name):
 
 
 def test_click_inserts_quoted_names_and_undo_stays(tmp_path, browser):  # noqa: F811
-    project(tmp_path)
+    # "order" and "sort" are words of SQL, and quoted as names.
+    project(tmp_path, header=HEADER + ",sort")
     with editor(tmp_path, browser, "en") as page:
+        drafts = Drafts(page)
         area = settings(page)
         area.fill("SELECT ")
-        for name in ["id", "Amount", "order", "region name", "지역", 'say "hi"']:
+        for name in ["id", "Amount", "order", "region name", "지역", 'say "hi"', "sort"]:
             page.locator(".sqlChips button").get_by_text(name, exact=True).click()
             area.press_sequentially(",")
-        assert query(page) == (
-            'SELECT id,"Amount","order","region name","지역","say ""hi""",'
+        assert drafts.step("paid")["query"] == (
+            'SELECT id,"Amount","order","region name","지역","say ""hi""","sort",'
         )
         assert area.evaluate("e=>e===document.activeElement")
         area.press("Backspace")
         area.press_sequentially(" FROM ")
         page.locator(".sqlChips button.sqlName").click()
-        assert query(page).endswith('"say ""hi""" FROM orders')
+        assert drafts.step("paid")["query"].endswith('"sort" FROM orders')
         run(page)
         page.locator(".sqlDone").wait_for()
-        assert page.locator(".sqlTable th").count() == 6
+        assert page.locator(".sqlTable th").count() == 7
         # The inserted name is one step of the text's own undo.
         area.press("ControlOrMeta+z")
-        assert query(page).endswith("FROM ")
+        assert drafts.step("paid")["query"].endswith("FROM ")
 
 
 def test_completion_by_keyboard_and_mouse(tmp_path, browser):  # noqa: F811
     project(tmp_path)
     with editor(tmp_path, browser, "en") as page:
+        drafts = Drafts(page)
         area = settings(page)
         area.fill("SELECT ")
         area.press_sequentially("reg")
         assert options(page)[0] == "region name"
         area.press("Enter")
-        assert query(page) == 'SELECT "region name"'
+        assert drafts.step("paid")["query"] == 'SELECT "region name"'
         assert not options(page)
         area.press_sequentially(", cou")
         assert options(page)[0] == "count"
         area.press("Tab")
-        assert query(page).endswith("count(*)")
+        assert drafts.step("paid")["query"].endswith("count(*)")
         area.press_sequentially(", su")
         area.press("Enter")
         area.press_sequentially("amo")
         assert options(page)[:2] == ["amount", "Amount"]
         area.press("ArrowDown")
         area.press("Enter")
-        assert query(page).endswith('sum("Amount")') or query(page).endswith(
+        assert drafts.step("paid")["query"].endswith('sum("Amount")') or drafts.step("paid")["query"].endswith(
             'sum("Amount"'
         )
         # End stops where the line wraps, so place the caret after the last letter.
         area.evaluate("e=>e.setSelectionRange(e.value.length,e.value.length)")
         area.press_sequentially(" FROM ord")
         page.locator(".sqlPop [role=option]", has_text="orders").click()
-        assert query(page).endswith("FROM orders")
+        assert drafts.step("paid")["query"].endswith("FROM orders")
         assert area.evaluate("e=>e===document.activeElement")
         # Nothing is offered inside text or a comment, and Escape closes.
         area.press_sequentially(" WHERE 'am")
@@ -119,12 +119,13 @@ def test_completion_by_keyboard_and_mouse(tmp_path, browser):  # noqa: F811
         assert "amount" in options(page)
         area.press("Escape")
         area.press("Enter")
-        assert query(page).endswith("am\n")
+        assert drafts.step("paid")["query"].endswith("am\n")
 
 
 def test_korean_input_method_is_never_disturbed(tmp_path, browser):  # noqa: F811
     project(tmp_path)
     with editor(tmp_path, browser, "ko") as page:
+        drafts = Drafts(page)
         area = settings(page)
         area.fill("SELECT ")
         cdp = page.context.new_cdp_session(page)
@@ -145,12 +146,12 @@ def test_korean_input_method_is_never_disturbed(tmp_path, browser):  # noqa: F81
                 key,
             )
         cdp.send("Input.insertText", {"text": "지"})
-        assert query(page) == "SELECT 지"
+        assert drafts.step("paid")["query"] == "SELECT 지"
         assert options(page)[0] == "지역"
         area.press("Enter")
-        assert query(page) == 'SELECT "지역"'
+        assert drafts.step("paid")["query"] == 'SELECT "지역"'
         area.press("ControlOrMeta+z")
-        assert query(page) == "SELECT 지"
+        assert drafts.step("paid")["query"] == "SELECT 지"
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -158,6 +159,7 @@ def test_run_here_errors_and_old_results(tmp_path, browser, lang):  # noqa: F811
     t = i18n.strings(lang)
     project(tmp_path, "SELECT id, amount FROM orders")
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         area = settings(page)
         assert t["sqlStepNotRun"] in page.inner_text(".sqlResult")
         run(page)
@@ -184,7 +186,7 @@ def test_run_here_errors_and_old_results(tmp_path, browser, lang):  # noqa: F811
         ) in page.inner_text(".sqlFail")
         shot(page, f"sql-error-{lang}")
         page.click('[data-f="sqlStep:fix"]')
-        assert query(page) == "SELECT id,\n  amount\nFROM orders"
+        assert drafts.step("paid")["query"] == "SELECT id,\n  amount\nFROM orders"
         run(page)
         page.locator(".sqlDone").wait_for()
 
@@ -201,6 +203,7 @@ def test_large_view_keeps_text_undo_and_actions(tmp_path, browser):  # noqa: F81
     project(tmp_path, header=",".join(names))
     with editor(tmp_path, browser, "en") as page:
         page.set_viewport_size({"width": 1280, "height": 720})
+        drafts = Drafts(page)
         area = settings(page)
         assert page.locator("#ins").evaluate("e=>e.scrollWidth<=e.clientWidth")
         area.fill("SELECT ")
@@ -229,12 +232,13 @@ def test_large_view_keeps_text_undo_and_actions(tmp_path, browser):  # noqa: F81
         area.press("Escape")
         assert not page.locator(".sqlBig").count()
         area.focus()
-        whole = query(page)
+        whole = drafts.step("paid")["query"]
         area.press("ControlOrMeta+z")
-        assert query(page) != whole
+        assert drafts.step("paid")["query"] != whole
         area.press("ControlOrMeta+Shift+z")
-        assert query(page) == whole
-        page.keyboard.press("ControlOrMeta+s")
-        page.wait_for_function("()=>!busy && $('save').disabled")
+        assert drafts.step("paid")["query"] == whole
+        with page.expect_response("**/save"):
+            page.keyboard.press("ControlOrMeta+s")
+        page.locator("#save:disabled").wait_for()
         doc = parse((tmp_path / "orders.yaml").read_text(encoding="utf-8"))
-        assert doc["transform"]["paid"]["sql"].strip() == query(page)
+        assert doc["transform"]["paid"]["sql"].strip() == whole.strip()

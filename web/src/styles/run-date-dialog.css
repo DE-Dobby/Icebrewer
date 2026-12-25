@@ -1,0 +1,18 @@
+#rdRun{width:min(380px,94vw);border:0;border-radius:16px;box-shadow:0 12px 48px #30160633;padding:18px 20px;text-align:left;overflow-wrap:anywhere;font:500 14px/1.45 var(--sans);color:#221d1a}
+#rdRun form{display:block;margin:0;padding:0;border:0;background:none}
+#rdRun::backdrop{background:#27160740}
+#rdRun h3{margin:0 0 12px;font-size:17px}
+#rdRun label{display:block;font-weight:600;margin:0 0 4px}
+#rdRun .rdField{display:flex;align-items:center;gap:8px}
+#rdRun input{flex:1;min-width:0;font:inherit;color:inherit;border:1px solid #d5cbc5;border-radius:8px;padding:7px 10px;background:#fff}
+#rdRun .rdDay{color:#6d645f;white-space:nowrap}
+#rdRun .rdSmall{display:block;margin:5px 0 0;font-size:13px;color:#6d645f}
+#rdRun .rdNote{background:#fff6f1;border-radius:8px;padding:9px 11px;margin:12px 0 0;font-size:13px;color:#5d544f}
+#rdRun .rdNote:empty{display:none}
+#rdRun .rdNote b{color:#221d1a}
+#rdRun .rdButtons{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+#rdRun .rdButtons button{font:600 14px/1.45 var(--sans);border:1px solid #d5cbc5;border-radius:99px;padding:6px 16px;background:#fff;color:inherit;cursor:pointer;white-space:nowrap}
+#rdRun .rdButtons .rdGo{background:#d4470c;border-color:#d4470c;color:#fff}
+#rdRun details{margin-top:14px;font-size:13px;color:#5d544f}
+#rdRun summary{cursor:pointer}
+#rdRun code{display:block;margin-top:6px;padding:8px 10px;border:1px solid #e6deda;border-radius:8px;background:#faf7f5;font:12.5px ui-monospace,Menlo,monospace;user-select:all}

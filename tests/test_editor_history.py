@@ -2,7 +2,9 @@
 
 import pytest
 
-from test_editor_menus import browser, editor  # noqa: F401  (fixture)
+from editor_core import (  # noqa: F401  (browser is a fixture)
+    add_step, browser, chosen, click_line, drafts, editor, frames, keys, open_step, page_job, redraw, undo,
+)
 
 KINDS = "file db ice split embed filt cols union join agg dd sql chk load".split()
 JOB = """collect:
@@ -33,17 +35,27 @@ def files(tmp_path):
     (tmp_path / "a.txt").write_text("hello")
 
 
-def settle(page):
-    page.evaluate("draw()")
-    page.wait_for_load_state("networkidle")
-    # A second draw shows what the answers to the first one brought.
-    page.evaluate("draw()")
-    page.wait_for_load_state("networkidle")
-
-
-def show(page, key):
-    page.evaluate("key => { sel = key; es = null; tab = 'cfg' }", key)
-    settle(page)
+# What each new step holds, apart from its place and what it follows. A panel
+# which fills in a value as it is drawn would add to this.
+NEW = {
+    "file": {"type": "file", "name": "File"},
+    "db": {"type": "database", "name": "Database"},
+    "ice": {"type": "iceberg", "name": "Iceberg"},
+    "split": {"type": "split", "name": "Split text",
+              "split": 500, "overlap": 1, "cite": True},
+    "embed": {"type": "embed", "name": "Embed text",
+              "embed": "text", "model": "accurate"},
+    "filt": {"type": "filter", "name": "Filter"},
+    "cols": {"type": "tidy", "name": "Tidy columns", "columns": {}},
+    "union": {"type": "union", "name": "Union", "fill_missing": False},
+    "join": {"type": "join", "name": "Join", "how": "inner"},
+    "agg": {"type": "aggregate", "name": "Aggregate",
+            "group_by": "", "metrics": "total: count(*)"},
+    "dd": {"type": "dedupe", "name": "Remove duplicates"},
+    "sql": {"type": "sql", "name": "SQL"},
+    "chk": {"type": "check"},
+    "load": {"type": "load", "mode": "overwrite"},
+}
 
 
 @pytest.mark.parametrize("parent", [None, "orders"])
@@ -56,18 +68,29 @@ def test_drawing_a_new_step_changes_nothing(tmp_path, browser, parent):  # noqa:
     changed = []
     with editor(tmp_path, browser, "en") as page:
         for kind in KINDS:
+            # A check stands only in front of a table, so it follows a source.
             source = None if kind in ("file", "db", "ice") else parent
-            before = page.evaluate(
-                """([kind, parent]) => {
-                  add(kind, 300, 200, parent, true);
-                  positionRows();
-                  return configuration();
-                }""",
-                [kind, source],
-            )
-            settle(page)
-            after = page.evaluate("configuration()")
-            if after != before:
+            start = page_job(page)
+            if not source:
+                # From its band, with no step chosen to follow.
+                click_line(page, 0)
+                assert chosen(page) is None
+            key = add_step(page, kind, source)
+            frames(page)
+            added = page_job(page)
+            made = [v for k, v in added["steps"].items() if k not in start["steps"]]
+            expected = NEW[kind] | {"inputs": [source] if source else []}
+            if kind == "sql":
+                expected["query"] = (
+                    f"SELECT * FROM {source}" if source else "SELECT *\nFROM input"
+                )
+            held = [{k: v for k, v in s.items() if k not in ("x", "y")} for s in made]
+            redraw(page)
+            drawn = page_job(page)
+            # Drawing left no edit of its own: one undo takes the step away.
+            undo(page)
+            if held != [expected] or drawn != added or page_job(page) != start \
+                    or key in keys(page):
                 changed.append(kind)
     assert changed == []
 
@@ -77,14 +100,19 @@ def test_drawing_a_job_from_a_file_changes_nothing(tmp_path, browser):  # noqa: 
     (tmp_path / "orders.yaml").write_text(JOB)
     changed = []
     with editor(tmp_path, browser, "en") as page:
-        for key in page.evaluate("Object.keys(N)"):
-            before = page.evaluate("configuration()")
-            show(page, key)
-            if page.evaluate("configuration()") != before:
+        opened = page_job(page)
+        for key in keys(page):
+            open_step(page, key, leave=True)
+            redraw(page)
+            if page_job(page) != opened:
                 changed.append(key)
         assert changed == []
-        assert page.evaluate("previousEdits.length") == 0
-        assert not page.evaluate("dirty()")
+        page.locator("#saveState.clean").wait_for()
+        assert not drafts(tmp_path)
+        # Nothing to undo either.
+        undo(page)
+        assert page_job(page) == opened
+        page.locator("#saveState.clean").wait_for()
 
 
 @pytest.mark.parametrize("parent", [None, "a"])
@@ -95,28 +123,30 @@ def test_undo_and_redo_of_a_new_tidy_step(tmp_path, browser, parent):  # noqa: F
         "serve:\n  qa.out: {from: a, mode: overwrite}\n"
     )
 
-    def press(page, keys):
-        page.evaluate("document.activeElement.blur()")
-        page.keyboard.press(keys)
-
     with editor(tmp_path, browser, "en") as page:
-        start = page.evaluate("configuration()")
-        page.evaluate("parent => { sel = parent; draw() }", parent)
+        start = page_job(page)
+        if parent:
+            page.click(f".n[data-k={parent}]")
+        else:
+            click_line(page, 0)
+            assert chosen(page) is None
         page.locator(".lb").nth(1).click()
         page.click("[role=menu] [data-t=cols]")
-        added = page.evaluate("configuration()")
+        tidy = page.locator(".n[data-k=tidy]")
+        tidy.wait_for()
+        added = page_job(page)
         page.click("#del")
-        page.wait_for_function("() => !N.tidy")
-        press(page, "ControlOrMeta+z")
-        page.wait_for_function("() => N.tidy")
-        press(page, "ControlOrMeta+Shift+z")
-        page.wait_for_function("() => !N.tidy")
-        press(page, "ControlOrMeta+z")
-        press(page, "ControlOrMeta+z")
-        page.wait_for_function("() => !N.tidy")
-        assert page.evaluate("configuration()") == start
-        press(page, "ControlOrMeta+Shift+z")
-        assert page.evaluate("configuration()") == added
+        tidy.wait_for(state="detached")
+        undo(page)
+        tidy.wait_for()
+        undo(page, redo=True)
+        tidy.wait_for(state="detached")
+        undo(page)
+        undo(page)
+        tidy.wait_for(state="detached")
+        assert page_job(page) == start
+        undo(page, redo=True)
+        assert page_job(page) == added
 
 
 def test_undo_of_a_table_name_keeps_the_step_open(tmp_path, browser):  # noqa: F811
@@ -125,26 +155,39 @@ def test_undo_of_a_table_name_keeps_the_step_open(tmp_path, browser):  # noqa: F
         "collect: {a: orders.csv}\n"
         "serve:\n  qa.out: {from: a, mode: overwrite}\n"
     )
-
-    def press(page, keys):
-        page.evaluate("document.activeElement.blur()")
-        page.keyboard.press(keys)
-
     with editor(tmp_path, browser, "en") as page:
-        page.locator(".lb").nth(0).click()
-        page.click("[role=menu] [data-t=db]")
+        add_step(page, "db")
         table = page.locator('#ins [data-c="1"]')
         for name in ("public.orders", "public.items"):
             table.fill(name)
-            page.evaluate("document.activeElement.blur()")
-        for keys, name in (
-            ("ControlOrMeta+z", "orders"),
-            ("ControlOrMeta+z", "database"),
-            ("ControlOrMeta+Shift+z", "orders"),
-            ("ControlOrMeta+Shift+z", "items"),
+            table.blur()
+        for redo, name in (
+            (False, "orders"),
+            (False, "database"),
+            (True, "orders"),
+            (True, "items"),
         ):
-            press(page, keys)
-            assert page.evaluate("sel") == name
+            undo(page, redo=redo)
+            assert chosen(page) == name
             expected = "" if name == "database" else "public." + name
             assert table.input_value() == expected
         assert page.locator("#nm").input_value() == "items"
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_undo_takes_away_the_tidy_step_whose_settings_are_open(tmp_path, browser, lang):  # noqa: F811
+    files(tmp_path)
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {orders: orders.csv}\n"
+        "serve:\n  qa.out: {from: orders, mode: overwrite}\n"
+    )
+    errors = []
+    with editor(tmp_path, browser, lang) as page:
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        key = add_step(page, "cols", "orders")
+        open_step(page, key)
+        page.locator("#tidy").wait_for()
+        undo(page)
+        frames(page)
+        assert key not in keys(page)
+    assert errors == []

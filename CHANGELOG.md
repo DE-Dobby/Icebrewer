@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.3.0 (2026-12-25)
+
+The screens are rebuilt with React. They look as before, installing is
+unchanged and still needs no Node, and long pipelines react faster. Jobs,
+tables and history go on working, and there is nothing to do before updating.
+
+### Changed
+
+- The editor, the Jobs list and Connections are drawn with React.
+- In a job of 300 steps typing is about twice as fast as in 0.2.0, and choosing
+  a step and switching views are faster.
+- The package carries the license notices of React, which is built into the
+  pages.
+
+### Fixed
+
+- Steps can be added to a job made by **Make document search**.
+- Unsaved changes are kept as a draft also where the browser blocks or has filled
+  its storage.
+- A lost answer no longer makes the editor say that another tab changed the
+  draft.
+- The pieces of a Split are read again after the files changed.
+- The columns arriving at a table are read again after a run.
+- A late answer no longer shows in a dialog, run history or run date note opened
+  after it was asked for.
+- What could not be read for a step is read again when the step is opened again.
+- A refused CSV export no longer suggests JSONL, which the page does not offer.
+- Typing Korean no longer changes the text shown from a document, which is only
+  for reading.
+- A lost answer no longer hides that a date was already loaded: the run date
+  question asks again.
+- A draft whose reading was lost, also that of a new job, is asked for again.
+- An edit redone after a lost answer to Undo is kept in the draft again.
+- A job whose opening was lost is opened again without reloading the page.
+- The memory limit on the Connections page no longer stays blank after a lost
+  answer.
+- A column list whose columns could not be read offers to read them again,
+  instead of saying that they are still being read.
+- An older answer no longer replaces a newer one in the kept questions, the
+  answering AI, the memory limit and the list of tables.
+
 ## 0.2.0 (2026-12-24)
 
 Search your own documents, which is still experimental, and a few additions to

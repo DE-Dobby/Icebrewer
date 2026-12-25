@@ -1,0 +1,15 @@
+  .n.influences {outline: 2px dashed var(--o3); outline-offset: 2px}
+  .eg.traced .e {stroke: var(--o); stroke-width: 3px !important}
+  .eg.influences .e {stroke: var(--o3); stroke-dasharray: 5 5}
+  .n.faded, .eg.faded {opacity: .35}
+  #lineage {margin: 10px 0; font-size: 13px; overflow-wrap: anywhere}
+  #lineage select {min-height: 38px; margin-bottom: 8px}
+  #lineage strong {display: block; font-size: 14px}
+  #lineage small {color: var(--mu)}
+  #lineage summary {color: var(--od); cursor: pointer; padding: 7px 0}
+  #lineage code {display: block; font-size: 12px; white-space: pre-wrap}
+  #lineage p {margin: 4px 0; line-height: 1.5}
+  #lineage .origin, #lineage .effect {padding-left: 8px; border-left: 3px solid var(--o)}
+  #lineage .effect {border-left: 2px dashed var(--o3); margin: 9px 0}
+  .app th .trace {appearance:none; border:0; background:transparent; border-radius:5px; padding:3px 5px; margin-left:-5px; color:var(--od); font-weight:600}
+  .app th .trace:hover, .app th .trace:focus-visible {background:var(--o2);text-decoration:underline;text-underline-offset:3px}

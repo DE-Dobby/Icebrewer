@@ -1,0 +1,127 @@
+{
+ "order": {
+  "draft_put": [
+   "orders",
+   "paid",
+   "verify",
+   "publish"
+  ],
+  "save": [
+   "orders",
+   "paid",
+   "verify",
+   "publish"
+  ]
+ },
+ "sent": {
+  "draft_put": {
+   "id": "…",
+   "name": "Order import",
+   "path": "orders.yaml",
+   "revision": "…",
+   "state": {
+    "automatic": [],
+    "base": "name: Order import\n\ncollect:\n  orders: orders.csv\n\ntransform:\n  paid:\n    from: orders\n    sql: |\n      SELECT * FROM orders WHERE amount > 0\n\nserve:\n  sales.orders:\n    from: paid\n    mode: upsert\n    key: id\n    check:\n      title: Check order IDs\n      unique: id\n      min_rows: 2\n",
+    "pendingInsert": [],
+    "reviewReload": false,
+    "sel": "orders",
+    "steps": {
+     "orders": {
+      "inputs": [],
+      "name": "Golden",
+      "path": "orders.csv",
+      "type": "file",
+      "x": 800,
+      "y": 18
+     },
+     "paid": {
+      "inputs": [
+       "orders"
+      ],
+      "name": "paid",
+      "query": "SELECT * FROM orders WHERE amount > 0\n",
+      "type": "sql",
+      "x": 800,
+      "y": 136
+     },
+     "publish": {
+      "inputs": [
+       "verify"
+      ],
+      "key": "id",
+      "mode": "upsert",
+      "table": "sales.orders",
+      "type": "load",
+      "x": 800,
+      "y": 372
+     },
+     "verify": {
+      "inputs": [
+       "paid"
+      ],
+      "min_rows": 2,
+      "name": "Check order IDs",
+      "type": "check",
+      "unique": "id",
+      "x": 800,
+      "y": 256
+     }
+    },
+    "tab": "cfg"
+   },
+   "token": "…"
+  },
+  "save": {
+   "draft": {
+    "id": "…",
+    "token": "…"
+   },
+   "job": null,
+   "revision": "…",
+   "run_date": null,
+   "steps": {
+    "orders": {
+     "inputs": [],
+     "name": "Golden",
+     "path": "orders.csv",
+     "type": "file",
+     "x": 800,
+     "y": 18
+    },
+    "paid": {
+     "inputs": [
+      "orders"
+     ],
+     "name": "paid",
+     "query": "SELECT * FROM orders WHERE amount > 0\n",
+     "type": "sql",
+     "x": 800,
+     "y": 136
+    },
+    "publish": {
+     "inputs": [
+      "verify"
+     ],
+     "key": "id",
+     "mode": "upsert",
+     "table": "sales.orders",
+     "type": "load",
+     "x": 800,
+     "y": 372
+    },
+    "verify": {
+     "inputs": [
+      "paid"
+     ],
+     "min_rows": 2,
+     "name": "Check order IDs",
+     "type": "check",
+     "unique": "id",
+     "x": 800,
+     "y": 256
+    }
+   },
+   "unchanged": false
+  }
+ }
+}

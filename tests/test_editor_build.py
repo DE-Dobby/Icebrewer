@@ -5,7 +5,9 @@ import re
 import pytest
 
 from icebrewer import i18n
-from test_editor_menus import browser, editor  # noqa: F401  (fixture)
+from editor_core import (  # noqa: F401  (browser is a fixture)
+    add_step, browser, card, chosen, editor, kept, keys, open_step, page_job, preview_says, saved, step, undo, view,
+)
 
 
 def project(root, transform, serve):
@@ -18,11 +20,6 @@ def project(root, transform, serve):
     )
 
 
-def settings(page, key):
-    page.locator(f".n[data-k={key}]").click()
-    page.click('#ins [data-b="cfg"]')
-
-
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_inputs_with_one_name_are_told_apart(tmp_path, browser, lang):  # noqa: F811
     project(
@@ -31,15 +28,19 @@ def test_inputs_with_one_name_are_told_apart(tmp_path, browser, lang):  # noqa: 
         "  qa.out: {from: joined, mode: overwrite}\n",
     )
     with editor(tmp_path, browser, lang) as page:
-        page.evaluate("N.orders.n=N.users.n='File';draw()")
-        settings(page, "joined")
+        for key in ("orders", "users"):
+            open_step(page, key)
+            page.fill("#nm", "File")
+        open_step(page, "joined")
         text = page.locator("#combine").inner_text()
         assert "orders" in text and "users" in text and "File" not in text
         # A name of its own is still what is shown.
-        assert page.evaluate("N.users.n='People';[stepName('orders'),stepName('users')]") == [
-            "File",
-            "People",
-        ]
+        open_step(page, "users")
+        page.fill("#nm", "People")
+        open_step(page, "joined")
+        text = page.locator("#combine").inner_text()
+        assert "File" in text and "People" in text
+        assert "orders" not in text and "users" not in text
 
 
 def test_card_follows_a_change_made_by_click(tmp_path, browser):  # noqa: F811
@@ -49,11 +50,25 @@ def test_card_follows_a_change_made_by_click(tmp_path, browser):  # noqa: F811
         "  qa.out: {from: once, mode: overwrite}\n",
     )
     with editor(tmp_path, browser, "ko") as page:
-        settings(page, "once")
+        open_step(page, "once")
         card = page.locator(".n[data-k=once] small")
         assert "id" in card.inner_text()
         page.locator("#summaryStep .sumChip button").last.click()
         assert i18n.strings("ko")["summaryNoKey"] in card.inner_text()
+
+
+# Where the line starts which has no button for adding a step on it.
+BARE_LINES = """() => [...document.querySelectorAll('#sv .eg')]
+  .filter(line => !line.querySelector('.pl'))
+  .map(line => {
+    const path = line.querySelector('.hit');
+    const at = path.getPointAtLength(0).matrixTransform(path.getScreenCTM());
+    return [...document.querySelectorAll('#cv .n')].find(card => {
+      const box = card.getBoundingClientRect();
+      return Math.abs(at.x - box.x - box.width / 2) < 3
+        && Math.abs(at.y - box.bottom) < 3;
+    })?.dataset.k;
+  })"""
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -65,42 +80,57 @@ def test_only_a_table_follows_a_check(tmp_path, browser, lang):  # noqa: F811
         "  qa.out: {from: orders, mode: overwrite, check: {not_null: [id]}}\n",
     )
     with editor(tmp_path, browser, lang) as page:
-        check = page.evaluate("Object.keys(N).find(k=>N[k].t==='chk')")
-        assert not page.locator(".pl").evaluate_all(
-            "(pills,check)=>pills.filter(p=>E[p.dataset.p][0]===check).length", check
-        )
-        page.locator(f".n[data-k={check}]").focus()
+        steps = page_job(page)["steps"]
+        (check,) = [k for k, s in steps.items() if s["type"] == "check"]
+        (table,) = [k for k, s in steps.items() if s["type"] == "load"]
+        assert page.evaluate(BARE_LINES) == [check]
+        card(page, check).focus()
         page.keyboard.press("+")
         offered = page.locator("[role=menuitem]:visible")
         assert offered.count() == 1
         page.keyboard.press("Escape")
-        page.evaluate("k=>link(k,'other')", check)
-        assert page.evaluate("msg") == t["badLink"]
+        # Drag the check's output onto a step which is not a table.
+        start = card(page, check).locator(".out").bounding_box()
+        end = card(page, "other").bounding_box()
+        page.mouse.move(start["x"] + start["width"] / 2, start["y"] + start["height"] / 2)
+        page.mouse.down()
+        page.mouse.move(end["x"] + end["width"] / 2, end["y"] + end["height"] / 2, steps=8)
+        page.mouse.up()
+        page.get_by_text(t["badLink"], exact=True).wait_for()
+        assert step(page, "other") == steps["other"]
 
         # Without its table the job is not saved, and the step is shown
         # in place of the key that the engine names.
-        page.evaluate(
-            "k=>{const table=E.find(e=>e[0]===k)[1];delete N[table];"
-            "E=E.filter(e=>e[1]!==table);sel=null;draw()}",
-            check,
-        )
+        card(page, table).click()
+        page.click("#del")
+        card(page, table).wait_for(state="detached")
+        assert card(page, check).count()
+        card(page, "other").click()
         page.click("#save")
         page.locator("#alert").filter(has_text=t["badLink"]).wait_for()
         assert "serve." not in page.inner_text("#alert")
-        assert page.evaluate("sel") == check
+        assert chosen(page) == check
+
+
+def refused_save(page):
+    """Save a job whose table takes each key once while its rows repeat one.
+    Returns the step of the table."""
+    steps = page_job(page)["steps"]
+    (table,) = [k for k, s in steps.items() if s["type"] == "load"]
+    open_step(page, "orders")
+    page.fill("#nm", "Rows")
+    assert chosen(page) == "orders"
+    page.click("#save")
+    return table
 
 
 def test_save_error_names_the_table_not_its_key(tmp_path, browser):  # noqa: F811
-    project(tmp_path, "", "  qa.out: {from: orders, mode: overwrite}\n")
+    project(tmp_path, "", "  qa.out: {from: orders, mode: upsert, key: id}\n")
     with editor(tmp_path, browser, "ko") as page:
-        key = page.evaluate("Object.keys(N).find(k=>N[k].t==='load')")
-        page.evaluate(
-            "k=>{N[k].c[1][1]='upsert';N[k].c[2][1]='id';sel=null;draw()}", key
-        )
-        page.click("#save")
+        key = refused_save(page)
         page.locator("#alert").filter(has_text="qa.out: ").wait_for()
         assert f"{key}:" not in page.inner_text("#alert")
-        assert page.evaluate("sel") == key
+        assert chosen(page) == key
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -112,14 +142,14 @@ def test_calculation_row_and_its_missing_message(tmp_path, browser, lang):  # no
         "  qa.out: {from: totals, mode: overwrite}\n",
     )
     with editor(tmp_path, browser, lang) as page:
-        settings(page, "totals")
+        open_step(page, "totals")
         page.get_by_text(t["summaryAddCalc"]).click()
         row = page.locator("#summaryStep .sumCalc").last
         picker = row.locator(".sfCombo").bounding_box()
         remove = row.locator(".sfDel").bounding_box()
         assert picker["width"] > 60
         assert abs(picker["y"] - remove["y"]) < 8
-        page.evaluate("frameShowMissing()")
+        page.click("#stepFinish")
         line = page.inner_text("#stepBar p")
         assert not re.search(r"(\S+): \1 ", line), line
 
@@ -128,7 +158,7 @@ def test_unfinished_table_step(tmp_path, browser):  # noqa: F811
     t = i18n.strings("ko")
     project(tmp_path, "", "  qa.out: {from: orders, mode: overwrite}\n")
     with editor(tmp_path, browser, "ko") as page:
-        page.evaluate("add('load',300,B2+16,'users')")
+        key = add_step(page, "load", "users")
         page.click("#stepFinish")
         field = page.locator('#tableStep [data-c="0"]')
         box = field.bounding_box()
@@ -138,9 +168,8 @@ def test_unfinished_table_step(tmp_path, browser):  # noqa: F811
         assert mark["y"] + mark["height"] <= box["y"] + 2
         assert hint["y"] >= box["y"] + box["height"] - 2
         # A table that is not named yet keeps its title over a reload.
-        key = page.evaluate("sel")
         title = page.locator(f".n[data-k={key}] b").inner_text()
-        page.evaluate("flushDraft()")
+        kept(page)
         page.reload()
         page.locator(f".n[data-k={key}]").wait_for()
         assert page.locator(f".n[data-k={key}] b").inner_text() == title != key
@@ -157,17 +186,18 @@ def test_removal_notice_is_not_against_the_edge(tmp_path, browser):  # noqa: F81
 
 
 def test_filter_names_its_field_as_the_panel_does(tmp_path, browser):  # noqa: F811
+    t = i18n.strings("ko")
     project(
         tmp_path,
         "  big: {filter: 'amount > 1', from: orders}\n",
         "  qa.out: {from: big, mode: overwrite}\n",
     )
     with editor(tmp_path, browser, "ko") as page:
-        settings(page, "big")
-        labels = page.evaluate(
-            "N.big.c[0][1]='';frameCheck('big').fields.map(f=>f.label)"
-        )
-        assert set(labels) == {i18n.strings("ko")["condition"]}
+        open_step(page, "big")
+        page.fill('[data-f="0:a"]', "")
+        card(page, "users").click()
+        said = page.locator("#stepLeave[open] p").first.inner_text()
+        assert said == t["leaveEmptyOne"].format(n=1, fields=t["condition"])
 
 
 def test_large_sql_editor_on_a_short_screen(tmp_path, browser):  # noqa: F811
@@ -177,7 +207,7 @@ def test_large_sql_editor_on_a_short_screen(tmp_path, browser):  # noqa: F811
         "  qa.out: {from: q, mode: overwrite}\n",
     )
     with editor(tmp_path, browser, "ko") as page:
-        settings(page, "q")
+        open_step(page, "q")
         page.get_by_role("button", name=i18n.strings("ko")["sqlStepBigger"]).click()
         page.set_viewport_size({"width": 640, "height": 360})
         columns = page.locator(".sqlBig .sqlColumns").bounding_box()
@@ -200,12 +230,11 @@ def test_first_undo_keeps_a_restored_new_job(tmp_path, browser):  # noqa: F811
     with editor(tmp_path, browser, "ko") as page:
         page.goto(page.url.split("?")[0].rstrip("/") + "/?file=fresh.yaml&new=")
         page.locator(".emptyAdd").first.wait_for()
-        page.evaluate("add('file',40,18)")
-        page.evaluate("flushDraft()")
+        add_step(page, "file")
         page.wait_for_url("**draft=**")
         page.reload()
         page.locator(".n").wait_for()
-        page.evaluate("undoEdit()")
+        undo(page)
         assert page.locator(".n").count() == 1
 
 
@@ -213,51 +242,77 @@ def test_source_is_titled_by_its_file_until_renamed(tmp_path, browser):  # noqa:
     project(tmp_path, "", "  qa.out: {from: orders, mode: overwrite}\n")
     (tmp_path / "Sales_2026.csv").write_text("id\n1\n")
     with editor(tmp_path, browser, "ko") as page:
-        page.evaluate("add('file',400,18)")
+        add_step(page, "file")
         path = page.locator('#ins [data-c="0"]')
-        path.fill("Sales_2026.csv")
-        assert page.evaluate("N[sel].n") == "Sales_2026"
-        path.fill("users.csv")
-        assert page.evaluate("N[sel].n") == "users"
-        path.fill("")
-        assert page.evaluate("N[sel].n") == "users"
+        name = page.locator("#cv .n.s b")
+        for typed, title in [
+            ("Sales_2026.csv", "Sales_2026"),
+            ("users.csv", "users"),
+            ("", "users"),
+        ]:
+            path.fill(typed)
+            assert name.inner_text() == page.input_value("#nm") == title
         page.fill("#nm", "people")
         path.fill("orders.csv")
-        assert page.evaluate("N[sel].n") == "people"
+        assert name.inner_text() == page.input_value("#nm") == "people"
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_one_name_per_type(tmp_path, browser, lang):  # noqa: F811
     t = i18n.strings(lang)
     project(tmp_path, "", "  qa.out: {from: orders, mode: overwrite}\n")
+    spellings = [
+        (["int32", "int"], "typeInt"),
+        (["int64", "long"], "typeLong"),
+        (["double", "decimal"], "typeDecimal"),
+        (["string", "large_string"], "typeText"),
+        (["date32[day]", "date"], "typeDate"),
+        (["timestamp[us]", "timestamptz"], "typeTime"),
+        (["bool", "boolean"], "typeBool"),
+    ]
+    # A preview's answer whose table has a column of every spelling.
+    schema = {name: name for spelled, _ in spellings for name in spelled}
+    answer = dict(
+        ok=True,
+        errors=[],
+        targets={"t": dict(table="qa.out", schema=schema, preview=[], current=0,
+                           incoming=0, after=0, checks=[])},
+        results={},
+        steps={},
+        run_date=None,
+    )
     with editor(tmp_path, browser, lang) as page:
-        for spelled, key in [
-            (["int32", "int"], "typeInt"),
-            (["int64", "long"], "typeLong"),
-            (["double", "decimal"], "typeDecimal"),
-            (["string", "large_string"], "typeText"),
-            (["date32[day]", "date"], "typeDate"),
-            (["timestamp[us]", "timestamptz"], "typeTime"),
-            (["bool", "boolean"], "typeBool"),
-        ]:
-            assert page.evaluate("a=>a.map(typeName)", spelled) == [t[key]] * 2
+        page.route("**/verify", lambda sent: sent.fulfill(json=answer))
+        page.click("#verify")
+        page.locator("#targets summary").first.click()
+        shown = page.locator("#targets th small")
+        shown.first.wait_for()
+        assert shown.all_inner_texts() == [
+            t[key] for spelled, key in spellings for _ in spelled
+        ]
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_duplicate_keys_offer_the_step_that_removes_them(tmp_path, browser, lang):  # noqa: F811
-    project(tmp_path, "", "  qa.out: {from: orders, mode: overwrite}\n")
+    project(tmp_path, "", "  qa.out: {from: orders, mode: upsert, key: id}\n")
     with editor(tmp_path, browser, lang) as page:
-        key = page.evaluate("Object.keys(N).find(k=>N[k].t==='load')")
-        page.evaluate(
-            "k=>{N[k].c[1][1]='upsert';N[k].c[2][1]='id';sel=null;draw()}", key
-        )
-        page.click("#save")
+        refused_save(page)
         page.locator("#alert .dupAdd").wait_for()
         text = page.inner_text("#alert")
         assert "id" in text and "SELECT" not in text and "docs/" not in text
         page.click("#alert .dupAdd")
-        assert page.evaluate("[N[sel].t,N[sel].c[0][1]]") == ["dd", "id"]
-        assert page.input_value("#nm") == page.evaluate("T.dd[1]")
+        added = step(page, chosen(page))
+        assert [added["type"], added["key"]] == ["dedupe", "id"]
+        assert page.input_value("#nm") == i18n.strings(lang)["dedupe"]
+
+
+def test_another_refusal_offers_no_deduplicate(tmp_path, browser):  # noqa: F811
+    project(tmp_path, '  big: {from: orders, filter: "amount > 0"}\n', "  qa.out: {from: big, mode: overwrite}\n")
+    with editor(tmp_path, browser, "en") as page:
+        page.route("**/verify", lambda sent: sent.fulfill(json=dict(ok=False, error="big: refused")))
+        page.click("#verify")
+        page.locator("#alert").get_by_text("refused").wait_for()
+        assert not page.locator("#alert .dupAdd").count()
 
 
 def test_error_names_the_step_not_its_line(tmp_path, browser):  # noqa: F811
@@ -267,10 +322,17 @@ def test_error_names_the_step_not_its_line(tmp_path, browser):  # noqa: F811
         "  qa.out: {from: q, mode: overwrite}\n",
     )
     with editor(tmp_path, browser, "ko") as page:
-        said = page.evaluate(
-            "N.q.n='SQL';screenError('transform.q (line 21): nope')"
+        open_step(page, "q")
+        page.fill("#nm", "SQL")
+        page.route(
+            "**/save",
+            lambda sent: sent.fulfill(
+                status=400, json={"error": "transform.q (line 21): nope"}
+            ),
         )
-        assert said == "SQL: nope"
+        page.click("#save")
+        page.locator("#alert").filter(has_text="nope").wait_for()
+        assert page.inner_text("#alert") == "SQL: nope"
 
 
 def test_a_file_card_names_its_kind(tmp_path, browser):  # noqa: F811
@@ -285,6 +347,7 @@ def test_a_file_card_names_its_kind(tmp_path, browser):  # noqa: F811
         ] == ["PARQUET", "AVRO", "ORC"]
 
 
+@pytest.mark.usefixtures("local_tokenizer")
 @pytest.mark.parametrize("lang", ["en", "ko"])
 @pytest.mark.parametrize("width", [1280, 420])
 def test_the_search_box_and_its_button_share_a_row(
@@ -298,13 +361,15 @@ def test_the_search_box_and_its_button_share_a_row(
     )
     with editor(tmp_path, browser, lang) as page:
         page.set_viewport_size({"width": width, "height": 800})
-        page.evaluate("selectStep(Object.keys(N).find(k=>N[k].t==='load'))")
+        (table,) = set(keys(page)) - {"docs", "vectors"}
+        card(page, table).click()
         page.click('#ins [data-b="search"]')
         field = page.locator("#searchForm input").bounding_box()
         button = page.locator("#searchForm button").bounding_box()
         assert field["y"] == button["y"] and field["width"] > 3 * button["width"]
 
 
+@pytest.mark.usefixtures("local_tokenizer")
 def test_a_search_hit_without_a_distance_is_shown(tmp_path, browser):  # noqa: F811
     (tmp_path / "docs.csv").write_text("document_id,text\n1,hello\n")
     (tmp_path / "orders.yaml").write_text(
@@ -323,7 +388,8 @@ def test_a_search_hit_without_a_distance_is_shown(tmp_path, browser):  # noqa: F
                 }
             ),
         )
-        page.evaluate("selectStep(Object.keys(N).find(k=>N[k].t==='load'))")
+        (table,) = set(keys(page)) - {"docs", "vectors"}
+        card(page, table).click()
         page.click('#ins [data-b="search"]')
         page.fill("#searchForm input", "apple")
         page.click("#searchForm button")

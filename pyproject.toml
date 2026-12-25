@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "icebrewer"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local visual pipeline editor and Apache Iceberg runner"
 readme = "docs/package.md"
 authors = [{name = "Daeseong Kim"}]
-license = "Apache-2.0 AND OFL-1.1"
-license-files = ["LICENSE", "icebrewer/fonts/LICENSE.txt"]
+license = "Apache-2.0 AND OFL-1.1 AND MIT"
+license-files = ["LICENSE", "icebrewer/fonts/LICENSE.txt", "icebrewer/web/LICENSES.md"]
 requires-python = ">=3.11,<3.15"
 keywords = ["apache-iceberg", "data-pipeline", "etl", "elt", "datafusion", "pyiceberg", "data-engineering", "yaml"]
 classifiers = [
@@ -43,7 +43,7 @@ packages = ["icebrewer", "icebrewer.examples", "icebrewer.docs"]
 package-dir = {"icebrewer.examples" = "examples", "icebrewer.docs" = "docs"}
 include-package-data = false
 [tool.setuptools.package-data]
-icebrewer = ["*.svg", "*.html", "*.json", "fonts/*.woff2", "fonts/LICENSE.txt"]
+icebrewer = ["*.svg", "*.html", "*.json", "fonts/*.woff2", "fonts/LICENSE.txt", "web/*"]
 "icebrewer.examples" = ["orders.csv", "orders.yaml", "customers.csv", "daily_orders.csv", "daily.yaml", "raw.yaml", "summaries.yaml", "start/*"]
 "icebrewer.docs" = ["*.md", "compose.editor.yaml", "compose.run.yaml"]
 [tool.setuptools.exclude-package-data]

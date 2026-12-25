@@ -77,33 +77,24 @@ DEFAULT_NAMES = dict(
     dd="dedupe",
     sql="custom",
 )
-FRAGMENTS = (
-    "fonts.html",
-    "activation.html",
-    "studio.html",
-    "assist.html",
-    "browse.html",
-    "stations.svg",
-    "preferences.html",
-    "connection-form.html",
-    "step-fields.html",
-    "conditions.html",
-    "combine.html",
-    "table-step.html",
-    "documents.html",
-    "summary.html",
-    "panel-done.html",
-    "run-date-dialog.html",
-    "run-date.html",
-    "parts.html",
-    "tidy.html",
-    "checks.html",
-    "kept.html",
-    "searchstart.html",
-    "sql-step.html",
-    "lineage.html",
-    "answer.html",
-)
+FRAGMENTS = ("fonts.html", "stations.svg")
+
+
+def inline_bundle(page, name, sentences, nonce):
+    """Put a page's built script and style into it, where the policy allows them."""
+    built = Path(__file__).with_name("web")
+    css = (built / f"{name}.css").read_text(encoding="utf-8")
+    js = (built / f"{name}.js").read_text(encoding="utf-8")
+    # Only the sentences whose key stands in the script, in quotes of any kind.
+    named = set(re.findall(r"""(?<=["'`])\w+(?=["'`])""", js))
+    used = {key: text for key, text in sentences.items() if key in named}
+    # A block of data, which the browser does not run. "<" must not end it early.
+    data = json.dumps(used, ensure_ascii=False).replace("<", "\\u003c")
+    return page.replace(f"<!-- {name}.css -->", f"<style>\n{css}</style>").replace(
+        f"<!-- {name}.js -->",
+        f'<script type="application/json" id="i18n">{data}</script>\n'
+        f'<script nonce="{nonce}">\n{js}</script>',
+    )
 
 
 def translate_reasons(steps, lang):
@@ -1342,7 +1333,17 @@ def download(body, root, output):
         raise ValueError("Invalid export options")
     name = storage.name(body["table"])
     ext = ".parquet" if body["format"] == "parquet" else ".csv"
-    write(root, name, output, ext, body["snapshot"], excel=body["format"] == "excel")
+    try:
+        excel = body["format"] == "excel"
+        write(root, name, output, ext, body["snapshot"], excel=excel)
+    except ValueError as exc:
+        # The page offers no JSONL, which the command line does.
+        wanted = r"CSV cannot represent columns (.+)\. Use Parquet or JSONL\."
+        if not (found := re.fullmatch(wanted, str(exc))):
+            raise
+        raise ValueError(
+            f"CSV cannot represent columns {found[1]}. Use Parquet."
+        ) from exc
     filename = re.sub(r"[^A-Za-z0-9_.]", "_", name)[:150] + ext
     return filename, output.tell()
 
@@ -1626,23 +1627,21 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                 )
             if route not in ("/", "/connections", "/jobs"):
                 return self.send_error(404)
-            page = (
-                Path(__file__)
-                .with_name(
-                    "connections.html"
-                    if route == "/connections"
-                    else "jobs.html"
-                    if route == "/jobs"
-                    or (
-                        not path
-                        and "?job=" not in self.path
-                        and "?file=" not in self.path
-                        and "?draft=" not in self.path
-                    )
-                    else "index.html"
+            bundle = (
+                "connections"
+                if route == "/connections"
+                else "jobs"
+                if route == "/jobs"
+                or (
+                    not path
+                    and "?job=" not in self.path
+                    and "?file=" not in self.path
+                    and "?draft=" not in self.path
                 )
-                .read_text(encoding="utf-8")
+                else "editor"
             )
+            template = f"{bundle}.html"
+            page = Path(__file__).with_name(template).read_text(encoding="utf-8")
             for asset in FRAGMENTS:
                 marker = f"<!-- {asset} -->"
                 if marker in page:
@@ -1668,7 +1667,6 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                 header = header.replace(f"<a {link}", f'<a {link} aria-current="page"')
                 page = page.replace("<!-- header -->", header)
             nonce = secrets.token_urlsafe(24)
-            page = page.replace("<script>", f'<script nonce="{nonce}">')
             page = re.sub(r"@@(\w+)@@", lambda m: labels[m[1]], page)
             if "<!-- copy -->" in page:
                 # After the labels, since a folder may hold "@@" in its name.
@@ -1681,6 +1679,8 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                     if warnings
                     else "",
                 )
+            # Last, so that no replacement above rewrites a text of the bundle.
+            page = inline_bundle(page, bundle, strings(lang), nonce)
             self.reply(
                 page.encode(),
                 "text/html",

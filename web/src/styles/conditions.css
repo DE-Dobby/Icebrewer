@@ -1,0 +1,10 @@
+.condSeg{display:grid;grid-template-columns:1fr 1fr;gap:3px;border:1px solid var(--ln);border-radius:9px;padding:3px;background:#faf8f6}
+.condSeg button{border:0;border-radius:7px;background:none;padding:5px 6px;color:var(--mu)!important}
+.condSeg button[aria-pressed=true]{background:#fff;box-shadow:0 0 0 1px var(--o);color:var(--od)!important;font-weight:600}
+#condCount{min-height:60px;margin-top:10px;padding:9px 12px;border-radius:9px;background:#faf8f6;color:var(--mu);overflow-wrap:anywhere}
+#condCount.done{background:#edf6f0}
+#condCount b{display:block;color:#1f7a46}
+#condCount small{display:block;font-size:12px}
+#ins.condRows #columnPicker{display:none}
+/* Leaving an empty box shows its hint. The line is already there, so nothing moves. */
+#ins textarea[data-filter]+.fieldError{display:block;min-height:1.5em}

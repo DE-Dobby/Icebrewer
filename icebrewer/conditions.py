@@ -1,6 +1,6 @@
 """The Filter step's condition rows.
 
-The page writes SQL from rows (conditions.html). This module reads SQL back
+The page writes SQL from rows (web/src/steps/filter/logic.ts). This module reads SQL back
 into rows. step_input.py answers row counts and value lists.
 """
 

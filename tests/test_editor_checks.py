@@ -10,6 +10,8 @@ import pytest
 
 from icebrewer import i18n
 from icebrewer.pipeline import parse
+from editor_core import chosen, frames, late_columns, preview_says, steps, take_option
+from editor_panels import Drafts
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
 WIDE = "아주 긴 이름을 가진 고객 구분 열 " * 4
@@ -42,8 +44,10 @@ def rule(page, kind):
     return page.locator(f'.checksRule[data-kind="{kind}"]')
 
 
-def saved(page):
-    return page.evaluate("()=>Object.values(serialize()).find(s=>s.type==='check')")
+def sent(page):
+    """The check as it would be saved now, also where nothing is edited."""
+    (check,) = [s for s in steps(page).values() if s["type"] == "check"]
+    return check
 
 
 def add(page, kind):
@@ -53,8 +57,7 @@ def add(page, kind):
 
 def pick(page, name):
     search = page.locator(".checksEdit .sfPop input")
-    search.fill(name)
-    search.press("Enter")
+    take_option(search, name)
 
 
 def shot(page, name):
@@ -84,9 +87,9 @@ def test_each_rule_has_its_own_result(tmp_path, browser, lang):  # noqa: F811
         )
         shot(page, f"check-results-{lang}")
         # Opening a saved job rewrites nothing.
-        before = saved(page)
+        before = sent(page)
         rule(page, "not_null").first.locator(".checksTitle").click()
-        assert saved(page) == before
+        assert sent(page) == before
         assert page.locator("#save").is_disabled()
 
 
@@ -95,13 +98,14 @@ def test_add_every_kind_undo_and_save(tmp_path, browser, lang):  # noqa: F811
     t = i18n.strings(lang)
     project(tmp_path, "{min_rows: 1}")
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page)
         add(page, "unique")
         pick(page, "id")
         pick_more = page.locator('[data-f="checks:col:unique"]')
         pick_more.click()
         pick(page, "line")
-        assert saved(page)["unique"] == ["id", "line"]
+        assert drafts.of("check")["unique"] == ["id", "line"]
         rule(page, "unique").locator(".checksResult.pass").wait_for()
         assert t["checksUniqueTogether"] in page.inner_text(".checks")
 
@@ -130,24 +134,25 @@ def test_add_every_kind_undo_and_save(tmp_path, browser, lang):  # noqa: F811
         page.locator(".checksValues label", has_text="south").locator("input").check()
         page.fill('[data-f="checks:typed"]', "east")
         page.press('[data-f="checks:typed"]', "Enter")
-        assert saved(page)["values"] == {"region": ["north", "south", "east"]}
+        assert drafts.of("check")["values"] == {"region": ["north", "south", "east"]}
         rule(page, "values").locator(".checksResult.pass").wait_for()
         shot(page, f"check-values-{lang}")
 
-        whole = saved(page)
+        whole = drafts.of("check")
         rule(page, "range").locator(".checksDel").click()
-        assert "range" not in saved(page)
+        assert "range" not in drafts.of("check")
         page.locator(".wf").click()
         page.keyboard.press("ControlOrMeta+z")
         settings(page)
-        assert saved(page) == whole
+        assert drafts.of("check") == whole
         page.locator(".wf").click()
         page.keyboard.press("ControlOrMeta+Shift+z")
         settings(page)
-        assert "range" not in saved(page)
+        assert "range" not in drafts.of("check")
 
-        page.keyboard.press("ControlOrMeta+s")
-        page.wait_for_function("()=>!busy && $('save').disabled")
+        with page.expect_response("**/save"):
+            page.keyboard.press("ControlOrMeta+s")
+        page.locator("#save:disabled").wait_for()
         check = parse((tmp_path / "orders.yaml").read_text())["serve"]["qa.out"][
             "check"
         ]
@@ -160,6 +165,7 @@ def test_add_every_kind_undo_and_save(tmp_path, browser, lang):  # noqa: F811
 def test_values_typed_one_after_another_are_all_kept(tmp_path, browser):  # noqa: F811
     project(tmp_path, "{min_rows: 1}")
     with editor(tmp_path, browser, "en") as page:
+        drafts = Drafts(page)
         settings(page)
         add(page, "values")
         pick(page, "region")
@@ -173,7 +179,7 @@ def test_values_typed_one_after_another_are_all_kept(tmp_path, browser):  # noqa
         page.keyboard.type("tin")
         page.click('[data-f="checks:typedAdd"]')
         page.locator(".checksChips button").nth(2).wait_for()
-        assert saved(page)["values"] == {"region": ["gold", "silver", "tin"]}
+        assert drafts.of("check")["values"] == {"region": ["gold", "silver", "tin"]}
 
 
 def test_a_column_type_is_shown_as_text(tmp_path, browser):  # noqa: F811
@@ -194,9 +200,10 @@ def test_a_column_of_the_same_list_is_not_taken_twice(tmp_path, browser):  # noq
     with editor(tmp_path, browser, "en") as page:
         settings(page)
         rule(page, "not_null").first.locator(".checksTitle").click()
-        page.click('[data-f="checks:col:0"]')
+        # The closed list, not the box that stands there until the columns are here.
+        page.click('button[data-f="checks:col:0"]')
         pick(page, "amount")
-        assert saved(page)["not_null"] == ["region", "amount"]
+        assert sent(page)["not_null"] == ["region", "amount"]
 
 
 def test_a_kind_held_once_opens_the_rule_there(tmp_path, browser):  # noqa: F811
@@ -207,7 +214,7 @@ def test_a_kind_held_once_opens_the_rule_there(tmp_path, browser):  # noqa: F811
     )
     with editor(tmp_path, browser, "en") as page:
         settings(page)
-        before = saved(page)
+        before = sent(page)
         add(page, "unique")
         assert t["checksOneOnly"] in page.inner_text(".checksEdit")
         add(page, "min_rows")
@@ -219,7 +226,7 @@ def test_a_kind_held_once_opens_the_rule_there(tmp_path, browser):  # noqa: F811
             ".checksEdit"
         )
         assert rule(page, "values").count() == 1
-        assert saved(page) == before
+        assert sent(page) == before
 
 
 def test_suggestions_are_added_only_by_a_click(tmp_path, browser):  # noqa: F811
@@ -231,7 +238,7 @@ def test_suggestions_are_added_only_by_a_click(tmp_path, browser):  # noqa: F811
         offers.first.wait_for()
         assert t["checksSoFar"] in page.inner_text(".checks")
         assert offers.first.locator("small").inner_text().strip()
-        assert set(saved(page)) & {"unique", "not_null", "values", "range"} == set()
+        assert set(sent(page)) & {"unique", "not_null", "values", "range"} == set()
         # Three first. The rest are one click away.
         assert offers.count() == 4
         page.click('[data-f="checks:allSuggestions"]')
@@ -261,19 +268,20 @@ def test_reference_from_the_list_or_typed(tmp_path, browser):  # noqa: F811
         "sys.argv = args\n"
     )
     with editor(tmp_path, browser, "en", setup) as page:
+        drafts = Drafts(page)
         settings(page)
         add(page, "exists_in")
         pick(page, "customer")
         page.select_option('[data-f="checks:table"]', "ref.customers")
         page.select_option('[data-f="checks:arg:0"]', "customer")
-        assert saved(page)["exists_in"] == {"customer": "ref.customers.customer"}
+        assert drafts.of("check")["exists_in"] == {"customer": "ref.customers.customer"}
         # 9 is not a known customer.
         rule(page, "exists_in").locator(".checksResult.fail").wait_for()
         assert "9" in rule(page, "exists_in").inner_text()
         shot(page, "check-reference-en")
         page.click('[data-f="checks:type"]')
         page.fill('[data-f="checks:arg:0"]', "other.place.id")
-        assert saved(page)["exists_in"] == {"customer": "other.place.id"}
+        assert drafts.of("check")["exists_in"] == {"customer": "other.place.id"}
 
 
 def test_reference_falls_back_to_typing(tmp_path, browser):  # noqa: F811
@@ -284,12 +292,13 @@ def test_reference_falls_back_to_typing(tmp_path, browser):  # noqa: F811
             "**/tables",
             lambda route: route.fulfill(json={"error": "Unknown action"}),
         )
+        drafts = Drafts(page)
         settings(page)
         add(page, "exists_in")
         pick(page, "customer")
         page.locator(".checksEdit", has_text=t["checksNoTables"]).wait_for()
         page.locator('[data-f="checks:arg:0"]').press_sequentially("sales.c.id")
-        assert saved(page)["exists_in"] == {"customer": "sales.c.id"}
+        assert drafts.of("check")["exists_in"] == {"customer": "sales.c.id"}
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -303,6 +312,7 @@ def test_wide_input_draft_and_steady_layout(tmp_path, browser, lang):  # noqa: F
     )
     with editor(tmp_path, browser, lang) as page:
         page.set_viewport_size({"width": 1280, "height": 720})
+        drafts = Drafts(page)
         settings(page)
         add(page, "not_null")
         page.locator(".checksEdit .sfPop [role=option]").nth(199).wait_for()
@@ -311,14 +321,16 @@ def test_wide_input_draft_and_steady_layout(tmp_path, browser, lang):  # noqa: F
         line.locator(".checksResult").filter(has_text=t["checksPassed"]).wait_for()
         height = line.locator(".checksHead").bounding_box()["height"]
         # A new run of the rules keeps every line where it is.
-        page.evaluate("stepStale()")
+        # A return to the window reads everything again.
+        with page.expect_response("**/step_input"):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
         line.locator(".checksResult").filter(has_text=t["checksPassed"]).wait_for()
         assert line.locator(".checksHead").bounding_box()["height"] == height
         assert page.locator("#ins").evaluate("e=>e.scrollWidth<=e.clientWidth")
         shot(page, f"check-wide-{lang}")
 
         add(page, "range")
-        page.wait_for_function("() => !!draftRef && !writing && !unconfirmed()")
+        drafts.state()
         page.reload()
         page.locator(".n:visible").first.wait_for()
         settings(page)
@@ -367,17 +379,22 @@ def test_a_new_check_step_guesses_no_column(tmp_path, browser, lang):  # noqa: F
     t = i18n.strings(lang)
     project(tmp_path, "{unique: id}")
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         page.locator(".n[data-k]").first.click()
         page.locator(".lb").nth(1).click()
         page.click("[data-t=chk]")
         page.locator(".checks").wait_for()
         assert page.locator(".checksRule").count() == 0
-        new = "()=>Object.values(N).filter(n=>n.t==='chk').at(-1)"
-        assert page.evaluate(f"({new})().c.map(c=>c[1])") == ["", ""]
+        new = chosen(page)
+        rules = {"unique", "not_null", "values", "range", "min_rows", "exists_in"}
+        step = drafts.step(new)
+        assert step["type"] == "check" and not rules & set(step), step
         # Suggestions come from the data and wait for a click.
         page.locator(".checksSuggest button").first.wait_for()
         assert page.locator(".checksRule").count() == 0
-        assert page.evaluate(f"invalidDraft(({new})())[1]") == t["checksNone"]
+        assert not rules & set(drafts.step(new))
+        page.click("#verify")
+        page.locator("#alert").filter(has_text=t["checksNone"]).wait_for()
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -385,6 +402,7 @@ def test_numbers_read_with_separators_and_may_be_typed_so(tmp_path, browser, lan
     t = i18n.strings(lang)
     project(tmp_path, "{min_rows: 30, range: {amount: [0, 1000000]}}")
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page)
         low, high = "0", "1000000"
         words = t["checksLineRange"].format(column="amount", low=low, high=high)
@@ -396,11 +414,11 @@ def test_numbers_read_with_separators_and_may_be_typed_so(tmp_path, browser, lan
         top = page.locator('[data-f="checks:high"]')
         assert top.input_value() == "1000000"
         top.fill("2,000,000")
-        assert saved(page)["range"]["amount"] == [0, 2000000]
+        assert drafts.of("check")["range"]["amount"] == [0, 2000000]
         rule(page, "min_rows").locator(".checksHead button").first.click()
         page.locator('[data-f="checks:min"]').press_sequentially("00")
         page.locator('[data-f="checks:min"]').fill("3,000")
-        assert saved(page)["min_rows"] == 3000
+        assert drafts.of("check")["min_rows"] == 3000
         # The fields keep the typed text after the editor is opened again.
         assert page.locator('[data-f="checks:min"]').input_value() == "3,000"
         least = t["checksLineMinRows"].format(n="3,000")
@@ -457,3 +475,79 @@ def test_a_long_decimal_ticked_and_saved_stays_as_written(tmp_path, browser, lan
     text = (tmp_path / "orders.yaml").read_text()
     assert f"[1.0000, {long}]" in text
     assert "range: {v: [1.0000, 1234567890123.4568]}" in text
+
+
+def test_late_columns_open_the_list_of_a_box_nobody_typed_in(tmp_path, browser):  # noqa: F811
+    from playwright.sync_api import expect
+
+    project(tmp_path, "{min_rows: 1}")
+    with editor(tmp_path, browser, "en") as page:
+        with late_columns(page) as arrive:
+            settings(page)
+            add(page, "not_null")
+            # The page put the focus into the box: there is no list to show yet.
+            expect(page.locator(".checksEdit input")).to_be_focused()
+            arrive()
+            expect(page.locator(".checksEdit .sfPop input")).to_be_focused()
+        pick(page, "amount")
+
+
+def test_late_columns_keep_the_focus_on_a_rule_to_repair(tmp_path, browser):  # noqa: F811
+    from playwright.sync_api import expect
+
+    project(tmp_path, "{min_rows: 30}")
+    with editor(tmp_path, browser, "en") as page:
+        with late_columns(page) as arrive:
+            check = dict(ok=False, rule="unique", columns=["id"])
+            preview_says(page, {"verify": dict(status="failed", checks=[check])})
+            page.press("#repair", "Enter")
+            expect(page.locator('#ins input[data-c="0"]')).to_be_focused()
+            arrive()
+            # The box gave way to the list's button, which holds the focus now.
+            expect(page.locator('#ins button[data-c="0"]')).to_be_focused()
+
+
+def test_late_columns_leave_a_box_somebody_clicked(tmp_path, browser):  # noqa: F811
+    from playwright.sync_api import expect
+
+    project(tmp_path, "{not_null: [region]}")
+    with editor(tmp_path, browser, "en") as page:
+        with late_columns(page) as arrive:
+            settings(page)
+            rule(page, "not_null").locator(".checksTitle").click()
+            box = page.locator('.checksEdit input[data-f="checks:col:0"]')
+            box.click()
+            arrive()
+            # The chips of the other columns show that the names are here.
+            page.wait_for_load_state("networkidle")
+            frames(page)
+            expect(box).to_be_focused()
+            page.keyboard.press("End")
+            page.keyboard.type("_id")
+            expect(box).to_have_value("region_id")
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_value_search_does_not_follow_to_the_next_rule(tmp_path, browser, lang):  # noqa: F811
+    rows = ["region,city", "north,seoul", "south,busan"]
+    project(tmp_path, "{values: {region: [north], city: [seoul]}}", rows)
+    with editor(tmp_path, browser, lang) as page:
+        settings(page)
+        titles = rule(page, "values").locator(".checksTitle")
+        titles.first.click()
+        page.locator('[data-f="checks:value:south"]').wait_for()
+        # The other rule is chosen before the pause after the typing has passed,
+        # as happens on a slow page. In one task it always is.
+        page.evaluate(
+            """() => {
+              const box = document.querySelector('[data-f="checks:values"]');
+              const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+              value.set.call(box, "sou");
+              box.dispatchEvent(new Event("input", { bubbles: true }));
+              document.querySelectorAll('.checksRule[data-kind="values"] .checksTitle')[1].click();
+            }"""
+        )
+        page.locator('[data-f="checks:value:busan"]').wait_for()
+        page.wait_for_timeout(600)  # longer than the pause
+        assert page.input_value('[data-f="checks:values"]') == ""
+        assert page.locator('[data-f="checks:value:busan"]').count() == 1

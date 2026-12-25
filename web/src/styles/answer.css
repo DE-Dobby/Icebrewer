@@ -1,0 +1,35 @@
+  .ansSeg{display:flex;gap:2px;padding:3px;border-radius:10px;background:#f3efec;margin-bottom:8px}
+  .app .ansSeg button{flex:1;border:0;border-radius:8px;background:none;padding:6px 8px;font:inherit;cursor:pointer}
+  .app .ansSeg button[aria-pressed=true]{background:#fff;box-shadow:0 0 0 1px var(--o);color:var(--od);font-weight:600}
+  .ansAt{display:flex;flex-wrap:wrap;gap:0 8px;align-items:baseline;margin:0 0 6px;font-size:12px;color:var(--mu)}
+  .ansAt[hidden]{display:none}
+  .ansAt span{flex:1;min-width:0;overflow-wrap:anywhere}
+  .ansBox{margin:10px 0;padding:10px 12px;border:1px solid var(--o3);border-radius:10px;background:var(--o1);line-height:1.7;overflow-wrap:anywhere}
+  .ansBox[data-none]{border-color:var(--ln);background:#f7f4f2}
+  .ansBox p,.ansBox li{white-space:pre-wrap}
+  .ansBox p{margin:0}
+  .ansBox ul,.ansBox ol{margin:4px 0;padding-left:22px}
+  .ansBox code{background:#fff;border:1px solid var(--ln);border-radius:4px;padding:0 3px;font-size:.92em}
+  .ansBox pre{margin:6px 0;overflow-x:auto}
+  .ansBox pre code{display:block;padding:6px 8px}
+  .ansBox small{display:block;margin-top:6px;color:var(--mu)}
+  .app .ansBox .ansMark{border:0;border-radius:4px;background:var(--o2);color:var(--od);font:inherit;font-size:11px;font-weight:700;padding:0 5px;margin:0 1px;vertical-align:super;line-height:1.4;cursor:pointer}
+  #aiPick{--o:#e24a0b;--od:#b83b07;--o1:#fff6ef;--ln:#e3dedb;--mu:#756d68;width:min(460px,94vw);max-height:92vh;overflow:auto;border:none;border-radius:15px;padding:20px}
+  #aiPick h3{margin:0 0 4px}
+  #aiPick:not([open]){display:none}
+  #aiPick input{accent-color:var(--o)}
+  #aiPick fieldset{border:0;margin:0;padding:0;min-width:0}
+  #aiPick .choice{display:block;margin:8px 0;padding:10px;border:1px solid var(--ln);border-radius:8px}
+  #aiPick .choice:has(>label input:checked){border-color:var(--o);background:var(--o1)}
+  #aiPick .choice label{display:flex;gap:8px;cursor:pointer}
+  #aiPick .choice small{display:block;color:var(--mu)}
+  #aiPick .more{display:grid;gap:8px;margin-top:8px}
+  #aiPick .more[hidden],#aiPick .more [hidden]{display:none!important}
+  #aiPick .more label{display:grid;gap:3px;font-size:12px}
+  #aiPick .more label.check{display:flex;gap:6px}
+  #aiPick input:not([type=radio],[type=checkbox]),#aiPick select{width:100%;box-sizing:border-box;border:1px solid var(--ln);border-radius:8px;padding:6px 10px;font:inherit}
+  #aiPick footer{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+  #aiPick .bt{border:1px solid var(--ln);border-radius:14px;background:#fff;color:var(--od);padding:6px 12px;font:inherit;cursor:pointer}
+  #aiPick .bt.p{background:var(--o);border-color:var(--o);color:#fff}
+  #aiPick .bt[hidden]{display:none}
+  #aiPick p{margin:8px 0}

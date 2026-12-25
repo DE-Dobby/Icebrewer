@@ -25,7 +25,7 @@ Apache Iceberg tables from files or databases without running a cluster. It fits
 analysts and engineers who work alone, on data that fits in one machine's memory.
 DataFusion runs the transforms and PyIceberg writes the tables.
 
-0.2.0 is an Alpha release. The command line, output formats, editor and behaviour can change
+0.3.0 is an Alpha release. The command line, output formats, editor and behaviour can change
 between 0.x versions, while version 1 YAML stays readable ([compatibility](docs/maintenance.md)).
 Feedback in [GitHub issues](https://github.com/DE-Dobby/Icebrewer/issues/new/choose) is welcome.
 

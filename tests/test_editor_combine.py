@@ -8,6 +8,8 @@ import pytest
 
 from icebrewer import combine, i18n
 from icebrewer.pipeline import parse
+from editor_core import add_step, chosen, undo
+from editor_panels import Drafts
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
 LONG = "아주 긴 이름을 가진 매출 지역 구분 열 " * 4
@@ -71,7 +73,7 @@ def shot(page, name):
 
 
 def panel_fits(page):
-    return page.evaluate("$('ins').scrollWidth<=$('ins').clientWidth+1")
+    return page.locator("#ins").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -79,6 +81,7 @@ def test_join_from_lists(tmp_path, browser, lang):  # noqa: F811
     t = i18n.strings(lang)
     join_project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page, "joined")
         assert not page.locator("#ins [data-c]").count()
         pictures = page.get_by_role("radio")
@@ -113,7 +116,7 @@ def test_join_from_lists(tmp_path, browser, lang):  # noqa: F811
         chips = page.locator("#combine .combineChips button")
         assert chips.all_inner_texts() == ["grade ✕", "region ✕"]
         chips.nth(1).press("Enter")
-        assert page.evaluate("serialize().joined.take") == ["grade"]
+        assert drafts.step("joined")["take"] == ["grade"]
         assert saved(page, tmp_path, "joined") == {
             "join": ["orders", "customers"],
             "by": "customer_id",
@@ -125,13 +128,13 @@ def test_join_from_lists(tmp_path, browser, lang):  # noqa: F811
         chips.first.wait_for()
         assert chips.all_inner_texts() == ["grade ✕"]
         page.click('[data-f="take:none"]')
-        assert page.evaluate("serialize().joined.take") == []
+        assert drafts.step("joined")["take"] == []
         page.click('[data-f="take:add"]')
         page.locator('[data-f="take:c:region"]').press("Space")
-        assert page.evaluate("serialize().joined.take") == ["region"]
+        assert drafts.step("joined")["take"] == ["region"]
         page.locator('[data-f="take:c:grade"]').press("Space")
         # All of them is written as nothing.
-        assert page.evaluate("serialize().joined.take") is None
+        assert drafts.step("joined").get("take") is None
         page.keyboard.press("Escape")
         assert page.locator('[data-f="take:add"]').get_attribute(
             "aria-expanded"
@@ -143,20 +146,21 @@ def test_join_undo_swap_and_draft(tmp_path, browser):  # noqa: F811
     t = i18n.strings("en")
     join_project(tmp_path)
     with editor(tmp_path, browser, "en") as page:
+        drafts = Drafts(page)
         settings(page, "joined")
-        start = page.evaluate("graphKey()")
         page.click('[data-f="how:full"]')
         page.click("#combine .combineChips button >> nth=0")
-        page.evaluate("undoEdit()")
-        page.evaluate("undoEdit()")
-        assert page.evaluate("graphKey()") == start
-        page.evaluate("undoEdit(true)")
-        page.evaluate("undoEdit(true)")
-        assert page.evaluate("serialize().joined.take") == ["region"]
+        undo(page)
+        undo(page)
+        # Back at the saved job, so there is nothing to save.
+        page.locator("#save:disabled").wait_for()
+        undo(page, redo=True)
+        undo(page, redo=True)
+        assert drafts.step("joined")["take"] == ["region"]
 
         page.click('[data-f="swap"]')
-        assert page.evaluate("serialize().joined.inputs") == ["customers", "orders"]
-        assert page.evaluate("serialize().joined.take") is None
+        assert drafts.step("joined")["inputs"] == ["customers", "orders"]
+        assert drafts.step("joined").get("take") is None
         assert page.get_attribute('[data-f="how:full"]', "aria-checked") == "true"
         assert saved(page, tmp_path, "joined")["join"] == ["customers", "orders"]
 
@@ -166,7 +170,7 @@ def test_join_undo_swap_and_draft(tmp_path, browser):  # noqa: F811
         assert t["combineNeedKey"] in page.inner_text("#alert")
         assert page.locator('[data-f="k1:0"]:focus').count()
         said(page, t["combineChooseKeys"])
-        page.evaluate("flushDraft()")
+        drafts.state()
         page.reload()
         settings(page, "joined")
         assert page.locator("#combine .combinePair").count() == 2
@@ -184,24 +188,28 @@ def test_join_types_and_missing_key(tmp_path, browser):  # noqa: F811
             and r.post_data_json["want"] == "effect"
             and asked.append(r),
         )
+        drafts = Drafts(page)
         settings(page, "joined")
         alert = page.locator("#combine .combineAlert")
         alert.filter(has_text=t["combineBadTypes"]).wait_for()
         assert "integer in orders" in alert.inner_text()
         assert "Text in customers" in alert.inner_text()
         said(page, t["combineFixTypes"])
+        # One read may have gone out before the columns told the types apart.
+        # From here on there is none.
+        asked.clear()
         page.wait_for_timeout(500)
         assert not asked
         # The way out is a Tidy columns step on that input, already set.
         page.click('[data-f="k0:fix"]')
         page.locator("#tidy").wait_for()
-        key = page.evaluate("sel")
-        assert page.evaluate("N[sel].t") == "cols"
-        step = page.evaluate(f"serialize(true).{key}")
+        step = drafts.step(chosen(page))
+        assert step["type"] == "tidy", step
         assert step["inputs"] == ["customers"]
         assert step["columns"] == {"customer_id": {"type": "long"}}
         page.click("#stepFinish")
-        page.wait_for_function("() => !N[sel]?.insert")
+        # The panel turns to the result once the step is on the line.
+        page.locator('#ins [data-b="main"][aria-selected="true"]').wait_for()
         settings(page, "joined")
         # Customer 007 matches no order, which the box at the top says.
         page.locator("#combineEffect.alarm.none").wait_for()
@@ -212,18 +220,18 @@ def test_new_join_suggests_the_shared_key(tmp_path, browser):  # noqa: F811
     t = i18n.strings("en")
     join_project(tmp_path)
     with editor(tmp_path, browser, "en") as page:
-        page.evaluate("add('join', 420, 260, 'orders')")
-        key = page.evaluate("sel")
+        drafts = Drafts(page)
+        key = add_step(page, "join", "orders")
         page.locator("#parentStep").select_option("customers")
         page.locator("#combine").get_by_text(t["combineSuggested"]).wait_for()
-        assert page.evaluate(f"serialize().{key}.key") == "customer_id"
+        assert drafts.step(key)["key"] == "customer_id"
         # The key came with the second input, so one undo takes back both.
-        page.evaluate("undoEdit()")
-        assert page.evaluate(f"serialize().{key}.inputs") == ["orders"]
-        assert not page.evaluate(f"serialize().{key}.key")
-        page.evaluate("undoEdit(true)")
-        assert page.evaluate(f"serialize().{key}.inputs") == ["orders", "customers"]
-        assert page.evaluate(f"serialize().{key}.key") == "customer_id"
+        undo(page)
+        assert drafts.step(key)["inputs"] == ["orders"]
+        assert not drafts.step(key).get("key")
+        undo(page, redo=True)
+        assert drafts.step(key)["inputs"] == ["orders", "customers"]
+        assert drafts.step(key)["key"] == "customer_id"
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -231,6 +239,7 @@ def test_many_long_columns(tmp_path, browser, lang):  # noqa: F811
     extra = [f"{LONG}{i:03}" for i in range(200)]
     join_project(tmp_path, extra=extra)
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page, "joined")
         chips = page.locator("#combine .combineChips")
         chips.locator("button >> nth=201").wait_for()
@@ -240,7 +249,7 @@ def test_many_long_columns(tmp_path, browser, lang):  # noqa: F811
         page.click('[data-f="take:add"]')
         page.fill('[data-f="take:search"]', "199")
         page.locator(f'[data-f="take:c:{extra[199]}"]').check()
-        assert page.evaluate("serialize().joined.take") == [extra[199]]
+        assert drafts.step("joined")["take"] == [extra[199]]
         assert page.input_value('[data-f="take:search"]') == "199"
         assert panel_fits(page)
         page.click('[data-f="k0:0"]')
@@ -249,9 +258,12 @@ def test_many_long_columns(tmp_path, browser, lang):  # noqa: F811
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_union_table_choice_and_inputs(tmp_path, browser, lang):  # noqa: F811
+    from playwright.sync_api import expect
+
     t = i18n.strings(lang)
     union_project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page, "combined")
         table = page.locator("#combine table")
         table.wait_for()
@@ -277,13 +289,16 @@ def test_union_table_choice_and_inputs(tmp_path, browser, lang):  # noqa: F811
         page.keyboard.press("ArrowDown")
         page.locator('[data-f="addInput:phone"]:focus').press("Enter")
         said(page, "online 2 + store 1 + phone 1")
-        assert table.locator("thead th").count() == 4
+        # The rows can be counted before the columns of the new input are read.
+        expect(table.locator("thead th")).to_have_count(4)
         result = saved(page, tmp_path, "combined")
         assert result == {"union": ["online", "store", "phone"], "missing": None}
         page.click('[data-f="input:2"]')
-        assert page.evaluate("serialize().combined.inputs") == ["online", "store"]
-        page.evaluate("undoEdit()")
-        assert len(page.evaluate("serialize().combined.inputs")) == 3
+        assert drafts.step("combined")["inputs"] == ["online", "store"]
+        undo(page)
+        # Back at the saved job, which has all three.
+        page.locator("#save:disabled").wait_for()
+        expect(page.locator("#combine table thead th")).to_have_count(4)
         shot(page, f"union-{lang}")
 
 
@@ -334,6 +349,7 @@ def test_language_switch_keeps_the_settings(tmp_path, browser, lang):  # noqa: F
     other = i18n.strings("ko" if lang == "en" else "en")
     join_project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page, "joined")
         page.click("#combine .combineChips button >> nth=0")
         page.click('[data-f="addKey"]')
@@ -343,7 +359,7 @@ def test_language_switch_keeps_the_settings(tmp_path, browser, lang):  # noqa: F
             has_text=other["combineAddKey"]
         ).wait_for()
         assert page.locator("#combine .combinePair").count() == 2
-        assert page.evaluate("serialize().joined.take") == ["region"]
+        assert drafts.step("joined")["take"] == ["region"]
 
 
 def test_editor_words_do_not_translate_server_errors():
@@ -372,11 +388,56 @@ def test_editor_unites_and_joins_the_types_the_engine_does(tmp_path, browser):  
         pa.list_(pa.struct({"a": pa.int64(), "b": pa.list_(pa.int64())})),
     ]  # fmt: skip
     pairs = [(a, b) for a in types for b in types]
+    columns = {
+        side: [{"name": f"{side}{i}", "type": str(p[n])} for i, p in enumerate(pairs)]
+        for n, side in enumerate("ab")
+    }
+
+    def answer(route):
+        body = route.request.post_data_json
+        if body["want"] != "inputs":
+            return route.fulfill(json={"deferred": True})
+        inputs = []
+        for n, side in enumerate("ab"):
+            found = columns[side]
+            if body["key"] == "united":
+                # A union goes by name, so both inputs call the columns the same.
+                found = [{**c, "name": f"c{i}"} for i, c in enumerate(found)]
+            inputs.append(
+                {"step": body["steps"][body["key"]]["inputs"][n], "columns": found, "rows": 1}
+            )
+        route.fulfill(json={"inputs": inputs})
+
+    keys = ", ".join(f"a{i}: b{i}" for i in range(len(pairs)))
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {online: online.csv, store: store.csv}\n"
+        "transform:\n"
+        "  united: {union: [online, store], missing: null}\n"
+        f"  joined: {{join: [online, store], by: {{{keys}}}, how: left}}\n"
+        "serve:\n  qa.out: {from: united, mode: overwrite}\n"
+        "  qa.two: {from: joined, mode: overwrite}\n"
+    )
     with editor(tmp_path, browser, "en") as page:
-        found = page.evaluate(
-            "p=>p.map(([a,b])=>[combineWider(a,b)!=null,combineJoins(a,b)])",
-            [[str(a), str(b)] for a, b in pairs],
+        page.route("**/step", answer)
+        settings(page, "united")
+        page.locator("#combine table").wait_for()
+        # A column the union cannot make one of is named beside its reason.
+        refused = set(
+            page.locator("#combine tbody tr.combineWhy.bad").evaluate_all(
+                "rows=>rows.map(r=>r.previousElementSibling.cells[0].textContent)"
+            )
         )
+        settings(page, "joined")
+        cards = page.locator("#combine .combinePair")
+        cards.nth(len(pairs) - 1).wait_for()
+        page.locator("#combine .combineAlert").first.wait_for()
+        unjoined = cards.evaluate_all(
+            "(pairs,title)=>pairs.map(p=>[...p.parentElement.querySelectorAll('.combineAlert b')]"
+            ".some(b=>b.textContent==='⚠ '+title))",
+            i18n.strings("en")["combineBadTypes"],
+        )
+    found = [(f"c{i}" not in refused, not bad) for i, bad in enumerate(unjoined)]
+    assert len(found) == len(pairs) and refused
     wrong = []
     for (a, b), (united, joined) in zip(pairs, found):
         nested = pa.types.is_nested(a) or pa.types.is_nested(b)

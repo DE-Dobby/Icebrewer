@@ -620,16 +620,19 @@ def test_running_row_updates_without_moving(tmp_path, browser):  # noqa: F811
             arg=first,
         )
         assert page.evaluate(boxes) == before
-        page.evaluate(
-            """() => {
-              const jobs = structuredClone(latestJobs);
-              const last = jobs.find(j => j.id === 'live').last;
-              last.steps = {a: {status: 'running', title: 'long step title '.repeat(20)}};
-              last.current = 'a'; last.completed = 3; last.total = 40;
-              render(jobs);
-            }"""
-        )
+
+        def long_step(route):
+            reply = route.fetch().json()
+            last = next(j for j in reply["jobs"] if j["id"] == "live")["last"]
+            title = "long step title " * 20
+            last.update(steps={"a": {"status": "running", "title": title}},
+                        current="a", completed=3, total=40)
+            route.fulfill(json=reply)
+
+        page.route("**/list", long_step)
+        row(page, "live").locator(".sub.line").filter(has_text="long step title").wait_for()
         assert page.evaluate(boxes) == before
+        page.unroute("**/list")
         # At 200% zoom the step count is still on screen.
         page.set_viewport_size({"width": 720, "height": 450})
         page.reload()

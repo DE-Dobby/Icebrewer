@@ -11,7 +11,7 @@ RUN pip wheel --no-deps -w /wheel .
 FROM python AS runtime
 LABEL org.opencontainers.image.title="Icebrewer" \
       org.opencontainers.image.description="Local pipeline editor and Apache Iceberg runner" \
-      org.opencontainers.image.licenses="Apache-2.0 AND OFL-1.1"
+      org.opencontainers.image.licenses="Apache-2.0 AND OFL-1.1 AND MIT"
 ENV HOME=/home/icebrewer PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 RUN useradd -m -u 10001 icebrewer && chmod 755 "$HOME" && install -d -o icebrewer /work
 COPY LICENSE /usr/share/doc/icebrewer/LICENSE

@@ -7,7 +7,9 @@ import pytest
 
 from icebrewer import i18n
 from icebrewer.pipeline import parse
-from test_editor_menus import browser, editor, kept  # noqa: F401  (fixture)
+from editor_core import (  # noqa: F401  (browser is a fixture)
+    add_step, browser, card, chosen, draft_state, editor, focused, frames, kept, open_step, page_job, shown_tab, step, until, view,
+)
 
 LANGS = ["en", "ko"]
 ORDERS = "id,amount,region\n1,10,Seoul\n2,20,Busan\n"
@@ -26,22 +28,9 @@ def project(tmp_path, text=YAML):
     (tmp_path / "orders.yaml").write_text(text)
 
 
-def card(page, key):
-    return page.locator(f"#cv .n[data-k={key}]")
-
-
-def settings(page, key):
-    card(page, key).click()
-    page.click('[data-b="cfg"]')
-
-
 def shot(page, name):
     if folder := os.environ.get("ICEBREWER_SHOTS"):
         page.screenshot(path=Path(folder) / f"{name}.png")
-
-
-def focused(page, selector):
-    return page.locator(selector).evaluate("e=>e===document.activeElement")
 
 
 def left(t, count):
@@ -54,12 +43,6 @@ def bar(page):
 
 def red(page):
     return page.locator('#ins [aria-invalid="true"]').count()
-
-
-def add(page, kind, source=None):
-    source = f"'{source}'" if source else "undefined"
-    page.evaluate(f"add('{kind}', 420, 140, {source})")
-    return page.evaluate("sel")
 
 
 def clear(selector):
@@ -86,7 +69,8 @@ def new_rule(page):
 
 
 def rule_column(page):
-    button = page.locator('[data-rule="0"][data-field="col"]')
+    # The closed list, not the box that stands there until the columns are here.
+    button = page.locator('button[data-rule="0"][data-field="col"]')
     if button.get_attribute("aria-expanded") != "true":
         button.click()
     search = page.locator(".checksEdit .sfPop input")
@@ -212,7 +196,7 @@ def test_required_values_of_every_step(tmp_path, browser, monkeypatch, kind, lan
     source, make_missing, count, first, values = CASES[kind]
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
-        key = add(page, kind, source)
+        key = add_step(page, kind, source)
         page.locator("#stepBar").wait_for()
         # A new step does not start red.
         assert not red(page)
@@ -238,13 +222,13 @@ def test_required_values_of_every_step(tmp_path, browser, monkeypatch, kind, lan
             arg=first,
         )
         assert page.locator("#stepBar p small").inner_text().strip()
-        assert page.evaluate("tab") == "cfg"
+        assert shown_tab(page) == "cfg"
         shot(page, f"missing-{kind}-{lang}")
 
         values(page)
         page.locator("#stepBar:not(.need)").wait_for()
         # Typing a path may rename a new source.
-        key = page.evaluate("sel")
+        key = chosen(page)
         assert bar(page) == t["stepOnly"] and not red(page)
         assert "!" not in card(page, key).inner_text()
         shot(page, f"ready-{kind}-{lang}")
@@ -260,7 +244,7 @@ def test_optional_marks_and_red_after_leaving(tmp_path, browser, lang):  # noqa:
     t = i18n.strings(lang)
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
-        key = add(page, "file")
+        key = add_step(page, "file")
         marks = page.locator("#ins label .opt")
         assert marks.first.text_content() == t["optionalMark"]
         path = page.locator('#ins [data-c="0"]')
@@ -272,18 +256,18 @@ def test_optional_marks_and_red_after_leaving(tmp_path, browser, lang):  # noqa:
         assert hint.inner_text() == t["requiredValue"]
         path.fill("orders.csv")
         assert path.get_attribute("aria-invalid") == "false" and not red(page)
-        key = page.evaluate("sel")
+        key = chosen(page)
         page.click("#stepFinish")
         # A step with one field has nothing optional to tell apart.
-        add(page, "union", "orders")
+        add_step(page, "union", "orders")
         assert not page.locator("#ins .opt").all_inner_texts()[1:]
         # Reopened unfinished: the missing value shows at once.
-        settings(page, key)
+        open_step(page, key)
         path.fill("")
-        key = page.evaluate("sel")
+        key = chosen(page)
         card(page, "orders").click()
         page.click('#stepLeave [data-choice="leave"]')
-        settings(page, key)
+        open_step(page, key)
         assert path.get_attribute("aria-invalid") == "true"
 
 
@@ -291,27 +275,26 @@ def test_optional_marks_and_red_after_leaving(tmp_path, browser, lang):  # noqa:
 def test_cancel(tmp_path, browser, lang):  # noqa: F811
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
-        start = page.evaluate("graphKey()")
-        settings(page, "publish")
+        start = page_job(page)
+        open_step(page, "publish")
         # The table is not in the catalog, so its name is typed as a new one.
         page.fill("#newName", "other")
         page.fill("#nm", "Other name")
         page.keyboard.press("Escape")
-        assert page.evaluate("serialize().publish.table") == "sales.other"
-        edited = page.evaluate("graphKey()")
-        steps = page.evaluate("previousEdits.length")
+        assert step(page, "publish")["table"] == "sales.other"
+        edited = page_job(page)
+        assert edited != start
         page.click("#stepCancel")
-        assert page.evaluate("graphKey()") == start
-        # Cancel is one undo step.
-        assert page.evaluate("previousEdits.length") == steps + 1
+        assert page_job(page) == start
+        # Cancel is one undo step: one undo brings all of the edits back.
         page.keyboard.press("ControlOrMeta+z")
-        assert page.evaluate("graphKey()") == edited
+        assert page_job(page) == edited
         page.keyboard.press("ControlOrMeta+Shift+z")
-        assert page.evaluate("graphKey()") == start
+        assert page_job(page) == start
 
-        key = add(page, "dd", "orders")
+        key = add_step(page, "dd", "orders")
         page.click("#stepCancel")
-        assert page.evaluate("graphKey()") == start
+        assert page_job(page) == start
         assert not card(page, key).count()
         page.keyboard.press("ControlOrMeta+z")
         assert card(page, key).count()
@@ -322,12 +305,12 @@ def test_leaving_a_finished_step(tmp_path, browser, lang):  # noqa: F811
     t = i18n.strings(lang)
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
-        start = page.evaluate("graphKey()")
-        settings(page, "orders")
+        start = page_job(page)
+        open_step(page, "orders")
         card(page, "paid").click()
         assert not page.locator("#applied").is_visible()
 
-        settings(page, "orders")
+        open_step(page, "orders")
         page.fill('#ins [data-c="0"]', "other.csv")
         # The result tab of the same step is not leaving.
         page.click('[data-b="main"]')
@@ -339,14 +322,14 @@ def test_leaving_a_finished_step(tmp_path, browser, lang):  # noqa: F811
         assert not page.locator("#stepLeave[open]").count()
         shot(page, f"applied-{lang}")
         note.get_by_role("button", name=t["stepUndo"]).click()
-        assert page.evaluate("graphKey()") == start
+        assert page_job(page) == start
         assert not note.is_visible()
 
         # The canvas is leaving too.
-        settings(page, "orders")
+        open_step(page, "orders")
         page.fill('#ins [data-c="0"]', "other.csv")
         page.locator("#vw").click(position={"x": 700, "y": 60})
-        assert note.is_visible() and page.evaluate("sel") is None
+        assert note.is_visible() and chosen(page) is None
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -355,14 +338,15 @@ def test_leaving_an_unfinished_step(tmp_path, browser, lang):  # noqa: F811
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
         dialog = page.locator("#stepLeave[open]")
-        settings(page, "orders")
+        paid = step(page, "paid")
+        open_step(page, "orders")
         path = page.locator('#ins [data-c="0"]')
         path.fill("")
         card(page, "paid").click()
         assert dialog.count() == 1
         assert t["stepNotFinished"].format(step="orders") in dialog.inner_text()
         # Nothing moves until it is answered.
-        assert page.evaluate("[sel,tab]") == ["orders", "cfg"]
+        assert view(page) == ["orders", "cfg"]
         assert page.locator("#stepBar").is_visible() and path.is_visible()
         assert "s" in card(page, "orders").get_attribute("class").split()
         assert t["leaveEmptyOne"].split(":")[0].format(n=1) in dialog.inner_text()
@@ -375,45 +359,42 @@ def test_leaving_an_unfinished_step(tmp_path, browser, lang):  # noqa: F811
         page.keyboard.press("Escape")
         # The dialog closes before the focus reaches the field.
         page.locator('#ins [data-c="0"]:focus').wait_for()
-        assert path.input_value() == "" and page.evaluate("[sel,tab]") == [
-            "orders",
-            "cfg",
-        ]
+        assert path.input_value() == "" and view(page) == ["orders", "cfg"]
 
         card(page, "paid").click()
         page.click('#stepLeave [data-choice="keep"]')
-        page.wait_for_function("() => sel==='orders'")
+        page.locator("#cv .n.s[data-k=orders]").wait_for()
         card(page, "paid").click()
         page.click('#stepLeave [data-choice="leave"]')
-        page.wait_for_function("() => sel==='paid'")
+        page.locator("#cv .n.s[data-k=paid]").wait_for()
         assert not dialog.count()
         assert "! " + left(t, 1) in card(page, "orders").inner_text()
         # Asked once. Looking and moving on asks nothing.
-        settings(page, "orders")
+        open_step(page, "orders")
         card(page, "paid").click()
         assert not dialog.count()
 
-        settings(page, "orders")
+        open_step(page, "orders")
         path.fill("orders.csv")
         path.fill("")
         card(page, "paid").click()
         assert not dialog.count()
 
-        settings(page, "orders")
+        open_step(page, "orders")
         path.fill("orders.csv")
-        settings(page, "paid")
+        open_step(page, "paid")
         page.locator('[data-f="0:a"]').fill("")
         card(page, "orders").click()
         page.click('#stepLeave [data-choice="drop"]')
-        page.wait_for_function("() => N.paid.c[0][1]==='amount > 0'")
-        assert page.evaluate("sel") == "orders"
+        page.locator("#cv .n.s[data-k=orders]").wait_for()
+        assert step(page, "paid") == paid
 
 
 @pytest.mark.parametrize("lang", LANGS)
 def test_adding_a_step_asks_first(tmp_path, browser, lang):  # noqa: F811
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
-        settings(page, "orders")
+        open_step(page, "orders")
         page.fill('#ins [data-c="0"]', "")
         count = page.locator("#cv .n").count()
         page.locator(".lb").nth(1).click()
@@ -425,17 +406,18 @@ def test_adding_a_step_asks_first(tmp_path, browser, lang):  # noqa: F811
         page.locator(".lb").nth(1).click()
         page.click("[data-t=dd]")
         page.click('#stepLeave [data-choice="leave"]')
-        page.wait_for_function("() => N[sel]?.t==='dd'")
+        page.locator("#cv .n").nth(count).wait_for()
         assert page.locator("#cv .n").count() == count + 1
+        added = step(page, chosen(page))
         # Still connected to the step it was added from.
-        assert page.evaluate("E.some(e=>e[0]==='orders'&&e[1]===sel)")
+        assert added["type"] == "dedupe" and added["inputs"] == ["orders"]
 
 
 @pytest.mark.parametrize("lang", LANGS)
 def test_inserting_between_two_steps(tmp_path, browser, lang):  # noqa: F811
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
-        start = page.evaluate("graphKey()")
+        start = page_job(page)
 
         def insert():
             page.locator("#sv .pl").first.press("Enter")
@@ -444,13 +426,21 @@ def test_inserting_between_two_steps(tmp_path, browser, lang):  # noqa: F811
 
         insert()
         page.click("#stepCancel")
-        assert page.evaluate("graphKey()") == start
+        assert page_job(page) == start
         insert()
-        key = page.evaluate("sel")
+        key = chosen(page)
         pick(page, "addKey", "id")
         page.click("#stepFinish")
-        page.wait_for_function("() => !document.querySelector('#stepBar')")
-        assert page.evaluate(f"E.some(e=>e[0]==='{key}')&&!N['{key}'].insert")
+        page.locator("#stepBar").wait_for(state="detached")
+        assert not page.locator("#applyInsertion").count()
+        # The new step stands between two which were connected before.
+        steps = page_job(page)["steps"]
+        (parent,) = steps[key]["inputs"]
+        (child,) = [k for k, s in steps.items() if key in s["inputs"]]
+        assert parent in start["steps"][child]["inputs"]
+        assert parent not in steps[child]["inputs"]
+        kept(page)
+        assert not draft_state(tmp_path)["pendingInsert"]
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -462,7 +452,7 @@ def test_status_changed_marks_and_save_job(tmp_path, browser, lang):  # noqa: F8
         assert state.inner_text() == t["savedToFile"]
         assert page.locator("#save").inner_text() == t["saveJob"]
         assert not page.locator(".changed").count()
-        settings(page, "orders")
+        open_step(page, "orders")
         page.fill('#ins [data-c="0"]', "other.csv")
         assert state.inner_text() == t["stepChangedOne"].format(n=1)
         assert t["changedMark"] in card(page, "orders").inner_text()
@@ -474,7 +464,7 @@ def test_status_changed_marks_and_save_job(tmp_path, browser, lang):  # noqa: F8
         card(page, "paid").click()
         page.click('#stepLeave [data-choice="leave"]')
         page.click("#save")
-        assert page.evaluate("[sel,tab]") == ["orders", "cfg"]
+        assert view(page) == ["orders", "cfg"]
         assert t["cannotSaveJob"] in page.inner_text("#alert")
         assert not page.locator("#stepLeave[open]").count()
         assert (tmp_path / "orders.yaml").read_text() == YAML
@@ -483,7 +473,8 @@ def test_status_changed_marks_and_save_job(tmp_path, browser, lang):  # noqa: F8
         (tmp_path / "other.csv").write_text(ORDERS)
         page.fill('#ins [data-c="0"]', "other.csv")
         page.keyboard.press("ControlOrMeta+s")
-        page.wait_for_function("() => !busy && !dirty()")
+        saved_to_file = page.locator("#saveState.clean")
+        saved_to_file.wait_for()
         assert state.inner_text() == t["savedToFile"]
         page.locator("#ins:not([inert]) #stepBar").wait_for()
         assert not page.locator(".changed").count()
@@ -492,7 +483,7 @@ def test_status_changed_marks_and_save_job(tmp_path, browser, lang):  # noqa: F8
         # Cancel now goes back to what was saved.
         page.fill('#ins [data-c="0"]', "third.csv")
         page.click("#stepCancel")
-        assert page.evaluate("N.orders.c[0][1]") == "other.csv"
+        assert step(page, "orders")["path"] == "other.csv"
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -501,17 +492,55 @@ def test_run_and_preview_open_the_unfinished_step(tmp_path, browser, button, lan
     t = i18n.strings(lang)
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
-        settings(page, "orders")
+        open_step(page, "orders")
         page.fill('#ins [data-c="0"]', "")
         card(page, "paid").click()
         page.click('#stepLeave [data-choice="leave"]')
         page.click(button)
-        assert page.evaluate("[sel,tab]") == ["orders", "cfg"]
+        assert view(page) == ["orders", "cfg"]
         assert t["path"] in page.inner_text("#alert") or "orders" in page.inner_text(
             "#alert"
         )
         assert focused(page, '#ins [data-c="0"]') and red(page) == 1
         assert not page.locator("#stepLeave[open], #report[open]").count()
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_a_lost_background_read_does_not_take_the_previews_message_away(tmp_path, browser, lang):  # noqa: F811
+    from playwright.sync_api import expect
+
+    t = i18n.strings(lang)
+    project(tmp_path)
+    with editor(tmp_path, browser, lang) as page:
+        open_step(page, "orders")
+        page.fill('#ins [data-c="0"]', "")
+        card(page, "paid").click()
+        page.click('#stepLeave [data-choice="leave"]')
+        page.click("#verify")
+        alert = page.locator("#alert")
+        expect(alert).to_contain_text(t["path"])
+        page.evaluate(
+            """down => new MutationObserver(() => {
+              if (document.getElementById("alert").textContent.includes(down)) window.said = true;
+            }).observe(document.body, { subtree: true, childList: true, characterData: true })""",
+            t["serverDown"],
+        )
+        lost = []
+
+        def lose_once(route):
+            if lost:
+                return route.fallback()
+            lost.append(route)
+            route.abort("connectionreset")
+
+        # Coming back to the window asks whether the file has changed.
+        page.route("**/revision", lose_once)
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        until(page, lambda: page.evaluate("window.said"))
+        # The next answered read takes the sentence away, not what stood before it.
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(alert).not_to_contain_text(t["serverDown"])
+        expect(alert).to_contain_text(t["path"])
 
 
 @pytest.mark.parametrize("heals", [True, False])
@@ -527,7 +556,7 @@ def test_saving_when_the_answer_about_the_draft_is_lost(tmp_path, browser, heals
             route.abort()
 
         page.route("**/draft_put", lose_the_answer)
-        settings(page, "orders")
+        open_step(page, "orders")
         with page.expect_event("requestfailed"):
             page.fill('#ins [data-c="0"]', "other.csv")
         if heals:
@@ -536,7 +565,9 @@ def test_saving_when_the_answer_about_the_draft_is_lost(tmp_path, browser, heals
         page.click('a[href="/jobs"]')
         page.locator("#leave[open]").wait_for()
         if heals:
-            assert page.evaluate("!draftCode && !unconfirmed()")
+            # Nothing is unconfirmed, and no complaint about the draft.
+            assert page.inner_text("#discard") == i18n.strings("en")["leaveAsDraft"]
+            assert not page.locator("#draftMessage.error").count()
         page.click("#saveLeave")
         page.wait_for_url("**/jobs")
     assert "other.csv" in (tmp_path / "orders.yaml").read_text()
@@ -548,21 +579,26 @@ def test_a_save_refused_for_the_draft_says_why(tmp_path, browser):  # noqa: F811
     before = (tmp_path / "orders.yaml").read_text()
     with editor(tmp_path, browser, "en") as page:
         (tmp_path / "other.csv").write_text(ORDERS)
-        settings(page, "orders")
+        open_step(page, "orders")
         page.fill('#ins [data-c="0"]', "other.csv")
         kept(page)
-        # Another tab writes the same draft.
-        page.evaluate("""async()=>{
-          const state=draftState();
-          state.steps.orders.path="theirs.csv";
-          await draftRequest("put",{path:draftPath,...draftPair(),name:draftName,revision,state});
-        }""")
+        # Another tab opens the draft and writes it.
+        other = page.context.new_page()
+        other.set_default_timeout(20000)
+        other.goto(page.url)
+        other.locator("#cv .n").first.wait_for()
+        open_step(other, "orders")
+        other.fill('#ins [data-c="0"]', "theirs.csv")
+        kept(other)
+        assert draft_state(tmp_path)["steps"]["orders"]["path"] == "theirs.csv"
+        page.bring_to_front()
         page.fill('#ins [data-c="0"]', "mine.csv")
         page.click("#save")
         page.wait_for_function(
             "said=>document.querySelector('#alert').textContent===said",
             arg=t["draftChanged"],
         )
+        assert draft_state(tmp_path)["steps"]["orders"]["path"] == "theirs.csv"
     assert (tmp_path / "orders.yaml").read_text() == before
 
 
@@ -573,7 +609,7 @@ def test_leaving_the_editor(tmp_path, browser, lang):  # noqa: F811
     with editor(tmp_path, browser, lang) as page:
         url = page.url
         dialog = page.locator("#leave[open]")
-        settings(page, "orders")
+        open_step(page, "orders")
         page.fill('#ins [data-c="0"]', "")
         page.click('a[href="/jobs"]')
         dialog.wait_for()
@@ -593,8 +629,8 @@ def test_leaving_the_editor(tmp_path, browser, lang):  # noqa: F811
         # The draft kept the unfinished input.
         page.goto(url)
         page.locator("#cv .n").first.wait_for()
-        assert page.evaluate("N.orders.c[0][1]") == ""
-        settings(page, "orders")
+        open_step(page, "orders")
+        assert page.input_value('#ins [data-c="0"]') == ""
         assert red(page) == 1
         page.fill('#ins [data-c="0"]', "other.csv")
         kept(page)
@@ -604,15 +640,15 @@ def test_leaving_the_editor(tmp_path, browser, lang):  # noqa: F811
         page.reload()
         page.locator("#cv .n").first.wait_for()
         assert not asked
-        assert page.evaluate("N.orders.c[0][1]") == "other.csv"
+        assert step(page, "orders")["path"] == "other.csv"
         page.route("**/draft_put", lambda route: route.abort())
-        settings(page, "orders")
+        open_step(page, "orders")
         page.fill('#ins [data-c="0"]', "third.csv")
         page.reload()
         page.locator("#cv .n").first.wait_for()
         assert asked == ["beforeunload"]
         page.unroute("**/draft_put")
-        settings(page, "orders")
+        open_step(page, "orders")
         page.fill('#ins [data-c="0"]', "other.csv")
         (tmp_path / "other.csv").write_text(ORDERS)
         page.click('a[href="/jobs"]')
@@ -626,18 +662,18 @@ def test_leaving_the_editor(tmp_path, browser, lang):  # noqa: F811
 def test_keyboard(tmp_path, browser, lang):  # noqa: F811
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
-        settings(page, "orders")
+        open_step(page, "orders")
         page.press('#ins [data-c="0"]', "ControlOrMeta+Enter")
         assert not page.locator("#stepBar").count()
         assert card(page, "orders").evaluate("e=>e===document.activeElement")
         # With something missing it goes to the field, like the button.
-        settings(page, "orders")
+        open_step(page, "orders")
         page.fill('#ins [data-c="0"]', "")
         page.press("#nm", "ControlOrMeta+Enter")
         assert focused(page, '#ins [data-c="0"]') and red(page) == 1
         page.fill('#ins [data-c="0"]', "orders.csv")
         # In the SQL step this key is the editor's own.
-        add(page, "sql", "orders")
+        add_step(page, "sql", "orders")
         page.press('#ins [data-c="0"]', "ControlOrMeta+Enter")
         assert page.locator("#stepBar").count() == 1
 
@@ -648,7 +684,7 @@ def test_bar_stays_in_view(tmp_path, browser, width, height, lang):  # noqa: F81
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
         page.set_viewport_size({"width": width, "height": height})
-        key = add(page, "file")
+        key = add_step(page, "file")
         page.locator("#stepBar").wait_for()
         page.locator("#ins .fs details summary").click()
         before = page.locator('#ins [data-c="0"]').bounding_box()
@@ -670,10 +706,12 @@ def test_bar_stays_in_view(tmp_path, browser, width, height, lang):  # noqa: F81
 def test_no_shift_when_a_field_turns_red(tmp_path, browser, lang):  # noqa: F811
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
-        add(page, "file")
+        add_step(page, "file")
         page.locator("#ins .fs details summary").click()
         below = page.locator('#ins [data-c="2"], #ins .rawBox').first
         below.wait_for(state="attached")
+        # A font which arrives late moves lines by a part of a pixel.
+        page.evaluate("document.fonts.ready")
         before = page.locator("#ins .rawBox:not(.citeBox)").bounding_box()
         page.locator('#ins [data-c="0"]').focus()
         page.locator('#ins [data-c="0"]').press("Tab")
@@ -685,7 +723,7 @@ def test_no_shift_when_a_field_turns_red(tmp_path, browser, lang):  # noqa: F811
 def test_language_switch_and_run_keep_working(tmp_path, browser, lang):  # noqa: F811
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
-        settings(page, "orders")
+        open_step(page, "orders")
         page.fill('#ins [data-c="0"]', "")
         kept(page)
         page.click("#gear")
@@ -707,7 +745,7 @@ def test_applied_note_waits_for_pointer_and_focus(tmp_path, browser, lang):  # n
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
         page.clock.install()
-        settings(page, "orders")
+        open_step(page, "orders")
         page.fill('#ins [data-c="0"]', "other.csv")
         # A draft write still unanswered when the clock jumps times out, and the
         # notice of that pushes the note out from under the pointer.
@@ -731,7 +769,7 @@ def test_applied_note_waits_for_pointer_and_focus(tmp_path, browser, lang):  # n
 
 # Every part of the card the Changed badge must not touch.
 TOUCHED = """key => {
-  const card=cv.querySelector(`.n[data-k="${key}"]`);
+  const card=document.querySelector(`#cv .n[data-k="${key}"]`);
   const badge=card.querySelector('.changed').getBoundingClientRect();
   const hits=r=>r.width&&badge.left<r.right&&r.left<badge.right&&badge.top<r.bottom&&r.top<badge.bottom;
   const text=el=>{const range=document.createRange();range.selectNodeContents(el);return [...range.getClientRects()]};
@@ -744,6 +782,13 @@ TOUCHED = """key => {
 }"""
 
 
+WRITTEN = """svg => {
+  svg.classList.replace("tile", "written");
+  svg.setAttribute("viewBox", "-34 -45 68 52");
+  svg.querySelector("use").setAttribute("href", "#art-cube");
+}"""
+
+
 @pytest.mark.parametrize("lang", LANGS)
 @pytest.mark.parametrize("width,height", [(1440, 900), (640, 360)])
 def test_changed_badge_touches_nothing(tmp_path, browser, width, height, lang):  # noqa: F811
@@ -751,15 +796,15 @@ def test_changed_badge_touches_nothing(tmp_path, browser, width, height, lang): 
     with editor(tmp_path, browser, lang) as page:
         page.set_viewport_size({"width": width, "height": height})
         for name in ("p", "아주 긴 이름의 주문 정리 단계 " * 3, "w" * 60):
-            settings(page, "paid")
+            open_step(page, "paid")
             page.fill("#nm", name)
             assert page.evaluate(TOUCHED, "paid") == []
         card(page, "paid").scroll_into_view_if_needed()
         shot(page, f"badge-{width}-{lang}")
         # The larger picture of a written table stays clear too.
-        page.evaluate(
-            "cv.querySelector('.n[data-k=paid] .station').outerHTML=station('load','written')"
-        )
+        # The page shows that picture only until the next edit, so it is put in
+        # the card from here, with the classes of the written table.
+        page.locator("#cv .n[data-k=paid] .station").evaluate(WRITTEN)
         assert page.evaluate(TOUCHED, "paid") == []
 
 
@@ -772,7 +817,7 @@ def test_join_card_shows_only_finished_keys(tmp_path, browser, lang):  # noqa: F
     )
     (tmp_path / "orders.yaml").write_text(text)
     with editor(tmp_path, browser, lang) as page:
-        key = add(page, "join", "paid")
+        key = add_step(page, "join", "paid")
         page.select_option("#parentStep", "other")
         line = card(page, key).locator("small span").first
         # No name is shared, so no key is filled in for you.
@@ -786,23 +831,25 @@ def test_join_card_shows_only_finished_keys(tmp_path, browser, lang):  # noqa: F
 
 
 def marked(page):
-    """The cards that look chosen, the chosen step and the step in the panel."""
+    """The cards that look chosen or ringed, and the step named in the panel."""
     return page.evaluate("""() => {
-      const cards=[...cv.querySelectorAll('.n')];
+      const cards=[...document.querySelectorAll('#cv .n')];
       const look=c=>getComputedStyle(c).outlineStyle!=='none'&&c.matches(':focus-visible');
+      const chosen=cards.filter(c=>c.classList.contains('s'));
       return {
-        chosen:cards.filter(c=>c.classList.contains('s')).map(c=>c.dataset.k),
+        chosen:chosen.map(c=>c.dataset.k),
         ringed:cards.filter(look).map(c=>c.dataset.k),
-        sel, panel:document.querySelector('#nm')?.value, name:N[sel]?.n,
+        panel:document.querySelector('#nm')?.value,
+        name:chosen[0]?.querySelector('b').textContent,
       };
     }""")
 
 
 def assert_panel_is_the_outlined_card(page):
     state = marked(page)
-    assert state["chosen"] == [state["sel"]], state
+    assert len(state["chosen"]) == 1, state
     assert state["panel"] == state["name"], state
-    assert set(state["ringed"]) <= {state["sel"]}, state
+    assert set(state["ringed"]) <= set(state["chosen"]), state
 
 
 @pytest.mark.parametrize("choice", ["keep", "leave", "drop"])
@@ -811,7 +858,7 @@ def assert_panel_is_the_outlined_card(page):
 def test_outlined_card_is_the_step_in_the_panel(tmp_path, browser, choice, to, how):  # noqa: F811
     project(tmp_path)
     with editor(tmp_path, browser, "en") as page:
-        new = add(page, "chk", "orders")
+        new = add_step(page, "chk", "orders")
         page.locator("#stepBar").wait_for()
         # A new step with a change in it, still unfinished.
         page.fill("#nm", "Draft check")
@@ -824,19 +871,18 @@ def test_outlined_card_is_the_step_in_the_panel(tmp_path, browser, choice, to, h
         if page.locator("#stepLeave[open]").count():
             assert_panel_is_the_outlined_card(page)
             page.click(f'#stepLeave [data-choice="{choice}"]')
-        page.locator("#stepLeave[open]").wait_for(state="detached") if False else None
         page.wait_for_function("() => !document.querySelector('#stepLeave[open]')")
-        page.wait_for_timeout(200)
+        frames(page)
         assert_panel_is_the_outlined_card(page)
         expected = new if choice == "keep" else to
-        assert page.evaluate("sel") == expected
+        assert chosen(page) == expected
 
 
 @pytest.mark.parametrize("choice", ["keep", "leave", "drop"])
 def test_outlined_card_after_adding_over_an_unfinished_step(tmp_path, browser, choice):  # noqa: F811
     project(tmp_path)
     with editor(tmp_path, browser, "en") as page:
-        add(page, "chk", "orders")
+        add_step(page, "chk", "orders")
         page.fill("#nm", "Draft check")
         page.locator(".lb").nth(1).click()
         page.click("[data-t=sql]")
@@ -844,5 +890,5 @@ def test_outlined_card_after_adding_over_an_unfinished_step(tmp_path, browser, c
             assert_panel_is_the_outlined_card(page)
             page.click(f'#stepLeave [data-choice="{choice}"]')
         page.wait_for_function("() => !document.querySelector('#stepLeave[open]')")
-        page.wait_for_timeout(200)
+        frames(page)
         assert_panel_is_the_outlined_card(page)

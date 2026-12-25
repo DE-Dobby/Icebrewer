@@ -27,6 +27,9 @@ def test_languages():
             not set(re.findall(r"@@(\w+)@@", text)) - en.keys() - {"lang", "nextLang", "otherNames"}
         )
         assert not re.search(r">[a-zA-Z][a-zA-Z ]+<", text.replace("Icebrewer", ""))
+    # The sentences of a React page come from the server, never from its build.
+    for built in Path(i18n.__file__).parent.glob("web/*.[cj]s*"):
+        assert not re.search("[가-힣]", built.read_text(encoding="utf-8")), built.name
 
 
 def test_choice(monkeypatch):

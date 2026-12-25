@@ -28,7 +28,7 @@ def test_downstream_failure_names_the_job(tmp_path, browser, lang):  # noqa: F81
         alert.filter(has_text=said).wait_for()
         assert " later" in alert.inner_text()
         # This job's steps are done, and none of them carries the failure.
-        assert page.evaluate("Object.values(S)") == ["ok", "ok"]
+        assert page.locator("#cv .n.ok").count() == page.locator("#cv .n").count() == 2
         assert page.locator(".n.failed").count() == 0
     assert [r["status"] for r in jobs.logs(tmp_path, "orders")] == ["success"]
     assert [r["status"] for r in jobs.logs(tmp_path, "later")] == ["failed"]

@@ -3,6 +3,8 @@
 import json
 import shlex
 
+from editor_core import keys, undo
+from editor_panels import Drafts
 from test_editor_menus import browser, editor  # noqa: F401 - shared fixture
 from test_parts import para, word
 
@@ -71,7 +73,8 @@ def test_pieces_say_what_they_repeat():
 def test_one_dialog_makes_the_steps_and_one_undo_takes_them(tmp_path, browser):  # noqa: F811
     documents(tmp_path)
     with editor(tmp_path, browser, "en") as page:
-        before = page.evaluate("() => Object.keys(N)")
+        drafts = Drafts(page)
+        before = keys(page)
         page.locator('.lb[data-g="Transform"]').click()
         page.locator('[data-t="docsearch"]').click()
         page.locator("#dsFolder").fill("my docs")
@@ -80,10 +83,7 @@ def test_one_dialog_makes_the_steps_and_one_undo_takes_them(tmp_path, browser): 
         assert "3 documents" in said and "docx: 1" in said and "images: 1" in said
         page.locator("#dsMake").click()
         page.locator(".pcCard").first.wait_for()
-        made = page.evaluate(
-            "() => { const s = serialize(); return Object.keys(s)"
-            ".filter(k => !%s.includes(k)).map(k => s[k]) }" % json.dumps(before)
-        )
+        made = [s for k, s in drafts.steps().items() if k not in before]
         assert [s["type"] for s in made] == [
             "file", "split", "embed", "load",
         ]  # fmt: skip
@@ -93,16 +93,23 @@ def test_one_dialog_makes_the_steps_and_one_undo_takes_them(tmp_path, browser): 
         assert made[3]["key"] == ["document_id", "piece_id"]
         assert "Pieces: 3" in page.locator("#pieces").inner_text()
         assert "Press Run" in page.locator("#pieces").inner_text()
-        # Also once the page knows of no state of the new steps.
-        page.evaluate("() => { S = Object.create(null); show(sel) }")
+        # Also once the page knows of no state of the new steps: an undo and a
+        # redo drop what it knew.
+        chosen_card = page.locator("#cv .n.s")
+        shown = chosen_card.get_attribute("data-k")
+        undo(page)
+        assert keys(page) == before
+        undo(page, redo=True)
+        page.locator(f'#cv .n[data-k="{shown}"]').click()
         page.locator(".pcCard").first.wait_for()
         assert "Press Run" in page.locator("#pieces").inner_text()
         # The switch of an unreadable document is there for a Word file too.
-        step = "Object.keys(N).find(k => N[k].c[0][1].endsWith('}'))"
-        assert "documents" in page.locator(".n", has_text="File documents").inner_text()
-        assert "*.{" not in page.locator(".n", has_text="File documents").inner_text()
-        page.evaluate(f"() => {{ sel = {step}; tab = 'cfg'; draw(); show(sel) }}")
+        source = page.locator("#cv .n", has_text="File documents")
+        assert "documents" in source.inner_text()
+        assert "*.{" not in source.inner_text()
+        source.click()
+        page.click('#ins [data-b="cfg"]')
         assert page.locator("#docSkip").is_checked()
         assert page.locator("#docSkip").is_visible()
-        page.locator("#undoEdit").evaluate("b => b.click()")
-        assert page.evaluate("() => Object.keys(N)") == before
+        undo(page)
+        assert keys(page) == before

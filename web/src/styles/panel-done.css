@@ -1,0 +1,42 @@
+/* One frame around every step editor. It loads after the page script and wraps
+   its functions, so step editors only declare their required fields. */
+.app{overflow:clip}
+#ins.framed{display:flex;flex-direction:column;padding-bottom:0;scroll-padding-bottom:74px}
+#ins.framed>*{flex-shrink:0}
+/* A run puts its progress in this place, so the framed panel must hide too. */
+#ins.framed[hidden]{display:none}
+#stepBar{position:sticky;bottom:0;z-index:3;margin:auto -14px 0;height:60px;padding:8px 16px;display:flex;gap:8px;align-items:center;border-top:1px solid var(--ln);background:#faf7f5}
+#stepBar p{margin:0;margin-right:auto;min-width:0;font-size:13px;line-height:18px;color:var(--mu);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+#stepBar.need p{color:var(--red);font-weight:600}
+#stepBar p small{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#stepBar button{flex:none;border-radius:8px;padding:6px 14px;font-weight:600;border:1px solid #d5cbc5;background:#fff;white-space:nowrap}
+#stepBar #stepFinish{background:#3b302b;border-color:#3b302b;color:#fff}
+#stepBar.need #stepFinish{background:#efe9e6;border-color:#efe9e6;color:#6d625c}
+#ins .req,#ins .opt{font-style:normal;font-size:12px;margin-left:6px;white-space:nowrap}
+#ins .req{font-weight:600;color:#a53404;background:#ffece1;border-radius:5px;padding:1px 6px}
+#ins .opt{font-weight:400;color:var(--mu)}
+#ins .reqHead{grid-column:1/-1;margin:0 0 -6px;font-weight:600}
+#ins .fieldError.need{display:block;min-height:1.5em;margin:0;font-size:13px;line-height:1.5;color:var(--red);overflow-wrap:anywhere}
+#ins .fieldError.need:not(:empty)::before{content:"! "}
+/* Colour and shadow only: a wider border would move the fields below. */
+#ins :is(input,select,textarea,button)[aria-invalid="true"]{border-color:var(--red);box-shadow:0 0 0 2px var(--red);background:#fff6f8}
+#ins :is(input,select,textarea){scroll-margin-bottom:104px}
+#cv .n small span.unfinished,#cv:not(.previewing) .n small span.unfinished{color:var(--red)!important;font-weight:700}
+/* Above the icon, in the column the title and row count never enter. */
+#cv .n .changed{position:absolute;right:2px;top:13px;font-size:10px;line-height:12px;font-weight:600;color:#8a4b00;white-space:nowrap;pointer-events:none}
+#cv:not(.live) .n:has(.changed) .station.written{height:48px;top:62%}
+#cv.live .n .changed{display:none}
+.top #save{box-shadow:inset 0 0 0 2px #d9450a;color:#b43805}
+#saveState{font-size:13px;font-weight:600;border-radius:99px;padding:2px 10px;background:#fff3dc;color:#8a4b00;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#saveState.clean{background:#edf6f0;color:#1f6b40}
+/* The top bar has one status. This keeps its place as the spacer. */
+#draftKept{visibility:hidden}
+#applied{display:flex;align-items:center;gap:8px;padding:8px 16px;background:#edf6f0;font-size:13px}
+#applied[hidden]{display:none}
+#cardMessages:has(#applied:not([hidden])) #receipt{display:none}
+#stepLeave{width:min(360px,92vw);overflow-wrap:anywhere}
+#stepLeave h3{margin:0 0 6px;font-size:16px}
+#stepLeave button{display:block;width:100%;margin-top:7px;text-align:center;border-radius:99px;padding:7px 14px}
+#leaveWhy{color:var(--red);font-size:13px}
+#leaveWhy:empty{display:none}
+@media(max-width:1079px){#ins.framed{overflow:visible}}

@@ -1,7 +1,9 @@
 """The editor's canvas and right panel: large jobs, wide tables and first clicks."""
 
 import pytest
-from test_editor_menus import browser, editor  # noqa: F401
+from editor_core import (  # noqa: F401  (browser is a fixture)
+    browser, editor, zoom,
+)
 
 from icebrewer import i18n
 
@@ -17,8 +19,12 @@ def chain(tmp_path, count):
     (tmp_path / "orders.csv").write_text("id\n1\n")
 
 
-# The height on screen of the text in the first card's name.
-NAME_SIZE = "parseFloat(getComputedStyle(document.querySelector('.n b')).fontSize)*z"
+def name_size(page):
+    """The height on screen of the text in the first card's name."""
+    size = page.locator(".n b").first.evaluate(
+        "e => parseFloat(getComputedStyle(e).fontSize)"
+    )
+    return size * zoom(page)
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -29,18 +35,18 @@ def test_large_job_opens_as_named_cards(tmp_path, browser, lang, count):  # noqa
     with editor(tmp_path, browser, lang) as page:
         for width, height in ((1440, 900), (1280, 720)):
             page.set_viewport_size({"width": width, "height": height})
-            page.wait_for_function("()=>cv.classList.contains('far')")
+            page.locator("#cv.far").wait_for()
             assert not page.is_visible("#overview")
             assert page.inner_text("#switchView") == t["summaryView"]
             assert page.locator(".n").count() == count
             # A very large job scrolls instead of shrinking past reading.
-            assert page.evaluate("z") >= 0.55
-            assert page.evaluate(NAME_SIZE) >= 12
+            assert zoom(page) >= 0.55
+            assert name_size(page) >= 11.99
             assert page.locator(".n b").first.inner_text() == "orders"
         page.click("#zo")
         page.click("#zo")
-        assert page.evaluate("z") < 0.55
-        assert page.evaluate(NAME_SIZE) >= 12
+        assert zoom(page) < 0.55
+        assert name_size(page) >= 11.99
         assert not page.is_visible(".n small >> nth=0")
         page.click("#zi")
         page.click("#switchView")
@@ -56,7 +62,7 @@ def test_long_name_keeps_both_ends_when_zoomed_out(tmp_path, browser):  # noqa: 
     name = "qa." + "long_table_name_" * 4
     path.write_text(path.read_text().replace("qa.out", name))
     with editor(tmp_path, browser, "en") as page:
-        page.wait_for_function("()=>cv.classList.contains('far')")
+        page.locator("#cv.far").wait_for()
         shown = page.locator(".n b").last.inner_text()
         # Trimmed to the card's width, not to two letters at each end.
         head, tail = shown.split("…")
@@ -127,7 +133,7 @@ def test_scrolling_job_finds_a_step_on_its_cards(tmp_path, browser, lang):  # no
     with editor(tmp_path, browser, lang) as page:
         field = page.locator("#findStep")
         in_view = """()=>{const a=document.querySelector('.n.s').getBoundingClientRect(),
-          b=vw.getBoundingClientRect();return a.top>=b.top&&a.bottom<=b.bottom}"""
+          b=document.getElementById('vw').getBoundingClientRect();return a.top>=b.top&&a.bottom<=b.bottom}"""
         for width, height in ((1440, 900), (1280, 720)):
             page.set_viewport_size({"width": width, "height": height})
             field.wait_for()
@@ -159,6 +165,32 @@ def test_job_that_fits_has_no_search_on_its_cards(tmp_path, browser):  # noqa: F
         assert not page.is_visible("#findStep")
 
 
+# The cards which the line leaving one card for a table passes through.
+CROSSED = """([from, filter]) => {
+  const cards = [...document.querySelectorAll('#cv .n')];
+  const box = k => cards.find(c => c.dataset.k === k).getBoundingClientRect();
+  const along = line => [...Array(401).keys()].map(i => line
+    .getPointAtLength(line.getTotalLength() * i / 400)
+    .matrixTransform(line.getScreenCTM()));
+  const source = box(from);
+  // It leaves the foot of its card and does not end at the filter.
+  const [points] = [...document.querySelectorAll('#sv .eg .e')].map(along).filter(p => {
+    const first = p[0], last = p[p.length - 1], to = box(filter);
+    return Math.abs(first.x - source.x - source.width / 2) < 3
+      && Math.abs(first.y - source.bottom) < 3
+      && Math.abs(last.y - to.top) > 3;
+  });
+  const end = points[points.length - 1];
+  return cards.filter(card => {
+    const r = card.getBoundingClientRect(), k = card.dataset.k;
+    const itsEnd = k === from || (Math.abs(end.x - r.x - r.width / 2) < 3
+      && Math.abs(end.y - r.top) < 3);
+    return !itsEnd && points.some(
+      p => p.x > r.left && p.x < r.right && p.y > r.top && p.y < r.bottom);
+  }).map(card => card.dataset.k);
+}"""
+
+
 def test_line_on_a_wide_canvas_goes_around_cards(tmp_path, browser):  # noqa: F811
     # The cards of a row leave no lane between them, so the only one is past
     # the last card, which here is beyond the narrowest canvas.
@@ -173,15 +205,82 @@ def test_line_on_a_wide_canvas_goes_around_cards(tmp_path, browser):  # noqa: F8
         + "  qa.direct: {from: s9, mode: overwrite}\n"
     )
     with editor(tmp_path, browser, "en") as page:
-        crossed = page.evaluate(
-            """() => {
-              const i = E.findIndex(([a, b]) => a === "s9" && N[b].t === "load");
-              const line = document.querySelectorAll("#sv .eg .e")[i];
-              const points = [...Array(401).keys()].map(
-                k => line.getPointAtLength(line.getTotalLength() * k / 400));
-              return Object.keys(N).filter(k => !E[i].includes(k) && points.some(
-                p => p.x > N[k].x && p.x < N[k].x + W
-                  && p.y > viewY(N[k].y) && p.y < viewY(N[k].y) + H));
-            }"""
-        )
+        crossed = page.evaluate(CROSSED, ["s9", "t9"])
     assert crossed == []
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_source_added_after_discarding_a_step_is_placed_as_without_it(
+    tmp_path, browser, lang  # noqa: F811
+):
+    def add_source(page):
+        page.locator(".lb").nth(0).click()
+        page.click('[role=menu] [data-t="file"]')
+
+    def placed(folder, discard_first):
+        folder.mkdir()
+        (folder / "orders.csv").write_text("id\n1\n")
+        (folder / "orders.yaml").write_text(
+            "collect: {orders: orders.csv}\nserve:\n"
+            + "".join(
+                f"  qa.t{i}: {{from: orders, mode: overwrite}}\n" for i in range(3)
+            )
+        )
+        with editor(folder, browser, lang) as page:
+            page.locator(".lb").nth(2).click()  # An unfinished table widens the job.
+            page.locator("#ins #nm").fill("named")  # It is asked about only once changed.
+            wide = zoom(page)
+            if discard_first:
+                page.click("#cv .n[data-k=orders]")
+                page.click('#stepLeave [data-choice="drop"]')
+                add_source(page)
+            else:
+                add_source(page)
+                page.click('#stepLeave [data-choice="drop"]')
+            card = page.locator("#cv .n[data-k=file]")
+            card.wait_for()
+            assert zoom(page) > wide  # Discarding it fits the job anew.
+            return card.evaluate("n => parseFloat(n.style.left)")
+
+    assert placed(tmp_path / "after", False) == pytest.approx(
+        placed(tmp_path / "first", True), abs=1
+    )
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_step_added_after_discarding_a_setting_is_placed_in_the_fitted_view(
+    tmp_path, browser, lang  # noqa: F811
+):
+    def placed(folder, scrolled):
+        folder.mkdir()
+        (folder / "orders.csv").write_text("id\n1\n")
+        (folder / "orders.yaml").write_text(
+            "collect: {orders: orders.csv}\nserve:\n"
+            + "".join(
+                f"  qa.t{i}: {{from: orders, mode: overwrite}}\n" for i in range(5)
+            )
+        )
+        with editor(folder, browser, lang) as page:
+            page.set_viewport_size({"width": 900, "height": 800})
+            page.click("#cv .n[data-k=orders]")
+            page.click('[data-b="cfg"]')
+            page.fill('#ins [data-c="0"]', "")
+            if scrolled:
+                was, now = page.locator("#vw").evaluate(
+                    "v => { const was = v.scrollLeft; v.scrollLeft += 90;"
+                    " return [was, v.scrollLeft]; }"
+                )
+                assert now > was
+            before = set(page.locator("#cv .n").evaluate_all("all => all.map(n => n.dataset.k)"))
+            page.locator(".lb").nth(1).click()
+            page.click('[role=menu] [data-t="agg"]')
+            page.click('#stepLeave [data-choice="drop"]')
+            page.wait_for_function("n => document.querySelectorAll('#cv .n').length > n", arg=len(before))
+            return page.locator("#cv .n").evaluate_all(
+                "(all, before) => parseFloat(all.find(n => !before.includes(n.dataset.k)).style.left)",
+                list(before),
+            )
+
+    assert placed(tmp_path / "scrolled", True) == pytest.approx(
+        placed(tmp_path / "still", False), abs=1
+    )

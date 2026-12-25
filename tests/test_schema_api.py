@@ -140,3 +140,14 @@ def test_an_unreadable_file_still_gives_no_reason(tmp_path):
     (tmp_path / "a.csv").write_text('id\n"secret cell\n')
     error = describe(tmp_path, dict(rows=dict(type="file", path="a.csv")), "rows")
     assert error["error"] == i18n.strings("en")["noFileSchema"]
+
+
+def test_a_list_of_endings_is_read_as_a_run_reads_it(tmp_path):
+    (tmp_path / "docs").mkdir()
+    for name in ("a.md", "b.TXT", "c.csv", "~$d.md"):
+        (tmp_path / "docs" / name).write_text("# A\n\ntext\n")
+    # What "Make document search" writes.
+    steps = dict(docs=dict(type="file", path="docs/*.{md,txt}"))
+    result = describe(tmp_path, steps, "docs")
+    assert "error" not in result, result
+    assert "text" in [c["name"] for c in result["columns"]]

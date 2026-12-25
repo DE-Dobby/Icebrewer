@@ -215,7 +215,7 @@ _DIAGNOSTICS = (
 
 
 # The sentence for each reason why a run cannot be resumed. The editor has the
-# same list in studio.html.
+# same list in web/src/core/kinds.ts.
 RESUME_REASONS = dict(
     different_file="resumeDifferent",
     newer_run="resumeNewer",

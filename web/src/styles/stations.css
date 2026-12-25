@@ -1,0 +1,4 @@
+.a0{fill:none;stroke:#a58d7f;stroke-width:21.500;stroke-linecap:round}.a1{fill:none;stroke:#fff;stroke-width:17;stroke-linecap:round}
+.bob{animation:bob 1s ease-in-out infinite}
+@keyframes bob{50%{transform:translateY(-3px)}}
+@media(prefers-reduced-motion:reduce){.scene *{animation:none!important}}

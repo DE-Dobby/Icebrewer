@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import pyarrow as pa
 import pytest
+from editor_core import open_step
 
 from icebrewer import engine, pipeline, storage, table_step
 from test_editor_menus import browser, editor  # noqa: F401 - shared fixture
@@ -77,7 +78,7 @@ def test_an_embed_table_loaded_by_its_job_matches(tmp_path, browser, calls, lang
     # A second file, whose vector the preview does not have.
     (tmp_path / "docs" / "b.md").write_text("배송 안내입니다.", encoding="utf-8")
     with editor(tmp_path, browser, lang, NO_MODEL) as page:
-        page.evaluate("()=>selectStep('publish',true)")
+        open_step(page, "publish")
         page.locator("#tsStatus .tsOk").wait_for()
         assert not page.locator("#tsStatus .tsWarn").count()
         page.click("#openColumns")

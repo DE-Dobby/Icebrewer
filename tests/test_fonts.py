@@ -98,8 +98,9 @@ def test_pages_use_the_bundled_font(address, route):
 
 
 def test_one_font_stack_and_real_weights():
-    for path in PACKAGE.glob("*.html"):
-        text = path.read_text()
+    # A React page takes its styles from the built files.
+    for path in [*PACKAGE.glob("*.html"), *PACKAGE.glob("web/*.css")]:
+        text = path.read_text(encoding="utf-8")
         if path.name != "fonts.html":
             assert "system-ui" not in text, path.name
             assert "Pretendard" not in text, path.name

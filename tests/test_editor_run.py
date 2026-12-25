@@ -1,10 +1,15 @@
 """Around a run: the jobs list, the run view, snapshots and the words used."""
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
-from test_editor_menus import browser, editor  # noqa: F401
+from editor_core import (  # noqa: F401  (browser is a fixture)
+    browser, command, editor, open_step,
+)
 
 from icebrewer import files, i18n, jobs
 
@@ -50,7 +55,7 @@ def test_blocked_table_keeps_its_snapshots(tmp_path, browser, lang):  # noqa: F8
             page.locator(".n[data-k=publish]").click()
             page.locator("#ins .sn").wait_for()
             assert page.locator("#ins .sn").count() == 1
-        page.evaluate("commands.logs()")
+        command(page, "#more", "logs")
         page.locator("dialog[open]").wait_for()
         history = page.locator("dialog[open]").inner_text()
         assert f"{t['rowsUpdated']} 0" in history
@@ -268,3 +273,41 @@ def test_a_failed_next_job_says_where_to_resume(tmp_path, browser, lang):  # noq
         alert.filter(has_text=resume).wait_for()
         # One message says it, not a second banner beside it.
         assert page.locator("#notice").is_hidden()
+
+
+def test_a_blocked_step_says_why_on_its_settings_too(tmp_path, browser):  # noqa: F811
+    with editor(tmp_path, browser, "en") as page:
+        # The example's file is not there, so the run fails at it.
+        page.click("#go")
+        page.locator("#cv .n.failed").first.wait_for()
+        open_step(page, "paid")
+        name = page.locator("#cv .n[data-k='orders'] b").inner_text()
+        words = i18n.strings("en")["blockedByStep"].replace("{step}", name)
+        page.locator("#ins p", has_text=words).wait_for()
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_focus_returns_after_a_run_in_another_tab(tmp_path, browser, lang):  # noqa: F811
+    from playwright.sync_api import expect
+
+    (tmp_path / "orders.yaml").write_text(JOB)
+    (tmp_path / "orders.csv").write_text("id\n1\n2\n")
+    with editor(tmp_path, browser, lang) as page:
+        open_step(page, "kept")
+        tab = page.locator('#ins [data-b="cfg"]')
+        tab.focus()
+        (tmp_path / "pause").touch()
+        run = subprocess.Popen(
+            [sys.executable, "-c", SLOW + "from icebrewer.cli import main; main()", "run", "orders.yaml"],
+            cwd=tmp_path,
+            env=dict(os.environ, HOME=str(tmp_path), ICEBREWER_CATALOG="local"),
+            stdout=subprocess.DEVNULL,
+        )
+        try:
+            # The settings give way to the run, and the browser drops their focus.
+            page.locator("#ins").wait_for(state="hidden")
+        finally:
+            (tmp_path / "release").touch()
+            assert run.wait(60) == 0
+        tab.wait_for()
+        expect(tab).to_be_focused()

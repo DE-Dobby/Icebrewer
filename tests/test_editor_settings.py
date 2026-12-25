@@ -3,6 +3,9 @@
 import pytest
 
 from test_editor_combine import join_project, said, settings, union_project
+from editor_core import keys, open_step
+from editor_panels import Drafts
+from icebrewer import drafts as disk
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
 SIZES = [(1440, 900), (1280, 720)]
@@ -67,21 +70,32 @@ def test_unfinished_step_is_named_and_opened(tmp_path, browser, lang, head, fini
     )
     with editor(tmp_path, browser, lang) as page:
         page.locator(".n[data-k=mid]").wait_for()
-        # An unfinished step cannot be saved, so it is emptied in the page.
-        page.evaluate(
-            """() => {
-              N.mid.c.forEach(c => c[1] = '');
-              for (const k of ['build', 'metricMap', 'keep']) delete N.mid[k];
-              draw();
-              selectStep(Object.keys(N).find(k => N[k].t === 'load'), true);
-            }"""
+        # An unfinished step cannot be saved, so it is emptied in the draft on
+        # disk: a new name for the load step makes the page keep one.
+        drafts = Drafts(page)
+        (load,) = set(keys(page)) - {"src", "mid"}
+        open_step(page, load)
+        with page.expect_response("**/draft_put") as answered:
+            page.fill("#nm", "Out")
+        sent = answered.value.request.post_data_json
+        state = drafts.state()
+        for field in ("condition", "columns", "skip", "key", "keep", "metrics", "build"):
+            state["steps"]["mid"].pop(field, None)
+        if step == "agg":
+            state["steps"]["mid"]["group_by"] = ""
+        record = answered.value.json()
+        written = disk.put(
+            tmp_path,
+            {**sent, "id": record["id"], "token": record["token"], "state": state},
         )
+        assert written["token"], written
+        page.reload()
+        open_step(page, load)
         page.locator("#stepInputs").filter(has_text=head).wait_for()
         box = page.locator("#tsStatus .sfWait")
         box.filter(has_text=finish).wait_for()
         assert not page.locator('#tsStatus [data-retry="incoming"]').count()
         box.locator("button").click()
-        page.wait_for_function("() => sel === 'mid'")
         page.locator(".n.s[data-k=mid]").wait_for()
 
 
@@ -123,3 +137,15 @@ def test_column_type_names_can_be_read(tmp_path, browser, lang):  # noqa: F811
             )
             assert text <= room and name <= 0
             assert "(" not in page.locator("#tidy select.tidyType option:checked").inner_text()
+
+
+def test_a_saved_split_step_shows_that_it_keeps_the_source(tmp_path, browser):  # noqa: F811
+    (tmp_path / "rules.md").write_text("# Refunds\n\nWithin seven days.\n")
+    (tmp_path / "orders.yaml").write_text(
+        "collect: {docs: rules.md}\n"
+        "transform:\n  pieces: {from: docs, split: 500, cite: true}\n"
+        "serve:\n  kb.pieces: {from: pieces, mode: overwrite}\n"
+    )
+    with editor(tmp_path, browser, "en") as page:
+        open_step(page, "pieces")
+        assert page.is_checked("#ins [data-c='2']")

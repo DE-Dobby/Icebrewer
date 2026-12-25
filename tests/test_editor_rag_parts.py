@@ -2,6 +2,11 @@
 
 The program's answers are given by the test, so only the page is exercised here."""
 
+import json
+
+import pytest
+
+from editor_core import refocus, steps
 from test_editor_menus import browser, editor  # noqa: F401 - shared fixture
 from test_parts import CONTRACT, para, word
 
@@ -57,7 +62,23 @@ def answers(page, asked):
 
 
 def chosen(page):
-    return page.evaluate("serialize().docs.parts||null")
+    """The parts as the job would be saved now."""
+    return steps(page)["docs"].get("parts")
+
+
+def drawn_box(page):
+    """The first box on the sheet, in shares of the page."""
+    left, top, width, height = page.locator(".ptBox").first.evaluate(
+        "e=>['left','top','width','height'].map(n=>parseFloat(e.style[n])/100)"
+    )
+    return [left, top, left + width, top + height]
+
+
+def read_for(page, act):
+    """What the program is asked to read after an act on the sheet."""
+    with page.expect_request("**/read-parts") as asked:
+        act()
+    return asked.value.post_data_json["choice"]
 
 
 def open_step(page):
@@ -81,24 +102,29 @@ def test_box_by_mouse_touch_and_keyboard(tmp_path, browser):  # noqa: F811
         choose(page, "a.pdf")
         sheet = page.locator(".ptPage")
         sheet.locator("canvas").wait_for()
+        # The text of the whole file is read first. It makes the panel longer,
+        # and a scrollbar which takes room then moves the sheet.
+        page.locator("#ptDialog pre").wait_for()
         sheet.scroll_into_view_if_needed()
         frame = sheet.bounding_box()
 
         def at(x, y):
             return frame["x"] + frame["width"] * x, frame["y"] + frame["height"] * y
 
-        def box():
-            return page.evaluate("ptNow.choice&&ptNow.choice.box")
+        def draw():
+            page.mouse.move(*at(0.2, 0.2))
+            page.mouse.down()
+            page.mouse.move(*at(0.6, 0.5), steps=4)
+            page.mouse.up()
 
-        page.mouse.move(*at(0.2, 0.2))
-        page.mouse.down()
-        page.mouse.move(*at(0.6, 0.5), steps=4)
-        page.mouse.up()
-        drawn = box()
+        asked_box = read_for(page, draw)["box"]
+        drawn = drawn_box(page)
+        # What is asked for is what is drawn.
+        assert all(abs(a - b) < 0.0002 for a, b in zip(asked_box, drawn))
         assert all(abs(a - b) < 0.01 for a, b in zip(drawn, [0.2, 0.2, 0.6, 0.5]))
         page.keyboard.press("ArrowRight")
         page.keyboard.press("Shift+ArrowDown")
-        moved = box()
+        moved = drawn_box(page)
         assert abs(moved[0] - drawn[0] - 0.01) < 0.001
         assert abs(moved[3] - drawn[3] - 0.01) < 0.001
         # A finger pulls the corner.
@@ -116,20 +142,25 @@ def test_box_by_mouse_touch_and_keyboard(tmp_path, browser):  # noqa: F811
                     "touchPoints": [{"x": point[0], "y": point[1]}] if point else [],
                 },
             )
-        assert page.evaluate("ptNow.choice.box[2]") > 0.75
+        assert drawn_box(page)[2] > 0.75
         # Boxes of one page stand beside the box of every page.
         page.get_by_role("button", name=words["ptThisPage"]).click()
-        page.get_by_role("button", name=words["ptRemoveBox"]).click()
-        assert page.evaluate("ptNow.choice.pages")["1"] == []
-        assert box()
-        page.get_by_role("button", name=words["ptFollow"]).click()
-        assert page.evaluate("ptNow.choice.pages||null") is None
+        remove = page.get_by_role("button", name=words["ptRemoveBox"])
+        removed = read_for(page, remove.click)
+        assert removed["pages"]["1"] == []
+        assert removed["box"]
+        follow = page.get_by_role("button", name=words["ptFollow"])
+        assert not read_for(page, follow.click).get("pages")
         page.get_by_role("button", name=words["ptEveryPage"]).click()
         page.locator(".ptBox").focus()
+        # No request follows Delete, so the reading below is not looked at here.
         page.keyboard.press("Delete")
-        assert page.evaluate("ptNow.choice") is None
+        assert not page.locator(".ptBox").count()
+        assert remove.is_disabled()
         # The box stays within the page in a narrow window, as at a large zoom.
-        page.get_by_role("button", name=words["ptAddBox"]).click()
+        add = page.get_by_role("button", name=words["ptAddBox"])
+        # Nothing of what was drawn before stays beside the new box.
+        assert read_for(page, add.click) == {"box": [0.1, 0.1, 0.9, 0.9]}
         page.set_viewport_size({"width": 420, "height": 500})
         inside = page.locator(".ptBox").bounding_box()
         outer = sheet.bounding_box()
@@ -143,7 +174,11 @@ def test_box_by_mouse_touch_and_keyboard(tmp_path, browser):  # noqa: F811
 
 
 def test_choice_is_kept_undone_and_named_after_a_stop(tmp_path, browser):  # noqa: F811
-    (tmp_path / "orders.yaml").write_text(JOB)
+    # A choice for a file which is no longer there, as an older job may hold.
+    gone = {"docs/gone.pdf": {"box": [0, 0, 1, 1]}}
+    (tmp_path / "orders.yaml").write_text(
+        JOB.replace("docs: docs/*", f"docs: {{path: docs/*, parts: {json.dumps(gone)}}}")
+    )
     words = i18n.strings("en")
     with editor(tmp_path, browser, "en") as page:
         page.set_default_timeout(WAIT)
@@ -154,13 +189,13 @@ def test_choice_is_kept_undone_and_named_after_a_stop(tmp_path, browser):  # noq
         under = page.get_by_role("checkbox", name="Write a month ahead.")
         assert under.is_checked() and under.is_disabled()
         page.get_by_role("button", name=words["ptUse"], exact=True).click()
-        assert chosen(page) == {"docs/b.docx": {"blocks": ["h"]}}
+        both = {**gone, "docs/b.docx": {"blocks": ["h"]}}
+        assert chosen(page) == both
         page.keyboard.press("ControlOrMeta+z")
-        assert chosen(page) is None
+        assert chosen(page) == gone
         page.keyboard.press("ControlOrMeta+Shift+z")
-        assert chosen(page) == {"docs/b.docx": {"blocks": ["h"]}}
+        assert chosen(page) == both
         # A file which is gone keeps its choice until the user removes it.
-        page.evaluate("N.docs.parts['docs/gone.pdf']={box:[0,0,1,1]};draw()")
         open_step(page)
         page.get_by_text(words["ptGone"]).wait_for()
         page.get_by_role("button", name=words["ptForget"]).click()
@@ -237,3 +272,41 @@ def test_the_program_reads_keeps_and_misses_a_part(tmp_path, browser):  # noqa: 
         )
         stop.get_by_role("button", name=words["ptAgain"]).click()
         page.locator("#ptDialog .ptWarn").first.wait_for()
+
+
+def test_a_list_which_could_not_be_read_is_read_again(tmp_path, browser):  # noqa: F811
+    (tmp_path / "orders.yaml").write_text(JOB)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/a.md").write_text("# T\n\nOne sentence.\n")
+    with editor(tmp_path, browser, "en") as page:
+        page.route("**/part-files", lambda sent: sent.abort(), times=1)
+        page.locator('.n[data-k="docs"]').click()
+        page.locator(".ptWarn").wait_for()
+        refocus(page)
+        page.locator(".ptRow").first.wait_for()
+        assert not page.locator(".ptWarn").count()
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_files_listed_follow_a_path_put_back_by_undo(tmp_path, browser, lang):  # noqa: F811
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "orders.yaml").write_text(JOB, encoding="utf-8")
+
+    def reply(route):
+        path = json.dumps(route.request.post_data_json)
+        name = "other/c.docx" if "other/" in path else "docs/a.pdf"
+        route.fulfill(json={"files": [name]})
+
+    with editor(tmp_path, browser, lang) as page:
+        page.route("**/part-files", reply)
+        page.locator(".n[data-k=docs]").click()
+        page.click('[data-b="cfg"]')
+        listed = page.locator("#ins")
+        listed.get_by_text("a.pdf").wait_for()
+        page.locator('#ins [data-c="0"]').fill("other/*")
+        page.locator('#ins [data-c="0"]').press("Tab")
+        listed.get_by_text("c.docx").wait_for()
+        page.locator("#ins").click(position={"x": 2, "y": 2})
+        page.keyboard.press("ControlOrMeta+z")
+        listed.get_by_text("a.pdf").wait_for()
+        assert page.locator('#ins [data-c="0"]').input_value() == "docs/*"

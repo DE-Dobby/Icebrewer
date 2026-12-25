@@ -1,7 +1,18 @@
 """The table step in the editor: finder, load types and the columns dialog."""
 
+import os
+import subprocess
+import sys
+
 import pyarrow as pa
 import pytest
+from editor_core import add_step, frames, open_step, step, steps, undo
+from editor_panels import (
+    Drafts,
+    no_save_offered,
+    press_save,
+    switch_language,
+)
 from test_editor_menus import browser, editor  # noqa: F401 - shared fixture
 
 from icebrewer import i18n, storage
@@ -33,7 +44,7 @@ def make_table(tmp_path, name, data):
 
 
 def settings(page, key="publish"):
-    page.evaluate("key=>selectStep(key,true)", key)
+    open_step(page, key)
 
 
 def open_columns(page):
@@ -54,13 +65,6 @@ def pick(page, field, name):
 def chips(page, field):
     found = page.locator(f"[data-columns='{field}'] [data-chip]")
     return found.evaluate_all("list=>list.map(c=>c.dataset.chip)")
-
-
-def save(page):
-    with page.expect_response("**/save") as response:
-        page.click("#save")
-    assert "error" not in response.value.json(), response.value.json().get("error")
-    page.wait_for_function("()=>!busy")
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -110,7 +114,7 @@ def test_new_table_writes_only_changes(tmp_path, browser, lang):  # noqa: F811
         word = f"{labels['tbByKey']} · order_id"
         assert word in page.inner_text("#plans")
         assert word in page.locator(".n.s").inner_text()
-        save(page)
+        press_save(page)
         text = (tmp_path / "orders.yaml").read_text()
         for comment in ("# Daily orders job", "# where the rows go", "# replace each"):
             assert comment in text
@@ -146,17 +150,20 @@ def test_column_choices_survive_undo_reload_and_language(
 ):
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page)
-        before = page.evaluate("graphKey()")
+        before = steps(page)
         open_columns(page)
         row(page, 2, "name").fill("amount")
         page.click("#cdOk")
-        edited = page.evaluate("graphKey()")
+        edited = steps(page)
+        assert edited != before
         page.locator(".n").first.focus()
         page.keyboard.press("Control+z")
-        assert page.evaluate("graphKey()") == before
+        no_save_offered(page)
+        assert steps(page) == before
         page.keyboard.press("Control+Shift+z")
-        assert page.evaluate("graphKey()") == edited
+        assert steps(page) == edited
 
         # An unfinished name is kept, blocks Save and survives a reload.
         settings(page)
@@ -167,7 +174,7 @@ def test_column_choices_survive_undo_reload_and_language(
         page.click("#save")
         t = i18n.strings(lang)
         assert page.inner_text("#alert") == t["tbFixColumns"] + " " + t["cannotSaveJob"]
-        page.evaluate("flushDraft()")
+        assert drafts.step("publish")["pendingColumns"][3]["name"] == "Amount"
         page.reload()
         page.wait_for_selector("#discardDraft")
         settings(page)
@@ -178,19 +185,15 @@ def test_column_choices_survive_undo_reload_and_language(
         page.click("#cdOk")
 
         other = "ko" if lang == "en" else "en"
-        with page.expect_navigation():
-            page.evaluate("commands.lang()")
+        switch_language(page)
         page.wait_for_selector("#discardDraft")
         assert page.evaluate("document.documentElement.lang") == other
-        assert page.evaluate("Object.keys(serialize().publish.columns)") == [
-            "amount",
-            "note",
-        ]
+        assert list(step(page, "publish")["columns"]) == ["amount", "note"]
         settings(page)
         open_columns(page)
         page.click("#cdReset")
         page.click("#cdOk")
-        assert page.evaluate("serialize().publish.columns") is None
+        assert "columns" not in step(page, "publish")
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -214,6 +217,7 @@ def bounded(fn):
 catalog_browse.bounded = bounded
 """
     with editor(tmp_path, browser, lang, setup) as page:
+        drafts = Drafts(page)
         details = []
         page.on(
             "request",
@@ -234,23 +238,27 @@ catalog_browse.bounded = bounded
         page.fill("#fdSearch", "grade")
         page.locator("#fdDetail .fdKv").first.wait_for()
         page.keyboard.press("Enter")
-        assert page.evaluate("serialize().publish.table") == "shop.by_grade"
         assert page.evaluate("document.activeElement.id") == "changeTable"
+        assert drafts.step("publish")["table"] == "shop.by_grade"
 
         page.keyboard.press("Enter")
         page.locator("#fdTables [role=option]").first.wait_for()
         page.keyboard.press("ArrowDown")
         page.keyboard.press("Enter")
-        assert page.evaluate("serialize().publish.table") == "shop.orders"
+        assert drafts.step("publish")["table"] == "shop.orders"
 
         page.click("#changeTable")
         page.keyboard.type("shop.fresh")
         page.keyboard.press("Enter")
-        assert page.evaluate("serialize().publish.table") == "shop.fresh"
+        assert drafts.step("publish")["table"] == "shop.fresh"
         assert page.input_value("#newSchema") == "shop"
         assert page.input_value("#newName") == "fresh"
         # The last schema is offered again for a new step.
-        assert page.evaluate("lastSchema()") == "shop"
+        new = add_step(page, "load", "daily")
+        open_step(page, new)
+        page.click("#findTable")
+        head = i18n.strings(lang)["tbTablesIn"].format(schema="shop")
+        page.locator("#fdTablesHead").get_by_text(head).wait_for()
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -279,7 +287,7 @@ def test_existing_table_columns_are_matched(tmp_path, browser, lang):  # noqa: F
         page.locator("#cdBody [data-f=leave]").check()
         page.click("#cdOk")
         page.locator("#tsStatus .tsOk").wait_for()
-        save(page)
+        press_save(page)
         target = parse((tmp_path / "orders.yaml").read_text())["serve"]["shop.orders"]
         assert target["columns"] == {"amount": {"from": "amt"}}
         assert target["skip"] == ["memo"]
@@ -310,7 +318,7 @@ serve:
         )
         # Another load type and back keeps the group column.
         page.check("[data-load=overwrite]")
-        assert page.evaluate("serialize().publish.replace_by") is None
+        assert "replace_by" not in step(page, "publish")
         page.check("[data-load=incremental]")
         assert page.is_checked("[data-load=group]")
         assert chips(page, 3) == ["order_date"]
@@ -320,7 +328,7 @@ serve:
         assert word in page.locator(".n.s").inner_text()
         assert word in page.inner_text("#plans")
         page.click("#onlyNewOn")
-        assert page.evaluate("serialize().daily.only_new") is True
+        assert step(page, "daily")["only_new"] is True
         assert not page.locator("#onlyNewOn").count()
 
 
@@ -329,14 +337,16 @@ def test_fix_offers_load_types_without_switching(tmp_path, browser, lang):  # no
     project(tmp_path, JOB.replace("overwrite", "create"))
     make_table(tmp_path, "shop.daily_orders", pa.table({"id": [1]}))
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         page.click("#go")
         page.click("#repair")
         page.locator("#tsRepair").wait_for()
         assert page.locator("[data-repair]").count() == 4
-        assert page.evaluate("serialize().publish.mode") == "create"
+        # Nothing was switched: there is nothing to save.
+        no_save_offered(page)
         assert page.is_checked("[data-load=create]")
         page.click("[data-repair=overwrite]")
-        assert page.evaluate("serialize().publish.mode") == "overwrite"
+        assert drafts.step("publish")["mode"] == "overwrite"
         assert not page.locator("#tsRepair").count()
 
 
@@ -368,9 +378,10 @@ def test_many_long_columns_keep_actions_visible(tmp_path, browser, lang):  # noq
             open_columns(page)
             row(page, 59, "kind").scroll_into_view_if_needed()
             assert page.evaluate(
-                """()=>{const b=cdOk.getBoundingClientRect();
+                """()=>{const b=document.getElementById("cdOk").getBoundingClientRect();
+                const list=document.getElementById("cdBody");
                 return b.top>=0 && b.bottom<=innerHeight && b.right<=innerWidth &&
-                  cdBody.scrollWidth<=cdBody.clientWidth+1}"""
+                  list.scrollWidth<=list.clientWidth+1}"""
             )
             page.click("#cdOk")
 
@@ -390,6 +401,7 @@ serve:
     project(tmp_path, job)
     labels = i18n.strings(lang)
     with editor(tmp_path, browser, lang) as page:
+        drafts = Drafts(page)
         settings(page)
         assert not page.locator(
             "#tableStep [data-c='2'], #tableStep [data-c='3']"
@@ -413,17 +425,14 @@ serve:
         page.keyboard.press("Enter")
         assert chips(page, 2) == ["order_id", "gone", "amount"]
         assert page.evaluate("document.activeElement.dataset.f") == "pick2"
-        assert page.evaluate("serialize().publish.key") == [
-            "order_id",
-            "gone",
-            "amount",
-        ]
+        assert drafts.step("publish")["key"] == ["order_id", "gone", "amount"]
 
         page.click("[data-f='pick2:remove:gone']")
         assert chips(page, 2) == ["order_id", "amount"]
         page.locator(".n").first.focus()
         page.keyboard.press("Control+z")
-        assert page.evaluate("serialize().publish.key").count("gone") == 1
+        assert drafts.step("publish")["key"].count("gone") == 1
+        assert chips(page, 2) == ["order_id", "gone", "amount"]
         page.keyboard.press("Control+Shift+z")
 
         settings(page)
@@ -473,7 +482,7 @@ def test_name_save_would_refuse_is_refused_in_the_panel(
         page.locator("#tsNameError").wait_for(state="detached")
         page.click("#stepFinish")
         page.locator("#newName").wait_for(state="detached")
-        save(page)
+        press_save(page)
     assert "shop.a주문_2024" in (tmp_path / "orders.yaml").read_text(encoding="utf-8")
 
 
@@ -484,7 +493,7 @@ def test_a_written_type_survives_a_rename(tmp_path, browser):  # noqa: F811
         open_columns(page)
         row(page, 3, "name").fill("note")
         page.click("#cdOk")
-        assert page.evaluate("serialize().publish.columns.note") == {
+        assert step(page, "publish")["columns"]["note"] == {
             "from": "memo",
             "type": "string",
         }
@@ -499,7 +508,7 @@ def test_renaming_the_date_column_keeps_it_chosen(tmp_path, browser):  # noqa: F
         row(page, 1, "name").fill("sold_on")
         page.click("#cdOk")
         assert page.input_value("#tsDay") == "sold_on"
-        save(page)
+        press_save(page)
         assert "date_column: sold_on" in (tmp_path / "orders.yaml").read_text()
 
 
@@ -514,3 +523,135 @@ def test_a_column_which_stopped_arriving_is_said(tmp_path, browser, lang, exists
         settings(page)
         page.locator("#tsStatus .tsWarn").get_by_text(said).wait_for()
         assert not page.locator("#tsStatus .tsOk").count()
+
+
+def test_a_late_catalog_does_not_swap_the_button_in_focus(tmp_path, browser):  # noqa: F811
+    project(tmp_path)
+    with editor(tmp_path, browser, "en") as page:
+        held = []
+        page.route("**/tables", lambda route: held.append(route))
+        page.click("[data-k=publish]")
+        page.locator("#changeTable").focus()
+        page.wait_for_timeout(500)
+        assert held
+        with page.expect_response("**/tables"):
+            for route in held:
+                route.continue_()
+        page.locator("#tableStep .mu", has_text=i18n.strings("en")["tbNewNote"]).wait_for()
+        assert page.evaluate("()=>document.activeElement.id") == "changeTable"
+        assert not page.locator("#newName").count()
+
+
+def test_finish_puts_the_focus_on_a_restored_name_to_fix(tmp_path, browser):  # noqa: F811
+    project(tmp_path)
+    with editor(tmp_path, browser, "en") as page:
+        page.click("[data-k=publish]")
+        page.fill("#newName", "bad name")
+        page.wait_for_timeout(2000)
+        page.reload()
+        page.wait_for_selector("#discardDraft")
+        page.click("[data-k=publish]")
+        page.locator("#tsNameError").wait_for()
+        page.locator("[data-load=incremental]").check()
+        page.locator("[data-load=overwrite]").check()
+        page.click("#stepFinish")
+        assert page.evaluate("()=>document.activeElement.id") == "newName"
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_finder_keeps_its_list_when_the_catalog_fails_after_a_run(tmp_path, browser, lang):  # noqa: F811
+    from playwright.sync_api import expect
+
+    project(tmp_path)
+
+    def run():
+        subprocess.run(
+            [sys.executable, "-c", "from icebrewer.cli import main; main()", "run", "orders.yaml"],
+            cwd=tmp_path,
+            env=dict(os.environ, HOME=str(tmp_path), ICEBREWER_CATALOG="local"),
+            check=True,
+            capture_output=True,
+        )
+
+    run()
+    down = tmp_path / "down"
+    setup = f"""
+import os
+from icebrewer import catalog_browse
+real = catalog_browse.bounded
+def bounded(fn):
+    if os.path.exists({str(down)!r}):
+        raise ValueError("no catalog")
+    return real(fn)
+catalog_browse.bounded = bounded
+"""
+    with editor(tmp_path, browser, lang, setup) as page:
+        settings(page)
+        page.click("#changeTable")
+        listed = page.locator("#fdTables [role=option]")
+        row = listed.filter(has_text="daily_orders").first
+        row.wait_for()
+        page.locator("#fdDetail .fdKv").first.wait_for()
+        shown = row.inner_text(), page.inner_text("#fdDetail")
+        down.touch()
+        # A run in another tab: the page reads the catalog again.
+        run()
+        page.locator("#fdRetry").wait_for()
+        # The highlighted table keeps what was read of it, row count and all.
+        expect(row).to_have_text(shown[0], use_inner_text=True)
+        expect(page.locator("#fdDetail")).to_have_text(shown[1], use_inner_text=True)
+        assert page.evaluate("document.activeElement.id") == "fdSearch"
+        down.unlink()
+        page.click("#fdRetry")
+        page.locator("#fdRetry").wait_for(state="detached")
+        listed.filter(has_text="daily_orders").first.wait_for()
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_leaving_the_step_while_its_columns_are_read_raises_nothing(
+    tmp_path, browser, lang  # noqa: F811
+):
+    project(tmp_path)
+    with editor(tmp_path, browser, lang) as page:
+        errors, held = [], []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        # The first read is lost, so opening the columns asks again, and waits.
+        page.route(
+            "**/incoming",
+            lambda route: held.append(route) if held else (held.append(None), route.fulfill(status=500)),
+        )
+        settings(page)
+        page.click("#openColumns")
+        page.locator("#columnsDlg[open]").wait_for()
+        page.keyboard.press("Escape")
+        page.click("#cv .n[data-k=daily]")
+        assert len(held) == 2
+        with page.expect_response("**/incoming"):
+            held[1].continue_()
+        page.wait_for_timeout(500)
+        assert not errors
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_undo_in_a_box_leaves_the_closed_columns_dialog_alone(tmp_path, browser, lang):  # noqa: F811
+    project(tmp_path)
+    with editor(tmp_path, browser, lang) as page:
+        settings(page)
+        start = steps(page)
+        open_columns(page)
+        box = row(page, 2, "name")
+        box.click()
+        box.press("End")
+        page.keyboard.type("Q")
+        page.click("#cdOk")
+        renamed = steps(page)
+        assert renamed != start
+        undo(page)
+        assert steps(page) == start
+        # The browser still remembers the typing of the box nobody sees.
+        page.click("#nm")
+        page.keyboard.press("ControlOrMeta+z")
+        frames(page)
+        assert steps(page) == start
+        undo(page, redo=True)
+        assert steps(page) == renamed

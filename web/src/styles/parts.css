@@ -1,0 +1,69 @@
+/* Which part of each document a file step reads. Choices are in N[key].parts,
+   {path: choice}; a file without one is read whole. */
+.ptList{display:grid;gap:6px;min-width:0}
+.ptRow{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;border-top:1px solid var(--ln);padding-top:6px}
+.ptRow b{font-weight:600;display:block;overflow-wrap:anywhere}
+.ptRow small{color:var(--mu);font-size:12px;overflow-wrap:anywhere}
+.ptChip{font-size:12px;font-weight:600;border-radius:99px;padding:1px 9px;background:#f3efec;color:#5d5651;white-space:nowrap}
+.ptChip.some{background:#fdeee6;color:#a8360a}
+.ptChip.bad{background:#fde7ec;color:#a30f38}
+.ptList button,.ptStop button,#ptDialog button{border:1px solid #d5cbc5;background:#fff;border-radius:8px;padding:5px 12px;font-weight:600}
+#ptDialog button.p{background:#c4450f;border-color:#c4450f;color:#fff}
+#ptDialog button:disabled{opacity:.45}
+.ptStop{border:1.5px solid #e7a6b5;background:#fff6f8;border-radius:10px;padding:10px 12px;display:grid;gap:6px;justify-items:start;overflow-wrap:anywhere}
+.ptStop b{color:#a30f38}
+/* One height: a box must not move under the pointer when the text arrives. */
+#ptDialog{width:min(760px,calc(100vw - 24px));height:min(900px,calc(100dvh - 24px));max-height:none;border:1px solid var(--ln);border-radius:14px;padding:0;overflow:hidden;overflow-wrap:anywhere;word-break:keep-all}
+#ptDialog[open]{display:flex;flex-direction:column}
+#ptDialog::backdrop{background:#2a211c66}
+.ptTop,.ptBottom{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:10px 16px;flex:none}
+.ptTop{border-bottom:1px solid var(--ln)}
+.ptTop h3{margin:0;font-size:16px;min-width:0}
+.ptBottom{border-top:1px solid var(--ln);justify-content:flex-end;flex-wrap:wrap}
+.ptBody{overflow:auto;padding:12px 16px;display:grid;gap:10px;align-content:start;min-height:0;flex:1}
+.ptNote{margin:0;color:var(--mu);font-size:13px}
+.ptSeg{display:flex;background:#f3efec;border-radius:10px;padding:3px;gap:3px}
+#ptDialog .ptSeg button{flex:1;border:0;background:none;color:#6b645f}
+#ptDialog .ptSeg button[aria-pressed=true]{background:#fff;color:#221d1a;box-shadow:0 1px 3px #0002}
+.ptBar{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap}
+#ptDialog .ptBar input[type=number]{width:5.5em;margin:0}
+/* The page keeps its shape at every width and zoom; boxes are shares of it. */
+.ptPage{position:relative;margin:0 auto;width:100%;border:1px solid #d8d0cb;background:#fff;touch-action:none;user-select:none;-webkit-user-select:none;cursor:crosshair}
+.ptPage canvas{display:block;width:100%;height:100%;pointer-events:none}
+.ptPicture{width:100%;height:100%}
+.ptBox{position:absolute;border:2px solid #e24a0b;background:#e24a0b1f;cursor:move;box-sizing:border-box}
+.ptBox:focus-visible{outline:3px solid #1f5a96;outline-offset:2px}
+.ptBox i{position:absolute;width:14px;height:14px;border-radius:50%;background:#e24a0b}
+/* A finger needs more than the dot it sees. */
+.ptBox i::after{content:"";position:absolute;inset:-12px}
+.ptBox i[data-c=nw]{left:-8px;top:-8px;cursor:nwse-resize}
+.ptBox i[data-c=ne]{right:-8px;top:-8px;cursor:nesw-resize}
+.ptBox i[data-c=sw]{left:-8px;bottom:-8px;cursor:nesw-resize}
+.ptBox i[data-c=se]{right:-8px;bottom:-8px;cursor:nwse-resize}
+.ptBlocks{display:grid;gap:4px}
+#ptDialog label.ptBlock{display:flex;gap:10px;align-items:flex-start;margin:0;padding:8px 10px;border-radius:8px;font-weight:400;content-visibility:auto;contain-intrinsic-size:auto 44px}
+#ptDialog .some label.ptBlock:not(.on){color:#8a817b}
+#ptDialog label.ptBlock.on{background:#fff5ee;color:var(--tx)}
+#ptDialog .ptBlock input,#ptDialog .ptCheck input{width:18px;height:18px;flex:none;margin:2px 0 0;accent-color:#c4450f;box-shadow:none}
+.ptBlock span{min-width:0;white-space:pre-wrap}
+.ptBlock table{border-collapse:collapse;margin-top:4px;font-size:13px}
+.ptBlock td{border:1px solid #ddd6d1;padding:2px 8px}
+.ptSlides{display:flex;gap:6px;overflow-x:auto;padding:2px;flex:none}
+#ptDialog .ptSlides button{flex:none;min-width:3.4em}
+#ptDialog .ptSlides button.on{background:#fff5ee;color:#b0380a;border-color:#e24a0b}
+#ptDialog .ptSlides button[aria-current=true]{box-shadow:0 0 0 2px #3b302b}
+.ptSlide{position:relative;margin:0 auto;width:100%;border:1px solid #d8d0cb;background:#fff;container-type:inline-size}
+#ptDialog .ptSlide button{position:absolute;box-sizing:border-box;border:1.5px dashed #b9b0aa;background:#fff;color:#8a817b;border-radius:4px;padding:2px 4px;text-align:left;font-weight:400;overflow:hidden;font-size:clamp(9px,2.2cqw,15px);line-height:1.3;white-space:pre-wrap}
+#ptDialog .ptSlide button[aria-pressed=true]{border:2px solid #e24a0b;background:#fff5ee;color:#221d1a}
+#ptDialog label.ptCheck{display:flex;gap:8px;align-items:flex-start;margin:0;font-weight:500}
+.ptNotes{margin:0;font-size:13px;white-space:pre-wrap;background:#f8f6f4;border-radius:8px;padding:8px}
+.ptText{border:1px solid #d8d0cb;border-radius:8px;padding:10px;max-height:38vh;overflow:auto;white-space:pre-wrap;font-size:14px;line-height:1.6;caret-color:#e24a0b}
+.ptText mark{background:#fddfd0;color:inherit}
+.ptChosen{display:flex;gap:6px;flex-wrap:wrap;margin:0;padding:0;list-style:none}
+.ptChosen li{display:flex;gap:6px;align-items:center;background:#fdeee6;color:#7c2a07;border-radius:99px;padding:2px 4px 2px 12px;max-width:100%;font-size:13px}
+.ptChosen span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#ptDialog .ptChosen button{border:0;background:none;padding:2px 8px}
+.ptHeads{display:grid;gap:2px;max-height:24vh;overflow:auto}
+.ptRead h4{margin:0 0 4px;font-size:13px;color:var(--mu)}
+.ptRead pre{margin:0;border:1.5px solid #e6e0dc;border-radius:10px;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:14px;max-height:26vh;overflow:auto}
+.ptWarn{margin:0;color:#a30f38;font-weight:600;font-size:13px}

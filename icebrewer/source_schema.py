@@ -82,6 +82,11 @@ def local_schema(root, step):
     ):
         raise ValueError("Choose a visible project-relative path")
 
+    names, endings = pattern.parts, None
+    if listed := formats.ENDINGS.search(names[-1]):  # As a run reads it.
+        endings = {f".{e.lower()}" for e in listed[1].split(",")}
+        names = (*names[:-1], names[-1][: listed.start()] + ".*")
+
     def visit(folder, parts):
         first, *rest = parts
         if first == "**" and rest:
@@ -106,7 +111,13 @@ def local_schema(root, step):
             elif not rest and path.is_file() and project_files.readable(path):
                 yield path
 
-    paths = sorted(set(visit(root, pattern.parts)))
+    paths = sorted(
+        path
+        for path in set(visit(root, names))
+        if not endings
+        or path.suffix.lower() in endings
+        and not path.name.startswith("~$")
+    )
     if not paths:
         raise ValueError("No matching project files")
     try:

@@ -3,7 +3,9 @@
 import pytest
 
 from icebrewer import i18n
-from test_editor_menus import browser, editor  # noqa: F401  (fixture)
+from editor_core import (  # noqa: F401  (browser is a fixture)
+    browser, editor, frames, refocus,
+)
 
 JOB = """collect: {orders: orders.csv}
 serve: {qa.out: {from: orders, mode: overwrite}}
@@ -18,13 +20,13 @@ def test_server_down(tmp_path, browser, lang):  # noqa: F811
     with editor(tmp_path, browser, lang) as page:
         alert = page.locator("#alert")
         page.route("**/*", lambda route: route.abort())
-        page.evaluate("refresh(true)")
+        refocus(page)
         alert.filter(has_text=t["serverDown"]).wait_for()
         # Nothing is unsaved, so nothing is said about it.
         assert alert.inner_text() == t["serverDown"]
         page.unroute("**/*")
-        page.evaluate("refresh(true)")
-        page.wait_for_function("!document.querySelector('#alert').textContent")
+        refocus(page)
+        page.wait_for_function("() => !document.querySelector('#alert').textContent")
 
         page.locator('.n[data-k="orders"]').click()
         page.click('#ins [data-b="cfg"]')
@@ -42,7 +44,10 @@ def test_server_down(tmp_path, browser, lang):  # noqa: F811
             page.click("#save")
         alert.filter(has_text=t["serverDown"]).wait_for()
         page.locator("#save:enabled").wait_for()
-        page.evaluate("refresh(true)")
+        with page.expect_response("**/revision") as read:
+            refocus(page)
+        read.value.finished()
+        frames(page)
         assert alert.inner_text() == f"{t['serverDown']} {t['serverDownEdits']}"
         with page.expect_response("**/save"):
             page.click("#save")
