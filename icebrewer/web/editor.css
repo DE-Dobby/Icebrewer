@@ -174,6 +174,15 @@
         pointer-events: none;
         width: max-content;
       }
+      .mnPlace {
+        margin: 0 0 5px;
+        padding: 5px 10px 8px;
+        border-bottom: 1px solid var(--ln);
+        color: var(--od);
+        font-size: 12.5px;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
       #menuHint small, .mn.inline small { display: block; }
       .mn.inline { width: 292px; }
       .mn.inline button { min-height: 48px; }
@@ -186,25 +195,44 @@
       .fs details summary {cursor:pointer;color:var(--od);font-size:13px}
       .fs details label {display:block;margin-top:10px}
       .fieldError {display:block;color:#a33100;font-size:12px;margin-top:3px}
-      .pl {
-        opacity: 0;
+      .pl, .px {
         cursor: pointer;
         transition: opacity 0.12s;
       }
-      .eg:hover .pl,
-      .pl:focus-visible,
-      .pl.on {
-        opacity: 1;
+      /* Seen at rest, so that a line shows that a step can go on it. */
+      .pl {
+        opacity: 0.45;
       }
-      .pl circle {
+      .px {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .tools.over :is(.pl, .px),
+      :is(.pl, .px):is(.on, :focus-visible) {
+        opacity: 1;
+        pointer-events: auto;
+      }
+      .pl circle, .px circle {
         fill: #fff;
         stroke: var(--o);
         stroke-width: 1.5;
       }
-      .pl path {
+      .px circle {
+        stroke: #b9a295;
+      }
+      .pl path, .px path {
         stroke: var(--o);
         stroke-width: 1.6;
         fill: none;
+      }
+      .px path {
+        stroke: #705447;
+      }
+      .px:hover circle {
+        stroke: #b42318;
+      }
+      .px:hover path {
+        stroke: #b42318;
       }
       svg.i {
         flex: none;
@@ -411,6 +439,13 @@
       .pt.out {
         bottom: -11px;
         cursor: crosshair;
+      }
+      /* Where a line starts, only the dot itself is pressed: the rest is the line's. */
+      .pt.out:not(.end) {
+        pointer-events: none;
+      }
+      .pt.out:not(.end):after {
+        pointer-events: auto;
       }
       .pt.out:after {
         content: "+";
@@ -812,15 +847,11 @@
       .previewing .n {
         outline: 1px dashed var(--o3);
       }
-      .previewing .n.ok small span:last-child:not(:empty):before {
-        content: "≈ ";
-      }
       .warn {
         color: var(--od);
       }
       /* A warned step keeps a mark beside its row count and says why on focus. */
-      #cv:not(.previewing) .n.ok.warned:not(.failed) small span:last-child:not(:empty):before {content:"⚠ "}
-      #cv.previewing .n.ok.warned small span:last-child:not(:empty):before {content:"⚠ ≈ "}
+      #cv .n.ok.warned:not(.failed) small span:last-child:not(:empty,.caution):before {content:"⚠ "}
       #cv:not(.live) .n[data-warning]:focus-visible:after {content:attr(data-warning);position:absolute;left:0;bottom:calc(100% + 8px);width:max-content;max-width:230px;padding:4px 8px;font-size:12px;font-weight:600;color:var(--od);background:#fff4ec;border:1px solid #f5b08a;border-radius:8px;overflow-wrap:anywhere;text-align:left}
       .chain, .chain ol {list-style:none;margin:8px 0;padding:0}
       .chain ol {margin:0}
@@ -1144,6 +1175,10 @@
 #lbs i{display:grid;place-items:center;width:26px;height:26px;border:1px solid #f6ac87;border-radius:50%;background:white}
 #cv .e{stroke:#ddc6b8;stroke-width:3px!important}
 #cv .e.finished{stroke:#6ca782}
+#cv .e.over{stroke:#b98b70}
+#cv .e.on{stroke:var(--o);stroke-width:4.5px!important}
+#cv .n.tied:not(.s,.running,.failed){box-shadow:0 0 0 1.5px #c9a48e}
+#cv .n.aim{box-shadow:0 0 0 2px var(--o)}
 /* Use darker ink for small labels. Keep the band palette on the tiles. */
 .co,#strip0{--ink:#8a5a40;--glyph:#8a5a40;--tile:#f3e7df}
 .tr,#strip1{--ink:#925b0c;--glyph:#b7791f;--tile:#fbf0d9}
@@ -1166,6 +1201,8 @@
 #cv:not(.live):has(.failed) .n.blocked small span:last-child{font-weight:700}
 #cv .n.already small span:last-child{color:var(--green)}
 #outcome:not([hidden]){display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 16px;background:#fff7ef;font-size:13px}
+#unwiredConfirm{max-width:min(460px,92vw);overflow-wrap:anywhere}
+#unwiredConfirm .answers{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 #appendConfirm{max-width:min(440px,92vw);overflow-wrap:anywhere}
 #appendConfirm div{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 #failedStep:empty{display:none}
@@ -1185,7 +1222,11 @@
 #cv .n.sv small,#cv .n.sv small span:last-child{color:var(--mu)}
 .app:has(#repair) #st{color:var(--red)}
 #cv .n.ok small span:last-child{color:var(--green)}
-#cv:not(.previewing) .n.ok:not(.failed) small span:last-child:not(:empty):before{content:'✓ '}
+#cv:not(.previewing) .n.ok:not(.failed) small span:last-child:not(:empty,.mark:not(.ran)):before{content:'✓ '}
+#cv .n small span.mark:last-child:where(:not(.ran)){color:var(--mu)}
+#cv .n small span.mark.good{color:var(--green)}
+#cv .n small span.mark.caution{color:#9a4b00}
+#cv .n small span.mark.bad{color:var(--red)}
 #cv.live .e:not(.finished){stroke-dasharray:5 6;stroke:#b47757}
 #cv.live .n[data-phase=ok] small span:last-child{color:var(--green)}
 #cv.live .e.finished{stroke:#519369}
@@ -1220,7 +1261,7 @@
 #outcome #resumeReason{flex:1 1 13em;font-size:12px}
 .app:has(#outcome:not([hidden]) #restartRun:not([hidden])) #receipt{display:none}
 .app.executing :is(#save,#verify,#go,#transformOnly,#more,#gear,.lb i,#switchView){visibility:hidden}
-.app.executing :is(.pt,.pl,.zm,.hit,#repair,.emptyAdd){display:none!important}
+.app.executing :is(.pt,.tools,.zm,.hit,#repair,.emptyAdd){display:none!important}
 .executing #st{color:var(--od)}
 .executing .lb{pointer-events:none}
 #live .step{display:flex;flex-wrap:wrap;gap:6px;overflow-wrap:anywhere}
@@ -1801,4 +1842,44 @@ html[lang=en] #tidyDlg :is(.tidyHead,.tidyRow){grid-template-columns:18px minmax
 .ptRead h4{margin:0 0 4px;font-size:13px;color:var(--mu)}
 .ptRead pre{margin:0;border:1.5px solid #e6e0dc;border-radius:10px;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:14px;max-height:26vh;overflow:auto}
 .ptWarn{margin:0;color:#a30f38;font-weight:600;font-size:13px}
+/* The panel under the graph, and how a calculation is shown. Nothing here may move the graph. */
+#verify{display:inline-grid;justify-items:center;align-content:center;row-gap:0}
+#verify .widest{height:0;overflow:hidden;visibility:hidden;display:grid;justify-items:center}
+#verify .widest i{font-style:normal;height:0}
+.mid{grid-template-areas:"v" "d" "i"}
+#dock{grid-area:d;position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;background:#fff;border-top:1px solid var(--ln)}
+.dockGrip{position:absolute;top:-4px;left:0;right:0;height:8px;z-index:4;cursor:row-resize;touch-action:none}
+.dockGrip:hover,.dockGrip:focus-visible{background:var(--o3);opacity:.6}
+.dockHead{display:flex;align-items:center;gap:10px;height:40px;flex:none;padding:0 14px;white-space:nowrap}
+.dockHead b{min-width:40px;overflow:hidden;text-overflow:ellipsis}
+.dockHead .mark{overflow:hidden;text-overflow:ellipsis;color:var(--mu);font-size:12.5px}
+.dockHead .mark.good{color:var(--green)}.dockHead .mark.caution{color:#9a4b00}.dockHead .mark.bad{color:var(--red)}
+.dockHead .bt{padding:4px 10px;font-size:12.5px;flex:none}
+.dockDate{color:var(--mu);font-size:12.5px}.dockDate input{border:1px solid var(--ln);border-radius:7px;padding:2px 6px}
+#flowState{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--mu);font-size:12.5px}
+#flowState .secs{font-variant-numeric:tabular-nums}
+#flowSaid{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.dockBody{flex:1;min-height:0;display:flex;flex-direction:column;padding:0 14px 8px}
+.dockBody>p{margin:2px 0 6px;overflow-wrap:anywhere}
+#dock .tabs{flex:none;margin:0 0 4px}
+.dockRows{flex:1;min-height:0;overflow:auto;border:1px solid var(--ln);border-radius:8px}
+.dockRows.old{opacity:.55}
+.dockRows table{border-collapse:collapse;font-size:12.5px}
+.dockRows caption{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.dockRows :is(th,td){padding:4px 12px;text-align:left;white-space:nowrap;border-bottom:1px solid var(--ln);max-width:340px;overflow:hidden;text-overflow:ellipsis}
+.dockRows th{position:sticky;top:0;background:#fff;z-index:1}
+.dockRows th small{display:block;color:var(--mu);font-weight:500}
+.dockRows td.none{color:#a49b95}
+.dockRows>p{margin:8px 12px}
+.flowBar{position:absolute;top:-2px;left:0;right:0;height:3px;z-index:3;display:flex;background:var(--o2);pointer-events:none}
+.flowBar i{background:var(--o)}
+.flowBar i.now{background:repeating-linear-gradient(90deg,var(--o3) 0 12px,var(--o2) 12px 24px);background-size:24px 100%;animation:flowBar .6s linear infinite}
+@keyframes flowBar{to{background-position:24px 0}}
+#cv .n small span.mark.old{color:var(--mu);opacity:.75}
+#cv .n.calc{outline:2px solid var(--o)}
+#cv .n.calc:after{content:"";position:absolute;right:7px;top:50%;width:36px;height:36px;margin-top:-18px;box-sizing:border-box;border-radius:50%;border:2px solid var(--o2);border-top-color:var(--o);animation:flowTurn .8s linear infinite}
+@keyframes flowTurn{to{transform:rotate(1turn)}}
+@media(min-width:1080px){.mid{grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"v i" "d i"}}
+@media(max-width:1079px){#dock{max-height:none}}
+@media(max-width:600px){.dockHead{gap:6px;padding:0 8px}.dockHead .mark{display:none}#flowState{font-size:11.5px}.dockBody{padding:0 8px 8px}}
 /*$vite$:1*/
