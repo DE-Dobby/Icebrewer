@@ -30,6 +30,3 @@
 .rdDays{border-collapse:collapse;font-size:13px;margin:6px 0}
 .app .rdDays :is(td,th){padding:5px 12px 5px 0;border-bottom:1px solid var(--ln);text-align:left;white-space:nowrap;background:none}
 .rdDays th{color:var(--mu);font-weight:500}
-#rdPreview{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0;font-size:13px}
-#rdPreview[hidden]{display:none}
-#rdPreview input{border:1px solid #d5cbc5;border-radius:8px;padding:5px 9px;background:#fff}

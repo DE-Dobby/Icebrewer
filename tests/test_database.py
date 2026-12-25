@@ -14,6 +14,8 @@ from unittest.mock import MagicMock
 import pyarrow as pa
 import pytest
 
+from previews import previewed
+
 from icebrewer import (
     cli,
     database,
@@ -116,7 +118,7 @@ def test_driver_failure_is_private(tmp_path, monkeypatch, capsys, caplog):
     report = server.request(path, "open", {})
     with pytest.raises(ValueError, match="Database read failed") as exc:
         jobs.run(tmp_path, path, "bad")
-    verdict = server.request(path, "verify", report)
+    verdict = previewed(path, report)
     assert not verdict["ok"]
     history = jobs.logs(tmp_path, "orders", "bad")
     assert history["status"] == "failed"

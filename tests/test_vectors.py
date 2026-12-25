@@ -21,6 +21,7 @@ from icebrewer import (
     vectors,
 )
 from icebrewer.retrieval import search
+from previews import previewed
 
 JOB = """collect:
   docs: docs/*.md
@@ -135,9 +136,7 @@ def test_job(tmp_path, calls):
     (doc.parent / "b.md").write_text("Delivery time.")
     job = pipeline.read_pipeline(path)
     steps = pipeline.compile_graph(pipeline.parse(JOB), editor=True)["steps"]
-    report = server.request(
-        path, "verify", {"steps": steps, **server.request(path, "revision", {})}
-    )
+    report = previewed(path, {"steps": steps, **server.request(path, "revision", {})})
     assert report["ok"], report
     assert report["results"]["pieces"]["rows"] == 3
     assert report["results"]["vectors"]["account"]["embedded"] == 2

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from previews import previewed
+
 from icebrewer import cli, engine, jobs, lineage, pipeline
 from icebrewer.i18n import strings
 
@@ -175,7 +177,7 @@ serve:
     }
     body.update(server.request(path, "revision", {}, tmp_path))
     observed = {}
-    assert server.request(path, "verify", body, tmp_path, observed=observed)["ok"]
+    assert previewed(path, body, tmp_path, observed=observed)["ok"]
     draft = server.request(path, "lineage", body, tmp_path, observed=observed)
     assert draft["recorded"]["store"] is None
     assert draft["tables"]["db.sales"]["product"]["value"] == [

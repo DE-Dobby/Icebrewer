@@ -21,7 +21,7 @@
 /* Colour and shadow only: a wider border would move the fields below. */
 #ins :is(input,select,textarea,button)[aria-invalid="true"]{border-color:var(--red);box-shadow:0 0 0 2px var(--red);background:#fff6f8}
 #ins :is(input,select,textarea){scroll-margin-bottom:104px}
-#cv .n small span.unfinished,#cv:not(.previewing) .n small span.unfinished{color:var(--red)!important;font-weight:700}
+#cv .n small span.unfinished{color:var(--red)!important;font-weight:700}
 /* Above the icon, in the column the title and row count never enter. */
 #cv .n .changed{position:absolute;right:2px;top:13px;font-size:10px;line-height:12px;font-weight:600;color:#8a4b00;white-space:nowrap;pointer-events:none}
 #cv:not(.live) .n:has(.changed) .station.written{height:48px;top:62%}

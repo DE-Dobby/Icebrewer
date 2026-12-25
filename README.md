@@ -146,8 +146,8 @@ Expect one changed order, one new order and 41 unchanged ones. The checks
 require unique order IDs and at least one row. Neither command publishes data.
 Start `icebrewer ui --port 0` again and open the printed URL. If it shows the
 **Jobs** list, which it does once you have run the job in the editor, click
-**Shop sales**. Click **Preview**, then **Details**, and expand **Column
-changes and samples** to see the before and after values. Close the window, click **demo.sales**,
+**Shop sales**. Click **Preview** to see the changed and new orders, with the
+value before beside the new one. Close the window, click **demo.sales**,
 then choose **Column lineage** and select `amount` to see which inputs supplied it.
 Stop the server with Ctrl+C.
 

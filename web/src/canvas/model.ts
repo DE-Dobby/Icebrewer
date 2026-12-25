@@ -25,7 +25,6 @@ export interface CanvasModel {
   /** A run started on this page. */
   localRun: boolean;
   live: { matched: boolean; steps: Record<string, Progress & { title?: string }>; starting?: boolean } | null;
-  previewed: boolean;
   lineage: LineageInfo | null;
   words: CardWords;
   bandOf: (type: string) => Band;
@@ -34,8 +33,6 @@ export interface CanvasModel {
   unfinished: (key: string) => string;
   changed: (key: string) => boolean;
   marks: Record<string, Mark>;
-  /** The step which a preview calculates, once that takes long enough to be shown. */
-  calculating: string | null;
   /** Changes when the old page would have drawn everything anew. The canvas then fits again. */
   drawn: string;
 }

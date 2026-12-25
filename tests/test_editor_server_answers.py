@@ -7,7 +7,6 @@ import pytest
 from icebrewer import i18n
 from test_editor_checks import add, pick, project, settings
 from editor_core import (  # noqa: F401  (browser is a fixture)
-    details,
     draft_state,
     frames,
     kept,
@@ -98,10 +97,10 @@ def test_the_preview_names_the_card_of_a_failed_step(tmp_path, browser, lang):  
         "serve:\n  qa.out: {from: paid, mode: overwrite}\n"
     )
     with editor(tmp_path, browser, lang) as page:
-        details(page)
-        said = page.locator("#previewErrors .error").first
+        page.click("#verify")
+        said = page.locator("#previewErrors")
         said.wait_for()
-        assert said.inner_text().startswith("Paid ones: "), said.inner_text()
+        assert " · Paid ones · " in said.inner_text(), said.inner_text()
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -257,10 +256,8 @@ def test_a_button_whose_request_was_lost_keeps_saying_so(tmp_path, browser, lang
             lost.append(route)
             route.abort("connectionreset")
 
-        page.click("#verify")
-        page.locator(".dockRows").wait_for()
         page.route("**/revision", lose_once)
-        details(page)
+        page.click("#verify")
         expect(page.locator("#alert")).to_contain_text(down)
         # The next read of the progress gets through, and the sentence stays.
         with page.expect_response("**/progress") as read:
@@ -268,7 +265,7 @@ def test_a_button_whose_request_was_lost_keeps_saying_so(tmp_path, browser, lang
         read.value.finished()
         frames(page)
         expect(page.locator("#alert")).to_contain_text(down)
-        details(page)
+        page.click("#verify")
         page.locator("#report[open]").wait_for()
         expect(page.locator("#alert")).not_to_contain_text(down)
 

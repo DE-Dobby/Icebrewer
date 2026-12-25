@@ -13,6 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from previews import previewed
+
 from icebrewer import job_versions, jobs, server
 from test_resume import failed
 
@@ -81,7 +83,7 @@ def test_the_editor_and_the_jobs_page(path):
 
 def test_a_preview_keeps_nothing(path):
     opened = server.request(path, "open", {})
-    server.request(path, "verify", opened)
+    previewed(path, opened)
     assert not files(path.parent)
 
 

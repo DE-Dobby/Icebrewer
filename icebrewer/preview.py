@@ -52,7 +52,7 @@ def readonly(root):
         )
 
 
-def target(cat, s, new, rule, info, refs, key, tolerance):
+def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
     if "_selection" in s:
         table = s["_selection"].table
     else:
@@ -90,7 +90,9 @@ def target(cat, s, new, rule, info, refs, key, tolerance):
         )
         # Before the comparison, so that the reply counts even a refused day.
         replace_day.check_rows(s, new)
-        info["comparison"] = compare(now, new, s["mode"], key, tolerance)
+        info["comparison"] = compare(
+            now, new, s["mode"], key, tolerance, rows=rows
+        )
     elif not (s["mode"] == "create" and table and table.current_snapshot()):
         info["comparison"] = compare(
             old,
@@ -100,6 +102,10 @@ def target(cat, s, new, rule, info, refs, key, tolerance):
             tolerance,
             s.get("replace_by"),
             bool(s.get("remove_missing")),
+            unread.protected(s, old, new)
+            if s["mode"] == "upsert" and old is not None
+            else (),
+            rows,
         )
     if s["mode"] == "upsert":
         if failed:
@@ -241,14 +247,16 @@ def _verify(
     hints=None,
     heads=None,
     progress=None,
-    loads=True,
+    loads=None,
+    rows=None,
 ):
     """Preview the pipeline. ``then=(key, call)`` stops after that step's
     ancestors and adds ``call(table)`` to the report.
 
     ``heads`` reads only the first rows of the sources it names. ``progress``
     is told each step before it starts, and may still change its settings.
-    ``loads=False`` leaves the target tables alone."""
+    ``loads`` names the only target tables to compare. ``rows`` is how many
+    rows to show of each change, and what takes them for each table."""
     from .source_schema import observe
 
     require(
@@ -287,8 +295,10 @@ def _verify(
     if then:
         wanted = files.ancestors(steps, then[0]) if then[0] in steps else set()
         keys = [k for k in keys if k in wanted]
-    if not loads:
-        keys = [k for k in keys if steps[k]["type"] != "load"]
+    if loads is not None:
+        keys = [k for k in keys if steps[k]["type"] != "load" or k in loads]
+    if rows:
+        refs.shown = rows[0]
     for k in keys:
         s = steps[k]
         deps = s.get("inputs", [])
@@ -300,7 +310,7 @@ def _verify(
             record.update(mode=s["mode"], step=k, table=s["table"])
             if "_files" in s:
                 record["files"] = s["_files"]
-        stats = {}
+        stats, changes = {}, {}
         started = time.monotonic()
         try:
             memory.step(s.get("table") or s.get("title") or k)
@@ -429,6 +439,7 @@ def _verify(
                         refs,
                         identity,
                         tolerance,
+                        rows and (rows[0], changes),
                     )
                     memory.check()
                     record["rows"] = record["after"]
@@ -477,6 +488,10 @@ def _verify(
             result["errors"].append(record["error"])
             if isinstance(exc, memory.LimitExceeded):
                 break
+        finally:
+            if rows and s["type"] == "load":
+                rows[1](k, record, changes, refs.failed)
+                refs.failed = []
     if keep is not None:
         keep.update(data)
     if then and result["ok"] and then[0] in data:

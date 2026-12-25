@@ -5,6 +5,7 @@ import math
 import re
 import sys
 from collections import Counter
+from contextlib import suppress
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
 from zoneinfo import available_timezones
@@ -245,6 +246,9 @@ class References:
         # The folder of the job file, and whether vectors are only made later.
         self.base = None
         self.later = False
+        # How many rows of each failed rule a preview shows, and those rows.
+        self.shown = 0
+        self.failed = []
 
     def get(self, ref):
         if not isinstance(ref, str) or ref.count(".") != 2:
@@ -531,6 +535,19 @@ def violations(kind, cols, arg, full, new, refs):
     )
 
 
+def breaking(cols, values, full):
+    """The rows which hold the values a rule found, equal ones together."""
+    if len(cols) == 1:
+        col = full[cols[0]]
+        found = pa.array(values, col.type)
+        mask = pc.is_in(col, value_set=found)
+    else:
+        found = set(map(repr, values))
+        rows = zip(*(readable(full[c], normalized(full[c])).to_pylist() for c in cols))
+        mask = pa.array([repr(row) in found for row in rows], pa.bool_())
+    return full.filter(mask).sort_by([(c, "ascending") for c in cols])
+
+
 def evaluate(rule, full, new, refs, planning=False):
     extra = rule.keys() - {"type", "inputs", "name", "x", "y", *RULES}
     if extra:
@@ -579,6 +596,10 @@ def evaluate(rule, full, new, refs, planning=False):
                     new_examples=fresh[:3],
                     existing_examples=examples,
                 )
+                if getattr(refs, "shown", 0):
+                    with suppress(Exception):  # The rule itself says what is wrong.
+                        rows = breaking(cols, all_bad, full)
+                        refs.failed.append((item, rows.slice(0, refs.shown)))
                 raise ValueError(f"{reason}: {', '.join(cols)}")
         except memory.LimitExceeded:
             raise

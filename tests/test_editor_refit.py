@@ -6,8 +6,7 @@ import pytest
 
 from icebrewer import i18n
 from editor_core import (  # noqa: F401  (browser is a fixture)
-    details,
-    add_step, browser, editor, open_step, refocus, reply, saved, undo, until, zoom,
+    add_step, browser, calculated, editor, open_step, preview, refocus, reply, saved, undo, until, zoom,
 )
 
 
@@ -85,21 +84,25 @@ def test_the_review_names_no_table_which_is_not_chosen(tmp_path, browser, lang):
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
-def test_a_new_preview_starts_with_its_sections_folded(tmp_path, browser, lang):
+def test_a_new_preview_starts_without_the_key_of_the_last(tmp_path, browser, lang):
     with editor(tmp_path, browser, lang) as page:
         (tmp_path / "orders.csv").write_text("id,amount\n1,10\n2,20\n")
-        details(page)
-        sample = page.locator("#targets details").filter(
-            has_text=i18n.strings(lang)["batchPreview"]
-        ).first
-        sample.locator("summary").click()
-        assert sample.evaluate("d => d.open")
-        page.locator("#report details summary").filter(
-            has_text=i18n.strings(lang)["diffOptions"]
-        ).click()
-        with page.expect_response("**/verify"):
+        preview(page)
+        page.click("#report [data-view=about]")
+        page.fill("#diffKey", "id")
+        with page.expect_request("**/flow") as sent:
             page.click("#diffAgain")
-        until(page, lambda: not sample.evaluate("d => d.open"))
+        assert sent.value.post_data_json["key"] == "id"
+        calculated(page)
+        # The answer comes to the same view, and the key is there to be changed.
+        assert page.input_value("#diffKey") == "id"
+        page.click("#closeReport")
+        with page.expect_request("**/flow") as sent:
+            preview(page)
+        assert sent.value.post_data_json["key"] == ""
+        assert not page.locator("#diffKey").count()
+        page.click("#report [data-view=about]")
+        assert page.input_value("#diffKey") == ""
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -115,9 +118,9 @@ def test_the_header_still_says_a_run_is_over_after_another_action(tmp_path, brow
         page.click("#go")
         expect(page.locator("#st")).to_have_text(done, timeout=20000)
         # The server answers that the file is not what this tab holds.
-        page.route("**/verify", lambda route: route.fulfill(
+        page.route("**/flow", lambda route: route.fulfill(
             status=409, json={"conflict": True, "error": "changed"}
         ))
-        details(page)
-        page.locator("#conflict[open]").wait_for()
+        page.click("#verify")
+        page.locator("#report .error", has_text=i18n.strings(lang)["fileChanged"]).wait_for()
         expect(page.locator("#st")).to_have_text(done, timeout=1000)

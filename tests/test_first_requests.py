@@ -56,7 +56,7 @@ def test_first_requests_at_once(tmp_path, attempt):
         ("/draft_list", {}),
         ("/past", {}),
         ("/lineage", dict(steps=steps)),
-        ("/verify", dict(steps=steps, unchanged=True)),
+        ("/flow", dict(tab="t", seq=1, read="all", steps=steps)),
         ("/append-risk", dict(steps=steps, unchanged=True)),
     ]
     process = subprocess.Popen(

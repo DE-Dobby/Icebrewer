@@ -70,12 +70,6 @@ export interface State {
   /** What the last run of this page wrote, by step. */
   receipt: Record<string, any> | null;
   written: Set<string>;
-  /** The graph a preview was made of; cards then show its counts. */
-  previewGraph: string | null;
-  /** Preview was pressed: figures and rows before a run are shown (flow/state.ts). */
-  flowing: boolean;
-  /** The answer of the last preview, for the report dialog. */
-  report: any;
   /** The progress shown is of this very graph. */
   liveMatched: boolean;
   /** The step whose progress the live panel shows. */
@@ -92,7 +86,7 @@ export const state: State = {
   draft: { message: "", error: false, discard: false, kept: "", stored: false },
   conflict: null, review: null, rawConflict: "", removed: "", checkingInsert: false,
   liveRun: null, localRun: false, following: false, runs: [],
-  outcome: null, lastFailure: null, receipt: null, written: new Set(), previewGraph: null, flowing: false, report: null, liveMatched: false, inspectLive: null,
+  outcome: null, lastFailure: null, receipt: null, written: new Set(), liveMatched: false, inspectLive: null,
 };
 
 // One which fails is reported, and the others are still told: the draft is
@@ -255,8 +249,7 @@ export function choose(k: string) {
     state.pick = null;
   }
   const n = state.N[k];
-  // The panel under the graph shows the rows then, so the settings stand beside it.
-  if (n && (!(n.record || n.sn?.length || n.v || n.error) || (state.flowing && !state.localRun && !state.liveRun))) state.tab = "cfg";
+  if (n && !(n.record || n.sn?.length || n.v || n.error)) state.tab = "cfg";
   state.sel = k;
   state.es = null;
 }

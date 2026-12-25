@@ -108,10 +108,8 @@ export function applyResults(d: any, op: string, finished = op === "run") {
   if (d.counts_version) state.notice = state.notice ? state.notice + " " + t("earlierCounts") : t("earlierCounts");
   for (const [k, n] of Object.entries(N)) {
     const prior = d.last_load?.steps[k] ?? d.results[k],
-      result = op === "verify" && !d.ok && n.t === "load"
-        ? { error: prior?.error, checks: prior?.checks, status: prior?.status, short_error: prior?.short_error, blocked_by: prior?.blocked_by }
-        : d.counts_version ? undefined : prior,
-      sn = op == "verify" ? n.sn : d.history[k];
+      result = d.counts_version ? undefined : prior,
+      sn = d.history[k];
     if (n.t === "load" && result) (result as any).net = netRows(result, d.counts_version ? undefined : d.steps[k]?.mode);
     delete n.previousError;
     if (finished && !d.counts_version && wasWritten(d.results[k])) state.written.add(k);

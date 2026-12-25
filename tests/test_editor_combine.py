@@ -8,7 +8,7 @@ import pytest
 
 from icebrewer import combine, i18n
 from icebrewer.pipeline import parse
-from editor_core import details, add_step, chosen, undo
+from editor_core import add_step, chosen, to_finish, undo
 from editor_panels import Drafts
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
@@ -166,7 +166,7 @@ def test_join_undo_swap_and_draft(tmp_path, browser):  # noqa: F811
 
         # An unfinished pair is named, kept in the draft and never saved.
         page.click('[data-f="addKey"]')
-        details(page)
+        to_finish(page)
         assert t["combineNeedKey"] in page.inner_text("#alert")
         assert page.locator('[data-f="k1:0"]:focus').count()
         said(page, t["combineChooseKeys"])

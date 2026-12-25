@@ -77,7 +77,6 @@ export function Cards({ model, actions, view }: Props) {
   const { spots, b2, spotOf } = spotsOf(model);
   view.spots = spots;
   view.b2 = b2;
-  view.previewed = model.previewed && !executing;
   view.live = executing;
   view.selectedSpot = model.selected ? (spotOf.get(model.selected) ?? null) : null;
 
@@ -224,8 +223,7 @@ export function Cards({ model, actions, view }: Props) {
     const parent = el.box;
     const large = isLarge(view.spots, {
       boxWidth: parent.clientWidth,
-      // The panel below takes room, and is no reason to show icons.
-      boxHeight: parent.clientHeight + (document.getElementById("dock")?.offsetHeight ?? 0),
+      boxHeight: parent.clientHeight,
       windowWidth: innerWidth,
       narrow: matchMedia("(max-width:600px)").matches,
     });
@@ -272,14 +270,13 @@ export function Cards({ model, actions, view }: Props) {
       key,
       step,
       band: spot.band,
-      state: (!executing && model.marks[key]?.state) || model.states[key] || "new",
+      state: model.states[key] || "new",
       selected: key === model.selected,
       takesInput: model.takesInput(step.t),
       hasOutput: outputs.has(key),
       inputs: inputs.get(key) ?? [],
       nameOf,
       words: model.words,
-      previewed: model.previewed,
       written: model.written(key),
       // Until the run is first heard of, `live` says only that it starts.
       starting: model.localRun && (!model.live || !!model.live.starting),
@@ -287,7 +284,6 @@ export function Cards({ model, actions, view }: Props) {
       unfinished: executing ? "" : model.unfinished(key),
       changed: model.changed(key),
       mark: executing ? undefined : model.marks[key],
-      calculating: !executing && model.calculating === key,
     });
     const { key: _, station: drawing, ...rest } = v;
     const mark = cardMark(model.lineage, key);
@@ -344,7 +340,7 @@ export function Cards({ model, actions, view }: Props) {
         index={i}
         d={d}
         width={lineWidth(model.steps[a].r)}
-        className={`e ${done ? "finished" : ""} ${chosen === i ? "on" : ""} ${over === i ? "over" : ""} ${model.calculating === b ? "go" : ""}`}
+        className={`e ${done ? "finished" : ""} ${chosen === i ? "on" : ""} ${over === i ? "over" : ""} ${model.busy && model.states[b] === "run" ? "go" : ""}`}
         trace={markClasses(edgeMark(model.lineage, a, b))}
         handlers={lineHandlers}
       />
@@ -475,7 +471,6 @@ export function Icons({ model, actions, view }: Props) {
           inspected: model.inspected,
           search: view.search,
           narrow: matchMedia("(max-width:600px)").matches,
-          previewed: model.previewed,
           written: model.written,
           starting: model.localRun && !model.live,
           live: model.live ?? undefined,

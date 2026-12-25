@@ -1,4 +1,4 @@
-"""What the cards and the panel under the graph show before a run."""
+"""What the preview window shows before a run."""
 
 import json
 import threading
@@ -72,16 +72,22 @@ def test_everything_small_is_what_verify_says(tmp_path):
         pipeline.compile_graph(pipeline.parse(JOB)), tmp_path, tmp_path
     )
     found = answer["results"]
-    assert set(found) == {
-        k for k, s in steps.items() if s["type"] not in ("load", "check")
-    }
+    assert set(found) == set(steps)
+    # The check fails, which keeps its table from the run.
+    states = {"verify": "error", "publish": "blocked"}
     for key, step in found.items():
-        assert step["state"] == "ok" and step["whole"]
+        assert step["state"] == states.get(key, "ok") and step["whole"]
+        if steps[key]["type"] == "load":
+            table = report["targets"][steps[key]["table"]]
+            assert step["comparison"] == table["comparison"]
+            assert step["after"] == table["after"]
+            continue
         assert step["rows"] == report["steps"][key]["rows"]
         assert step["account"] == report["steps"][key]["account"]
     assert found["paid"]["account"]["removed"] == 2
-    assert found["paid"]["views"] == ["rows", "removed"]
-    assert found["named"]["views"] == ["rows", "unmatched_left"]
+    assert found["paid"]["views"] == dict(rows=3, removed=2)
+    assert found["named"]["views"] == dict(rows=3, unmatched_left=2)
+    assert found["verify"]["checks"] == report["targets"]["qa.sums"]["checks"]
     assert not (tmp_path / ".icebrewer").exists()
 
     # A null condition drops a row too, and an empty key finds no match.
@@ -108,10 +114,12 @@ def test_only_the_large_input_is_cut(tmp_path, monkeypatch):
     assert answer["scope"] == "head"
     assert found["members"] == dict(
         state="ok", whole=True, rows=3, account=found["members"]["account"],
-        views=["rows"],
+        views=dict(rows=3),
     )
     assert found["orders"]["taken"] == 3
     assert found["orders"]["bytes"] == len(ORDERS)
+    waits = dict(state="deferred", why="part")
+    assert [found.pop(k) for k in ("verify", "publish", "publish_2")] == [waits] * 3
     for key, step in found.items():
         if key != "members":
             assert not step["whole"] and "rows" not in step and "account" not in step
@@ -153,7 +161,7 @@ serve: {{qa.j: {{from: j, mode: overwrite}}}}
     answer = ask(tmp_path, steps)
     step = answer["results"]["j"]
     assert step["partner"] == partner and ("unmatched" in step) == (partner == "whole")
-    assert step["views"] == ["rows", *shown]
+    assert list(step["views"]) == ["rows", *shown]
     if partner == "cut":
         # No row filled up with nulls stands for a match further down.
         assert all(None not in r for r in rows(tmp_path, answer, "j")["rows"])
@@ -326,7 +334,7 @@ def test_progress_and_stopping(tmp_path, monkeypatch):
     assert started.wait(10)
     now = flow.state(tmp_path, dict(tab="t"))
     assert now["running"] and now["seq"] == 2 and not now["stopping"]
-    assert now["step"] == "paid" and now["total"] == 7
+    assert now["step"] == "paid" and now["total"] == 10
     assert 1 < now["index"] < 7 and now["done"]["orders"]["rows"] == 5
     json.dumps(now, default=str)
     flow.stop(tmp_path, dict(tab="t", seq=1))  # This one ended long ago.
@@ -418,3 +426,105 @@ def test_the_reader_of_a_sample_is_unchanged(tmp_path, monkeypatch):
     )
     assert report["steps"]["orders"]["rows"] == 2
     assert formats.read_file(Path(tmp_path / "orders.csv"), 2).num_rows == 2
+
+
+def loaded(root, first, then, load="{from: a, mode: upsert, key: id}"):
+    """A table of the first rows, and the steps which would load the next."""
+    text = f"collect: {{a: a.csv}}\nserve: {{qa.a: {load}}}\n"
+    (root / "job.yaml").write_text(text)
+    (root / "a.csv").write_text(first)
+    jobs.run(root, root / "job.yaml")
+    (root / "a.csv").write_text(then)
+    return pipeline.compile_graph(pipeline.parse(text), editor=True)["steps"]
+
+
+FIRST = "id,amount,region\n1,10,n\n2,20,s\n3,30,\n"
+THEN = "id,amount,region\n1,10,n\n2,25,s\n4,40,e\n"
+
+
+def test_which_rows_of_a_table_change(tmp_path):
+    steps = loaded(tmp_path, FIRST, THEN)
+    answer = ask(tmp_path, steps)
+    table = answer["results"]["publish"]
+    assert table["views"] == dict(changes=2, same=2)
+    assert (table["current"], table["after"]) == (3, 4)
+    seen = rows(tmp_path, answer, "publish", "changes")
+    assert seen["marks"] == ["changed", "added"]
+    assert seen["rows"] == [["2", "25", "s"], ["4", "40", "e"]]
+    assert seen["was"] == [{1: "20"}, None]
+    assert all("was" not in c for c in seen["columns"])
+    # A row which the file no longer has stays too.
+    same = rows(tmp_path, answer, "publish", "same")
+    assert sorted(r[0] for r in same["rows"]) == ["1", "3"]
+    # Nothing was written, and the next answer has rows of its own.
+    assert ask(tmp_path, steps, seq=2)["results"]["publish"]["current"] == 3
+    assert rows(tmp_path, answer, "publish", "changes") == {"gone": True}
+
+
+def test_a_replaced_table_needs_a_key_to_say_which_rows_change(tmp_path):
+    steps = loaded(tmp_path, FIRST, THEN, "{from: a, mode: overwrite}")
+    answer = ask(tmp_path, steps)
+    assert answer["results"]["publish"]["views"] == dict(incoming=3)
+    assert rows(tmp_path, answer, "publish", "incoming")["rows"][1] == ["2", "25", "s"]
+
+    answer = ask(tmp_path, steps, seq=2, key="id")
+    assert answer["results"]["publish"]["views"] == dict(changes=3, same=1)
+    seen = rows(tmp_path, answer, "publish", "changes")
+    assert seen["marks"] == ["changed", "added", "removed"]
+    assert seen["rows"][2] == ["3", "30", None]
+
+
+@pytest.mark.parametrize("tolerance, changed", [("0", 1), ("0.5", 0)])
+def test_values_within_the_tolerance_are_the_same(tmp_path, tolerance, changed):
+    steps = loaded(
+        tmp_path, "id,amount\n1,10.5\n2,20.5\n", "id,amount\n1,10.5\n2,20.7\n",
+        "{from: a, mode: overwrite}",
+    )
+    answer = ask(tmp_path, steps, key="id", tolerance=tolerance)
+    assert answer["results"]["publish"]["comparison"]["changed"] == changed
+    seen = rows(tmp_path, answer, "publish", "changes")
+    assert len(seen["rows"]) == seen["total"] == changed
+
+
+def test_columns_which_a_table_gets_and_loses(tmp_path):
+    steps = loaded(
+        tmp_path, FIRST, 'id,amount,note\n1,10,new\n', "{from: a, mode: overwrite}"
+    )
+    answer = ask(tmp_path, steps, key="id")
+    seen = rows(tmp_path, answer, "publish", "changes")
+    columns = {c["name"]: c for c in seen["columns"]}
+    assert columns["note"]["was"] is None and "gone" not in columns["note"]
+    assert columns["region"]["gone"] and "was" not in columns["amount"]
+
+
+def test_the_rows_which_break_a_rule(tmp_path):
+    steps = loaded(tmp_path, FIRST, THEN)
+    steps["verify"] = dict(type="check", inputs=["a"], not_null=["region"], min_rows=9)
+    steps["publish"]["inputs"] = ["verify"]
+    (tmp_path / "a.csv").write_text(FIRST)
+    answer = ask(tmp_path, steps)
+    found = answer["results"]
+    assert found["verify"]["state"] == "error"
+    assert found["publish"] == found["publish"] | dict(state="blocked", by="verify")
+    seen = rows(tmp_path, answer, "verify", "failed")
+    # A number of rows is no rule which a row can break.
+    assert (seen["marks"], seen["rows"]) == (["not_null"], [["3", "30", None]])
+    assert found["a"]["state"] == "ok"
+
+
+def test_a_large_table_waits_until_it_is_asked_for(tmp_path, monkeypatch):
+    steps = loaded(tmp_path, FIRST, THEN)
+    monkeypatch.setattr(flow, "table_size", lambda *_: step_input.SMALL + 1)
+    found = ask(tmp_path, steps)["results"]
+    assert found["publish"] == dict(state="deferred", why="large_table")
+    assert found["a"]["rows"] == 3
+    whole = ask(tmp_path, steps, "all", seq=2)
+    assert whole["results"]["publish"]["views"] == dict(changes=2, same=2)
+
+
+def test_a_nested_value_is_the_json_it_was(tmp_path):
+    text = "collect: {a: a.jsonl}\nserve: {qa.a: {from: a, mode: overwrite}}\n"
+    (tmp_path / "a.jsonl").write_text('{"id": 1, "tags": [{"n": "가"}], "none": null}\n')
+    steps = pipeline.compile_graph(pipeline.parse(text), editor=True)["steps"]
+    answer = ask(tmp_path, steps)
+    assert rows(tmp_path, answer, "a")["rows"][0][1] == '[{"n":"가"}]'

@@ -221,12 +221,13 @@ export function RunDateQuestion() {
 // Save, Preview and Run go to an unfinished number of days as to any other field.
 export function guardRunDate() {
   const missing = page.focusMissing;
-  page.focusMissing = () => {
-    if (!unfinished()) return missing();
+  page.focusDate = () => {
+    if (!unfinished()) return false;
     openPanel();
     state.alert = t("rdAgoRange");
     redraw();
     requestAnimationFrame(() => document.getElementById("rdAgo")?.focus());
     return true;
   };
+  page.focusMissing = () => page.focusDate() || missing();
 }

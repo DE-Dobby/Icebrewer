@@ -204,7 +204,7 @@ export function Result({ step, n, pieces }: { step: string; n: Step; pieces?: Re
       <PreviousError n={n} />
       <ErrorLine step={step} n={n} />
       <ChainOf step={step} />
-      {load && current && (n.record?.lineage?.length || (n.sn && detailed(n.record))) ? <b>{t(state.previewGraph ? "preview" : "lastRun")}</b> : null}
+      {load && current && (n.record?.lineage?.length || (n.sn && detailed(n.record))) ? <b>{t("lastRun")}</b> : null}
       {load && current && Documents ? <Documents view={step} record={n.record} /> : null}
       {current ? <Details r={n.record} listed={true} /> : null}
       {selected ? <ExportBar key={"export " + (rawCopy ? n.record.snapshot : selected.id)} table={rawCopy ? n.raw! : n.c[0][1]} snapshot={rawCopy ? n.record.snapshot : selected.id} raw={rawCopy} /> : rawCopy ? <ExportBar key={"export " + n.record.snapshot} table={n.raw!} snapshot={n.record.snapshot} raw={true} /> : null}

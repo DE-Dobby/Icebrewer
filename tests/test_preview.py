@@ -2,6 +2,8 @@ import hashlib
 from pathlib import Path
 from shutil import copy
 
+from previews import previewed
+
 from icebrewer import jobs, preview, server, storage
 
 
@@ -40,7 +42,7 @@ def test_preview(tmp_path):
     opts = server.request(path, "open", {})
     opts["steps"]["publish"]["mode"] = "overwrite"
     before = tree(tmp_path)
-    result = server.request(path, "verify", opts)
+    result = previewed(path, opts)
     assert result["ok"] and result["targets"]["sales.orders"]["replaced"] == 2
     assert tree(tmp_path) == before
     partial = preview.run(tmp_path, path, 1)

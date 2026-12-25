@@ -12,6 +12,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from previews import previewed
+
 from icebrewer import (
     cli,
     engine,
@@ -486,7 +488,7 @@ def test_editor_resume_and_previewed_date(tmp_path, monkeypatch):
     clock(monkeypatch, datetime(2026, 12, 23, 14, 0, tzinfo=UTC))
     opened = server.request(job, "open", {})
     body = {"revision": opened["revision"], "steps": opened["steps"]}
-    seen = server.request(job, "verify", body)["run_date"]["date"]
+    seen = previewed(job, body)["run_date"]["date"]
     assert seen == "2026-12-22"
     clock(monkeypatch, datetime(2026, 12, 23, 16, 0, tzinfo=UTC))
     ran = server.request(job, "run", dict(body, date=seen, unchanged=True))

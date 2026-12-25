@@ -266,9 +266,11 @@ def editor_reads(editor):
     load = next((k for k, s in steps.items() if s["type"] == "load"), None)
     source = next((k for k, s in steps.items() if s["type"] != "load"), None)
     body = {"steps": steps, "revision": revision, "job": None}
+    asked = {**body, "tab": "t", "read": "all", "date": None}
     calls = {
-        "preview": ("verify", body),
-        "compare": ("verify", {**body, "against": "other.yaml"}),
+        "preview": ("flow", {**asked, "seq": 1}),
+        "preview rows": ("flow_rows", {"tab": "t", "seen": 1, "key": source}),
+        "compare": ("flow", {**asked, "seq": 2, "against": "other.yaml"}),
         "run": ("run", body),
         "resume": ("run", {**body, "resume": True}),
         "save": ("save", body),

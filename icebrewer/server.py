@@ -861,7 +861,7 @@ def request(path, action, body, root=None, *, observed=None):
         name = body["job"]
         path = (
             versions.lookup(root, name)[1]
-            if action in ("verify", "lineage", "append-risk")
+            if action in ("flow", "lineage", "append-risk")
             else Path(jobs.lookup(root, name)["path"])
         )
     if action in (
@@ -869,7 +869,6 @@ def request(path, action, body, root=None, *, observed=None):
         "revision",
         "run",
         "save",
-        "verify",
         "lineage",
         "rollback",
         "append-risk",
@@ -938,8 +937,12 @@ def request(path, action, body, root=None, *, observed=None):
     if action == "flow":
         from . import flow
 
-        with dated(rule_of(text, body), body):
-            return flow.request(root, path.parent, body, observed)
+        rule = rule_of(text, body)
+        with dated(rule, body):
+            answer = flow.request(root, path.parent, body, observed)
+        if rule and "results" in answer:
+            answer["run_date"] = jobs.date_info(root, name, rule, body.get("date"))
+        return answer
     if action in ("step_input", "step"):
         from . import step_action, step_input
 
@@ -955,81 +958,17 @@ def request(path, action, body, root=None, *, observed=None):
 
         with dated(rule_of(text, body), body):
             return editor(root, path, body["steps"], observed=observed, text=text)
-    if action in ("verify", "append-risk"):
+    if action == "append-risk":
         rule = rule_of(text, body)
         raw = parse(
             text
             if body.get("unchanged") and rule == rule_of(text, {})
             else render(text, body["steps"], rule)
         )
-        if action == "append-risk":
-            with dated(rule, body):
-                return files.append_risk(
-                    compile_graph(raw)["steps"],
-                    path.parent,
-                    preview.readonly(root),
-                )
-        if observed is not None:
-            observed.clear()
-        report = preview.verify(
-            compile_graph(raw),
-            path.parent,
-            root,
-            date=body.get("date"),
-            observations=observed,
-            key=[k.strip() for k in body["key"].split(",")]
-            if body.get("key")
-            else None,
-            tolerance=float(body.get("tolerance") or 0),
-            against=body.get("against"),
-        )
-        report["run_date"] = (
-            jobs.date_info(root, name, rule, report.get("run_date")) if rule else None
-        )
-        if not report["ok"]:
-            # The same check Run makes before it appends files again.
-            with suppress(Exception), dated(rule, body):
-                report["repeated_appends"] = files.append_risk(
-                    compile_graph(raw)["steps"], path.parent, preview.readonly(root)
-                )["repeated_appends"]
-        report["results"] = report.pop("steps")
-        for key, step in body["steps"].items():
-            if step["type"] == "load":
-                report["results"][key] = report["targets"].get(step["table"], {})
-        # A dependency failure already has a diagnosis on its own step.
-        downstream = set()
-        for value in report["results"].values():
-            if re.search(r": Input .+ failed$", value.get("error") or ""):
-                downstream.add(value.pop("error"))
-                value["status"] = "blocked"
-        if downstream:
-            report["errors"] = [
-                e for e in report["errors"] if e not in downstream
-            ] or report["errors"]
-        # As in Run, the check card fails and its table waits on it. A table
-        # whose rules have no card of their own keeps the failure.
-        for key, step in body["steps"].items():
-            table = report["results"].get(key, {})
-            gate = step["inputs"][0] if step["type"] == "load" else None
-            if body["steps"].get(gate, {}).get("type") != "check" or all(
-                check["ok"] for check in table.get("checks", [])
-            ):
-                continue
-            report["results"][gate] = {
-                **report["results"][gate],
-                "status": "failed",
-                "checks": table["checks"],
-                "failure_code": table["failure_code"],
-                # Without the table's place in the file, the card names the rule.
-                "error": table["error"].partition(": ")[2],
-            }
-            report["results"][key] = {
-                **{k: v for k, v in table.items() if k != "error"},
-                "status": "blocked",
-                "blocked_by": gate,
-            }
-        report["steps"] = body["steps"]
-        return report
+        with dated(rule, body):
+            return files.append_risk(
+                compile_graph(raw)["steps"], path.parent, preview.readonly(root)
+            )
     name = name or jobs.file_id(root, path)
     if action == "progress":
         run = next(iter(jobs.logs(root, name, latest=True)), None)
@@ -1857,10 +1796,15 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                 translate_reasons(steps, lang)
             if self.path in ("/connections", "/ai_models") and result.get("failure"):
                 result["failure"] = translate_error(result["failure"], lang)
-            if self.path == "/verify":
-                for item in result.get("targets", {}).values():
+            if self.path in ("/flow", "/flow_state"):
+                found = result.get("results") or result.get("done") or {}
+                for item in found.values():
                     item.update(display_types(item))
-                    item["summary"] = blocks(item, lang)
+                    item["summary"] = blocks(item, lang, samples=False)
+                    compared = item.get("comparison") or {}
+                    if "warning" in compared:
+                        warning = translate_error(compared["warning"], lang)
+                        item["comparison"] = {**compared, "warning": warning}
             if self.path == "/past":
                 for item in result.get("steps", {}).values():
                     if item.get("error") == "Interrupted":

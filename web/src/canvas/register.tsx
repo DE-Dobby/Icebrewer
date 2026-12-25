@@ -18,7 +18,6 @@ import type { Kind } from "../core/types.ts";
 import type { Band } from "./cards.ts";
 import { Cards, Icons, SwitchView } from "./Canvas.tsx";
 import { marksOf } from "./marks.ts";
-import { flow } from "../flow/state.ts";
 import type { CanvasActions, CanvasModel } from "./model.ts";
 import { drawnSignature, outside, view } from "./state.ts";
 import { condWords, joinedWords, loadWords, tidyWords, warningText } from "./words.ts";
@@ -58,7 +57,6 @@ function model(): CanvasModel {
     opened: !!state.baseline || state.unopened,
     live: state.liveRun ? { matched: state.liveMatched, steps: state.liveRun.steps, starting: !!state.liveRun.starting } : null,
     inspected: state.inspectLive,
-    previewed: state.previewGraph !== null,
     written: (k) => state.written.has(k),
     unfinished: (k) => {
       const check = frameCheck(k);
@@ -66,7 +64,6 @@ function model(): CanvasModel {
     },
     changed: (k) => !!changed?.has(k),
     marks: marksOf(state),
-    calculating: flow.shown ? flow.progress?.step ?? null : null,
     words: {
       kind: (type) => kindText(type as Kind)[1],
       filter: condWords,
@@ -163,8 +160,7 @@ function follow() {
       queueMicrotask(view.fit);
     }),
     on("added", (k: string) => {
-      // Beside the rows of a preview the cards keep their size.
-      view.autoFit = !state.flowing;
+      view.autoFit = true;
       // The card is there after the draw which follows.
       queueMicrotask(() => flushSync(() => view.show(state.N[k])));
     }),

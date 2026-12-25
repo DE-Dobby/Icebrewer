@@ -2,6 +2,7 @@
 
 import pytest
 
+from editor_core import preview
 from test_editor_menus import browser, editor  # noqa: F401
 
 MARKS = """() => Object.fromEntries([...document.querySelectorAll('#cv .n')].map(card =>
@@ -71,13 +72,6 @@ def test_switching_the_run_date_closes_the_picker_with_its_marks(
         assert not any(page.evaluate(MARKS).values())
 
 
-def preview(page):
-    page.click("#verify")
-    page.locator(".dockRows thead").wait_for()
-    # The settings are beside the rows now. The result is behind its tab.
-    page.click('[data-b="main"]')
-
-
 def rename(page):
     page.locator("#ins #nm").press("End")
     page.keyboard.type("x")
@@ -94,8 +88,8 @@ def drag(page):
 @pytest.mark.parametrize("lang", ["en", "ko"])
 @pytest.mark.parametrize(
     "act",
-    [rename, drag, preview],
-    ids=["rename", "drag", "preview"],
+    [rename, drag],
+    ids=["rename", "drag"],
 )
 def test_the_picker_does_not_stay_open_without_its_marks(
     tmp_path,
@@ -111,6 +105,11 @@ def test_the_picker_does_not_stay_open_without_its_marks(
         page.click('[data-b="main"]')
         page.click("#lineage button")
         page.select_option("#lineage select", "twice")
+        assert page.evaluate(MARKS)["orders"] == ["traced"]
+        # The preview has a window of its own, and the marks are still there after it.
+        preview(page)
+        page.click("#closeReport")
+        assert page.locator("#lineage select").input_value() == "twice"
         assert page.evaluate(MARKS)["orders"] == ["traced"]
         act(page)
         page.wait_for_selector("#lineage button")

@@ -226,8 +226,8 @@ binds to 127.0.0.1. Use one browser tab and trusted pipelines.
 - If another editor changes the file and you have no unsaved edits, Icebrewer
   reloads it. Check the destinations and load modes on the notice, then click
   **Reviewed** to enable **Run** and **Run transforms only**. Even comment or
-  layout changes trigger this check. You can also open **Preview → Details**
-  for the reloaded job and run it directly from there.
+  layout changes trigger this check. You can also **Preview** the reloaded job
+  and run it directly from that window.
 
 If an edited run fails or is interrupted, **Jobs** and `list` show **File changed**.
 Timers calling `icebrewer run JOB_ID` still use the previous definition. Tables
@@ -443,9 +443,9 @@ read only when you select **Count**.
   Cmd/Ctrl+Enter is **Finish step**, except in an SQL step.
 - Moving elsewhere keeps a complete change and offers **Undo**. With something missing,
   choose **Keep editing**, **Leave unfinished** or **Discard changes**.
-- An unfinished card shows how many required values are left. **Run**,
-  **Save job** and **Details** in the preview open the first one. **Preview** shows
-  the steps which are ready.
+- An unfinished card shows how many required values are left. **Run** and
+  **Save job** open the first one. **Preview** shows the steps which are ready, and
+  **Fix** beside an unfinished one opens it.
 - Beside the job name, see how many steps changed since the file was written.
   Those cards show **Changed**.
 - Leaving the editor with changes asks you to **Save job and leave**, **Leave as draft**
@@ -547,7 +547,7 @@ saved row.
 
 A run started now takes the date from the rule. **Run** in the editor shows it
 first, so you can choose another day for this run only. It also says if that day
-was loaded before. Preview has the same date field, and **Run** in its **Details**
+was loaded before. Preview has the same date field, and **Run** from the preview
 uses the date you previewed. The job itself does not change.
 
 ![The run dialog with the run date filled in](media/guide-run-dialog.png)
@@ -680,32 +680,42 @@ combination, not one by one.
 
 ## Preview a job
 
-**Preview** calculates the steps you see and publishes nothing. No window opens.
-Each card shows its rows and the one thing to look at, such as `⚠ 42 rows · 1 unmatched`
-for a join. The panel under the graph shows the rows of the step you select. Beside
-the result it has tabs for the rows a filter dropped and the rows of a join without
-a match. Drag its upper edge to resize it, or choose **Collapse**.
+**Preview** opens a window with every step you see and publishes nothing. The list
+on the left has the tables, the sources and the transforms with their rows. The
+arrow keys move in it. On the right are the rows of the step you choose. It opens on the
+first table, or on the selected step if you choose **Preview** in its settings.
+
+- A table shows its **Changes** and the rows which stay the **Same**. The value before a
+  change is crossed out beside the new one. Without a key column a table which is
+  replaced shows the incoming rows only.
+- A filter or Dedupe has a view of the rows it left out, a join of the **Unmatched** rows.
+  A check which fails shows the rows which break it.
+- **How it is compared** has the totals, the changes of each column and of the
+  schema, and the files to read. Name other keys, a tolerance or a baseline job there.
+
+If something needs a look, a line above the list says so. **See the rows** goes
+to them, and the arrows beside it go through the others.
 
 Local inputs up to 10 MB are read whole. Of larger ones Preview reads the first
 1,000 rows, so rows appear at once. Counts and totals over a part of the rows would
-be wrong, so the cards say **Some rows** or **Columns only** in their place.
-A join counts unmatched rows only if the other side was read to its end. Column
-types marked with `?` are a guess from those rows.
+be wrong, so the list says **Some rows** or **Columns only** in their place, and a
+table says nothing of its changes. A join counts unmatched rows only if the other side was
+read to its end. Column types marked with `?` are a guess from those rows.
 
-The button beside **Run** then becomes **Calculate all rows**. While it works, the
-card being calculated and the line into it move, and the panel shows the step and
-the time. **Stop** returns to the rows you had. Files on S3, databases and documents
-are not read before you ask: choose **Show some rows** or **Calculate all rows**.
+**Calculate all rows** reads the rest. The window says which step is calculated and how
+long it takes, and steps which are finished can be looked at meanwhile. **Stop**
+returns to the rows you had. Files on S3, databases and documents are not read
+before you ask: choose **Show some rows** or **Calculate all rows**.
 
-After an edit, the values it can change are marked **Old value** until you
-preview again. **Details** in the panel reads all rows, runs the checks and compares
-with the tables. **Run** always reads the sources again.
+**Run** in the window always reads the sources again. Esc closes the window, and the graph is
+as you left it.
 
 ## Compare before loading
 
 Run `icebrewer verify orders.yaml --key id --against orders` after editing a
-previously applied job named `orders`. In **Preview → Details → Comparison options**,
-enter the applied job ID and preview again. The CLI also accepts a baseline
+previously applied job named `orders`. In **Preview**, choose the table, open
+**How it is compared**, enter the applied job ID under **Comparison options** and
+calculate again. The CLI also accepts a baseline
 YAML path. Omit the baseline to compare only with the current target.
 
 * **Target** (`comparison` under each target in `--json`) shows the proposed

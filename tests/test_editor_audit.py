@@ -9,7 +9,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-from editor_core import details
 from test_editor_menus import browser, editor  # noqa: F401
 
 
@@ -47,15 +46,13 @@ def test_a_held_key_previews_once(tmp_path, browser):  # noqa: F811
     with editor(tmp_path, browser, "en") as page:
         sent = []
         page.on("request", lambda r: sent.append(r.url.rsplit("/", 1)[1]))
-        for button in ("#verify", "#flowDetails"):
-            page.locator(button).focus()
-            for _ in range(8):
-                page.keyboard.down("Enter")
-                page.wait_for_timeout(500)
-            page.keyboard.up("Enter")
+        page.locator("#verify").focus()
+        for _ in range(8):
+            page.keyboard.down("Enter")
             page.wait_for_timeout(500)
-    assert sent.count("flow") == 1 and "flow_stop" not in sent
-    assert sent.count("verify") == 1
+        page.keyboard.up("Enter")
+        page.wait_for_timeout(500)
+    assert sent.count("flow") == 1
 
 
 def test_the_bar_of_the_step_holds_focus_clear(tmp_path, browser):  # noqa: F811
@@ -81,18 +78,21 @@ def test_a_removal_offers_its_undo_for_a_moment(tmp_path, browser):  # noqa: F81
         page.locator("#removedEdit").wait_for(state="hidden", timeout=9000)
 
 
-def test_an_edit_outdates_the_preview_and_keeps_the_full_name(  # noqa: F811
+def test_an_edited_step_is_previewed_anew_and_keeps_its_full_name(  # noqa: F811
     tmp_path, browser
 ):
     job(tmp_path, "serve:\n  sales.orders:\n    from: orders\n    mode: append\n")
     long = "orders with a very long name which does not fit in the box at all"
     with editor(tmp_path, browser, "en") as page:
-        details(page)
+        page.locator("#verify").click()
         page.locator("#closeReport").click()
         page.locator('.n[data-k="orders"]').click()
         page.locator("#nm").fill(long)
-        page.locator("#notice", has_text="Outdated preview").wait_for()
         assert page.locator("#fullName").inner_text() == long
+        with page.expect_response("**/flow"):
+            page.locator("#verify").click()
+        listed = page.locator('#report .pvSteps [data-k="orders"]')
+        assert listed.get_attribute("title") == long
 
 
 def test_the_step_is_left_as_the_old_page_left_it(tmp_path, browser):  # noqa: F811

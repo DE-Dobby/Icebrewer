@@ -69,9 +69,9 @@ const reaches = (a: string, b: string): boolean => a === b || state.E.some((e) =
 
 /** Selects the failed step on its settings, at the setting which broke. */
 export const repair = {
-  step: (key: string) => {
+  step: (key: string, failed?: any) => {
     if (runParts.tableRepair?.(key)) return;
-    const n = state.N[key], check = (n.record as any)?.checks?.find((c: any) => !c.ok) || (state.lastFailure?.key === key && state.lastFailure.check);
+    const n = state.N[key], check = failed || (n.record as any)?.checks?.find((c: any) => !c.ok) || (state.lastFailure?.key === key && state.lastFailure.check);
     flushSync(() => selectStep(key, true));
     let field: string | null = null;
     if (n.t === "chk" && check) {
@@ -90,7 +90,7 @@ export function Outcome() {
   const s = useEditor();
   const outcome = s.outcome;
   const offer = outcome && ["failed", "partial", "interrupted"].includes(outcome.status) && outcome.resume;
-  const hidden = !!(s.liveRun || s.localRun || !outcome || (!offer && (s.previewGraph || !tableSummary(outcome))));
+  const hidden = !!(s.liveRun || s.localRun || !outcome || (!offer && !tableSummary(outcome)));
   const running = executing();
   const failed = Object.keys(s.N).find((k) => s.S[k] === "failed") || (s.lastFailure && s.N[s.lastFailure.key] ? s.lastFailure.key : undefined);
   const relevant = failed && failed === s.lastFailure?.key ? inputsFor(failed!) : null;
@@ -102,7 +102,7 @@ export function Outcome() {
   const date = outcome?.run_date;
   const failedLine = failed && !running ? (
     <>
-      {(s.previewGraph ? t("previewFailedStep") : edited ? t("attempt") : t("failed")) + " · " + s.N[failed].n}
+      {(edited ? t("attempt") : t("failed")) + " · " + s.N[failed].n}
       <button className={resumeFirst ? "bt" : "bt p"} id="repair" onClick={() => repair.step(failed)}>{t("fixStep")}</button>
     </>
   ) : null;

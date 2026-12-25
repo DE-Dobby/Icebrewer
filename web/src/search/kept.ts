@@ -3,6 +3,7 @@ import { B1 } from "../core/graph";
 import { finishInsert } from "../core/insert";
 import { reach } from "../core/graph";
 import { editorRead } from "../core/server";
+import { page } from "../core/session";
 import { add, choose, edit, state } from "../core/store";
 import { openSearch, putSearch } from "../steps/checks/state";
 
@@ -20,7 +21,7 @@ export async function keptAsk(route: string, body: Record<string, unknown>) {
 // Top 3, and as its minimum what is found now.
 export async function keptMake(load: string, file: string) {
   const data = await keptAsk("eval", { table: state.N[load].c[0][1], questions: file, top: 3 });
-  if (state.sel !== load || state.busy || state.liveRun) return;
+  if (state.sel !== load || state.busy || state.liveRun || page.dialogOpen()) return;
   const rule = { questions: file, top: 3, min: data.found };
   // The check shows what was just found, also while the step is not yet part of the graph.
   putSearch(file, data);

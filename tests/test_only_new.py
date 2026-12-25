@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+from previews import previewed
+
 from icebrewer import engine, pipeline, preview, storage
 
 
@@ -278,7 +280,7 @@ def test_editor_and_job(tmp_path):
     payload = server.request(path, "open", {}, tmp_path)
     assert payload["steps"]["orders"]["only_new"] is True
     assert (
-        server.request(path, "verify", payload, tmp_path)["targets"]["sales.orders"][
+        previewed(path, payload, tmp_path)["targets"]["sales.orders"][
             "incoming"
         ]
         == 1

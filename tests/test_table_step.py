@@ -17,6 +17,7 @@ from icebrewer import engine, export, jobs, preview, server, storage, table_step
 from icebrewer.lineage import run as lineage
 from icebrewer.pipeline import compile_graph, parse, render
 from icebrewer.server import request
+from previews import previewed
 
 UTC = timezone.utc
 EPOCH = datetime(1970, 1, 1)
@@ -1351,9 +1352,8 @@ def test_short_password_keeps_the_table_name(tmp_path, monkeypatch):
     )
     opened = request(path, "open", {}, tmp_path)
     report = server.clean(
-        request(
+        previewed(
             path,
-            "verify",
             {"steps": opened["steps"], "revision": opened["revision"]},
             tmp_path,
         )

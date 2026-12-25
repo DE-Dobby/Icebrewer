@@ -55,8 +55,8 @@
 #cv .n.sv small,#cv .n.sv small span:last-child{color:var(--mu)}
 .app:has(#repair) #st{color:var(--red)}
 #cv .n.ok small span:last-child{color:var(--green)}
-#cv:not(.previewing) .n.ok:not(.failed) small span:last-child:not(:empty,.mark:not(.ran)):before{content:'✓ '}
-#cv .n small span.mark:last-child:where(:not(.ran)){color:var(--mu)}
+#cv .n.ok:not(.failed) small span:last-child:not(:empty,.mark):before{content:'✓ '}
+#cv .n small span.mark:last-child{color:var(--mu)}
 #cv .n small span.mark.good{color:var(--green)}
 #cv .n small span.mark.caution{color:#9a4b00}
 #cv .n small span.mark.bad{color:var(--red)}

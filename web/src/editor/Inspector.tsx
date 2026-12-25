@@ -12,6 +12,7 @@ import { Pieces } from "../search";
 import { SourceOptions } from "./SourceOptions";
 import { PlaceStep } from "../ui/PlaceStep";
 import { stepDefs, searchTab } from "./registry";
+import { open as openPreview } from "../flow/state";
 import { useEditor } from "./useEditor";
 import { EditorPart } from "./EditorPart";
 
@@ -64,14 +65,17 @@ export function Inspector() {
           <button className="tx" id="del" onClick={remove}>{t("remove")}</button>
         </div>
         <FullName name={n.n} />
-        <div className="tabs" role="tablist">
-          {searchable ? <button role="tab" data-b="search" aria-selected={s.tab === "search"} onClick={() => setTab("search")}>{t("trySearch")}</button> : null}
-          <button role="tab" data-b="main" aria-selected={s.tab === "main"} onClick={() => setTab("main")}>
-            {t(n.t === "load" ? "snapshot" : "result")}
-          </button>
-          <button role="tab" data-b="cfg" aria-selected={s.tab === "cfg"} onClick={() => setTab("cfg")}>
-            {t("settings")}
-          </button>
+        <div className="tabRow">
+          <div className="tabs" role="tablist">
+            {searchable ? <button role="tab" data-b="search" aria-selected={s.tab === "search"} onClick={() => setTab("search")}>{t("trySearch")}</button> : null}
+            <button role="tab" data-b="main" aria-selected={s.tab === "main"} onClick={() => setTab("main")}>
+              {t(n.t === "load" ? "snapshot" : "result")}
+            </button>
+            <button role="tab" data-b="cfg" aria-selected={s.tab === "cfg"} onClick={() => setTab("cfg")}>
+              {t("settings")}
+            </button>
+          </div>
+            <button className="tx" id="previewStep" disabled={s.busy || !!s.rawConflict} onClick={() => openPreview(step)}>{t("preview")}</button>
         </div>
       </div>
       {/* On the result they stand lower, under what is said about the rows. */}

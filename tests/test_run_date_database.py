@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from previews import previewed
+
 from icebrewer import database, jobs, run_date, server, storage
 
 KEY = "ICEBREWER_CONNECTION_SHOP"
@@ -201,7 +203,7 @@ def test_database_job_replaces_its_day(sqlite, tmp_path, source):
         jobs.run(tmp_path, path, date="2030-01-01")
     assert loaded(tmp_path) == [1, 2, 3, 4]
     opened = server.request(path, "open", {})
-    check = server.request(path, "verify", {**opened, "date": "2026-06-03"})
+    check = previewed(path, {**opened, "date": "2026-06-03"})
     assert check["ok"] and check["run_date"]["date"] == "2026-06-03"
 
 

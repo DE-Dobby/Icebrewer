@@ -9,7 +9,7 @@ import pytest
 
 from icebrewer import i18n
 from icebrewer.pipeline import parse
-from editor_core import details, add_step, steps, undo
+from editor_core import add_step, steps, to_finish, undo
 from editor_panels import Drafts
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
@@ -92,7 +92,7 @@ def test_new_filter_from_keyboard_to_saved_yaml(tmp_path, browser, lang):  # noq
         assert card.count() == 1
         assert page.locator('[data-f="0:op"]').is_disabled()
         # An unfinished row is named in plain words and nothing is saved.
-        details(page)
+        to_finish(page)
         assert t["condNeedColumn"] in page.inner_text("#alert")
         assert page.locator('[data-f="0:col"]:focus').count()
         assert not page.locator("#report[open]").count()
@@ -100,11 +100,11 @@ def test_new_filter_from_keyboard_to_saved_yaml(tmp_path, browser, lang):  # noq
         pick_column(page, 0, "amo")
         assert page.locator('[data-f="0:op"]:focus').count()
         page.select_option('[data-f="0:op"]', "gt")
-        details(page)
+        to_finish(page)
         assert t["condNeedValue"] in page.inner_text("#alert")
         value = page.locator('[data-f="0:a"]')
         value.press_sequentially("1,0")
-        details(page)
+        to_finish(page)
         assert t["condNeedWhole"] in page.inner_text("#alert")
         value.fill("")
         value.press_sequentially("100")
@@ -156,7 +156,7 @@ def test_date_operators_and_typed_separators(tmp_path, browser, lang):  # noqa: 
         drafts = Drafts(page)
         settings(page)
         page.locator('[data-f="0:a"]').fill("1,5")
-        details(page)
+        to_finish(page)
         assert t["condNeedWhole"] in page.inner_text("#alert")
         page.locator('[data-f="0:a"]').fill("1,000")
         assert condition(drafts) == '"amount" > 1000'
@@ -255,7 +255,7 @@ def test_value_list_and_empty_rows(tmp_path, browser, lang):  # noqa: F811
         add_step(page, "filt", "orders")
         pick_column(page, 0, "region")
         page.select_option('[data-f="0:op"]', "oneof")
-        details(page)
+        to_finish(page)
         assert t["condNeedPick"] in page.inner_text("#alert")
         page.click('[data-f="0:values"]')
         items = page.locator(".sfList .sfOption")
@@ -413,7 +413,7 @@ def test_rows_survive_drafts_undo_and_language(tmp_path, browser, lang):  # noqa
         ).wait_for()
         assert page.locator("#conditions .sfCard").count() == 2
         assert "region" in page.inner_text('[data-f="1:col"]')
-        details(page)
+        to_finish(page)
         assert i18n.strings(other)["condNeedValue"] in page.inner_text("#alert")
 
 

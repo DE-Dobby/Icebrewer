@@ -11,15 +11,16 @@
   out.
 - The definition of a job is kept for every version which was applied or run, in
   `.icebrewer/versions`.
-- Preview shows its rows in a panel under the graph, with tabs for the rows a
-  filter dropped and those of a join without a match.
 - Preview shows the first 1,000 rows of a large local file at once. **Calculate all
   rows** reads the rest, shows how far it is and can be stopped.
+- Preview says what needs a look, such as rows without a match, and goes to
+  those rows.
 
 ### Changed
 
-- Preview no longer opens a window. The cards say what needs a look, and
-  **Details** in the panel compares with the tables and runs the checks.
+- The preview is one large window. It lists the tables and every step with its
+  rows, and shows which rows of a table change, with the value before beside the
+  new one. A filter shows the rows it drops and a join those without a match.
 - Removing a step with one input connects the steps around it.
 - A selected line is highlighted and has a **✕** beside it. Short lines can be
   selected too, and a line dropped near an input is connected.

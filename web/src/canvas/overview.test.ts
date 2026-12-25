@@ -30,7 +30,6 @@ test("the strips, their cells and what waits", () => {
     inspected: null,
     search: "",
     narrow: false,
-    previewed: false,
     written: () => false,
     starting: false,
     live: { matched: true, steps: { a: { status: "success", duration: 1.5 }, b: { status: "running" }, j: { status: "waiting" } } },

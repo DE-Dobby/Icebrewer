@@ -28,7 +28,6 @@ export function createView() {
     elements: null as Elements | null,
     spots: [] as Point[],
     b2: 386,
-    previewed: false,
     live: false,
     selected: null as string | null,
     subscribe: (f: () => void) => (listeners.add(f), () => void listeners.delete(f)),
@@ -56,7 +55,6 @@ export function createView() {
       style.setProperty("--transform-y", bandY(B1, view.rowScale) + "px");
       style.setProperty("--serve-y", bandY(view.b2, view.rowScale) + "px");
       el.box.classList.toggle("overview", view.large && !view.expanded);
-      el.cv.classList.toggle("previewing", view.previewed);
       el.cv.classList.toggle("live", view.live);
       el.cv.classList.toggle("far", far);
       el.cv.classList.toggle("tiny", tiny);

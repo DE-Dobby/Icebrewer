@@ -71,7 +71,7 @@ export const runDate = {
   ask: null as null | ((opener: HTMLElement | null) => Promise<string | null>),
 };
 page.runDateFor = (op) => {
-  if (op === "verify")
+  if (op === "preview")
     return (runDate.preview = state.runDate ? runDate.previewChoice || shifted(state.runDate) : null);
   return op === "run" && state.runDate ? runDate.choice : null;
 };

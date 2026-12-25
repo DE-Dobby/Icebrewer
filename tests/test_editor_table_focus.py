@@ -4,7 +4,6 @@
 import pytest
 
 from editor_core import (  # noqa: F401  (browser is a fixture)
-    details,
     add_step, browser, editor, frames, open_step, refocus,
 )
 
@@ -32,7 +31,7 @@ def test_chosen_kind_stays_through_a_preview(tmp_path, browser):
         page.locator("#ins #newName").wait_for(state="detached")
         page.route("**/verify", lambda sent: sent.fulfill(json=dict(
             ok=False, errors=["refused"], targets={}, results={}, steps={}, run_date=None)))
-        details(page)
+        page.click("#verify")
         page.click("#closeReport")
         frames(page)
         assert not page.locator("#ins #newName").count()

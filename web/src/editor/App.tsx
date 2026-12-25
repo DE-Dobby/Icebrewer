@@ -7,11 +7,12 @@ import { Bars, ConflictDialog, goHome, LeaveDialog } from "./Messages";
 import { SaveState } from "./SaveState";
 import { startRun } from "../core/run";
 import { AppendConfirm, LivePanel, Outcome, Receipt, UnwiredConfirm } from "./RunViews";
-import { LogDialog, ReportDialog } from "./Reports";
+import { LogDialog } from "./Reports";
 import { RunDatePanel, RunDateQuestion } from "./RunDate";
 import { Inspector } from "./Inspector";
 import { places } from "./registry";
-import { Dock, PreviewButton } from "../flow/Dock";
+import { PreviewWindow } from "../flow/Preview";
+import { open as openPreview } from "../flow/state";
 import { useEditor } from "./useEditor";
 import { EditorPart } from "./EditorPart";
 
@@ -29,14 +30,14 @@ function TopBar() {
       <span className="identity">
         <span className="wf" title={s.title || undefined}>{s.title}</span>
         <EditorPart><SaveState /></EditorPart>
-        <span id="st" className={[t("failed"), t("previewFailed"), t("partialRun")].includes(s.msg) ? "mu problem" : "mu"}>{s.msg}</span>
+        <span id="st" className={[t("failed"), t("partialRun")].includes(s.msg) ? "mu problem" : "mu"}>{s.msg}</span>
       </span>
       <span className="sp mu" id="draftKept" role="status">{s.draft.kept}</span>
       {SwitchView ? <EditorPart><SwitchView /></EditorPart> : <button id="switchView" className="bt" hidden></button>}
       <button className="bt" id="gear" aria-label={t("jobSettings")} aria-haspopup="menu" onClick={(e) => gearMenu(e.currentTarget)}>⚙</button>
       <button id="more" className="bt" aria-label={t("stepMore")} aria-haspopup="menu" aria-expanded="false" onClick={(e) => moreMenu(e.currentTarget)}>•••</button>
       <button className="bt" id="save" title={t("saveJobTip")} disabled={blocked || !canSave()} onClick={save}>{t("saveJob")}</button>
-      <EditorPart><PreviewButton blocked={blocked} /></EditorPart>
+      <button className="bt" id="verify" disabled={blocked} onClick={() => openPreview()}>{t("preview")}</button>
       <button className="bt" id="transformOnly" hidden={!Object.values(s.N).some((n) => n.raw != null)} disabled={blocked || !!s.review} onClick={(e) => startRun(true, e.currentTarget)}>{t("transformOnly")}</button>
       <button className="bt p" id="go" disabled={blocked || !!s.review} onClick={(e) => startRun(false, e.currentTarget)}>{t("run")}</button>
     </div>
@@ -59,7 +60,7 @@ export function App() {
       <EditorPart><Bars /></EditorPart>
       <EditorPart><ConflictDialog /></EditorPart>
       <EditorPart><LeaveDialog /></EditorPart>
-      <EditorPart><ReportDialog /></EditorPart>
+      <EditorPart><PreviewWindow /></EditorPart>
       <EditorPart><LogDialog /></EditorPart>
       <EditorPart><AppendConfirm /></EditorPart>
       <EditorPart><UnwiredConfirm /></EditorPart>
@@ -75,7 +76,6 @@ export function App() {
           {Studio && <EditorPart><Studio /></EditorPart>}
           <EditorPart><Canvas /></EditorPart>
         </div>
-        <EditorPart><Dock /></EditorPart>
         <div className="ins" id="ins" inert={s.inert} hidden={!!s.liveRun}>
           <EditorPart><Inspector /></EditorPart>
         </div>

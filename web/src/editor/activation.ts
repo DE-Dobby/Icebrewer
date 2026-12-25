@@ -2,7 +2,7 @@
 // and a stuck title bar is marked and keeps focused controls from under it.
 
 // A fast load may finish, move a control or open a dialog between taps.
-const actions = "#go,#transformOnly,#verify,#flowAll,#flowDetails,#resumeRun,#restartRun,#preferResume,#confirmRestart,#loadNow,#repair,#rb,#exportTable,#del,#reviewed,#items button,#items .fix,#items .primary";
+const actions = "#go,#transformOnly,#verify,#flowHead,#flowAll,#flowAgain,#flowStop,#resumeRun,#restartRun,#preferResume,#confirmRestart,#loadNow,#repair,#rb,#exportTable,#del,#reviewed,#items button,#items .fix,#items .primary";
 let last: { control: Element; time: number; x: number; y: number } | null = null;
 function guard(e: any) {
   const control: Element | null = e.target.closest("button,a");

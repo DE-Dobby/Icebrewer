@@ -153,8 +153,7 @@ icebrewer lineage shop_sales.yaml demo.sales.amount
 
 `icebrewer ui --port 0`을 다시 실행하고 터미널에 나온 주소를 여세요.
 **Jobs**(작업 목록)가 보이면 **Shop sales**를 누르세요. 편집기에서 실행한 적이 있으면 목록부터 열려요.
-**Preview**(미리 보기)와 **Details**(자세히)를 차례로 누르고
-**Column changes and samples**(열 변경 및 예시)를 펼치면 값을 비교할 수 있어요.
+**Preview**(미리 보기)를 누르면 바뀐 주문과 새 주문이 보이고, 바뀐 값은 전 값과 나란히 나와요.
 창을 닫고 **demo.sales**를 누르세요. **Column lineage**(열의 출처)에서
 `amount`를 고르면 금액이 어느 파일에서 왔는지 알 수 있어요. Ctrl+C로 서버를 꺼 주세요.
 

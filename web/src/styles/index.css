@@ -525,6 +525,9 @@
       .tx:hover {
         color: #b42318 !important;
       }
+      .tabRow {position:relative}
+      #previewStep {position:absolute;right:0;top:0;padding:4px 0}
+      #previewStep:hover {color:var(--tx) !important}
       .tabs {
         display: flex;
         gap: 18px;
@@ -807,44 +810,6 @@
         background: var(--o1);
         color: var(--od);
         padding: 8px 16px;
-      }
-      #report {
-        width: min(880px, 96vw);
-        overflow-wrap: anywhere;
-      }
-      #report .ih { flex-wrap: wrap; }
-      #previewRepeated { background:#fff7e6; border-radius:8px; padding:10px 12px; font-weight:700; }
-      #report .bt { flex-shrink: 0; white-space: nowrap; }
-      #report summary { cursor: pointer; padding: 6px 0; }
-      #report .options { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
-      #report .options input { display: block; width: 160px; }
-      #targets .delta { display: grid; grid-template-columns: repeat(auto-fit,minmax(120px,1fr)); gap: 5px; margin: 8px 0; }
-      #targets .delta span { padding: 6px 9px; background: var(--o1); border-radius: 6px; }
-      #targets .delta b { float: right; }
-      #targets .sc { margin: 6px 0; }
-      #targets section {
-        padding: 14px 4px;
-        border-top: 1px solid var(--ln);
-        margin-top: 12px;
-      }
-      #targets h3 {
-        margin: 0 0 10px;
-      }
-      #targets td,
-      #targets th {
-        padding: 7px 12px;
-      }
-      #targets th {
-        background: var(--o1);
-      }
-      #targets .stats {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 16px;
-        padding: 10px 0;
-      }
-      .previewing .n {
-        outline: 1px dashed var(--o3);
       }
       .warn {
         color: var(--od);
