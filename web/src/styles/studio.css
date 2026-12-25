@@ -8,6 +8,10 @@
 #lbs i{display:grid;place-items:center;width:26px;height:26px;border:1px solid #f6ac87;border-radius:50%;background:white}
 #cv .e{stroke:#ddc6b8;stroke-width:3px!important}
 #cv .e.finished{stroke:#6ca782}
+#cv .e.over{stroke:#b98b70}
+#cv .e.on{stroke:var(--o);stroke-width:4.5px!important}
+#cv .n.tied:not(.s,.running,.failed){box-shadow:0 0 0 1.5px #c9a48e}
+#cv .n.aim{box-shadow:0 0 0 2px var(--o)}
 /* Use darker ink for small labels. Keep the band palette on the tiles. */
 .co,#strip0{--ink:#8a5a40;--glyph:#8a5a40;--tile:#f3e7df}
 .tr,#strip1{--ink:#925b0c;--glyph:#b7791f;--tile:#fbf0d9}
@@ -30,6 +34,8 @@
 #cv:not(.live):has(.failed) .n.blocked small span:last-child{font-weight:700}
 #cv .n.already small span:last-child{color:var(--green)}
 #outcome:not([hidden]){display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 16px;background:#fff7ef;font-size:13px}
+#unwiredConfirm{max-width:min(460px,92vw);overflow-wrap:anywhere}
+#unwiredConfirm .answers{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 #appendConfirm{max-width:min(440px,92vw);overflow-wrap:anywhere}
 #appendConfirm div{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 #failedStep:empty{display:none}
@@ -49,7 +55,11 @@
 #cv .n.sv small,#cv .n.sv small span:last-child{color:var(--mu)}
 .app:has(#repair) #st{color:var(--red)}
 #cv .n.ok small span:last-child{color:var(--green)}
-#cv:not(.previewing) .n.ok:not(.failed) small span:last-child:not(:empty):before{content:'✓ '}
+#cv .n.ok:not(.failed) small span:last-child:not(:empty,.mark):before{content:'✓ '}
+#cv .n small span.mark:last-child{color:var(--mu)}
+#cv .n small span.mark.good{color:var(--green)}
+#cv .n small span.mark.caution{color:#9a4b00}
+#cv .n small span.mark.bad{color:var(--red)}
 #cv.live .e:not(.finished){stroke-dasharray:5 6;stroke:#b47757}
 #cv.live .n[data-phase=ok] small span:last-child{color:var(--green)}
 #cv.live .e.finished{stroke:#519369}
@@ -84,7 +94,7 @@
 #outcome #resumeReason{flex:1 1 13em;font-size:12px}
 .app:has(#outcome:not([hidden]) #restartRun:not([hidden])) #receipt{display:none}
 .app.executing :is(#save,#verify,#go,#transformOnly,#more,#gear,.lb i,#switchView){visibility:hidden}
-.app.executing :is(.pt,.pl,.zm,.hit,#repair,.emptyAdd){display:none!important}
+.app.executing :is(.pt,.tools,.zm,.hit,#repair,.emptyAdd){display:none!important}
 .executing #st{color:var(--od)}
 .executing .lb{pointer-events:none}
 #live .step{display:flex;flex-wrap:wrap;gap:6px;overflow-wrap:anywhere}

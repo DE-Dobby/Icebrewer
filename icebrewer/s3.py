@@ -2,6 +2,7 @@
 
 import fnmatch
 import glob
+import io
 import itertools
 import math
 import os
@@ -96,8 +97,8 @@ class Object:
     def identity(self):
         return f"etag:{self.etag}:{self.size}"
 
-    def read_bytes(self, *, sampled_parquet=False):
-        memory.check(extra_bytes=0 if sampled_parquet else self.size)
+    def read_bytes(self):
+        memory.check(extra_bytes=self.size)
         response = request(
             self.sdk.get_object, Bucket=self.bucket, Key=self.key, IfMatch=self.etag
         )
@@ -108,6 +109,69 @@ class Object:
         finally:
             body.close()
         if response.get("ETag") != self.etag or len(raw) != self.size:
+            raise ValueError("S3 object changed while reading")
+        return raw
+
+    def open(self, mode="rb"):
+        """A file which fetches only the parts that are read."""
+        return io.BufferedReader(Part(self), PART)
+
+
+# What one request fetches when only the start of an object is wanted.
+PART = 1024 * 1024
+
+
+class Part(io.RawIOBase):
+    def __init__(self, item):
+        self.item, self.at, self.whole = item, 0, None
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self.at
+
+    def seek(self, offset, whence=0):
+        self.at = max(0, offset + (0, self.at, self.item.size)[whence])
+        return self.at
+
+    def readinto(self, buffer):
+        item = self.item
+        end = min(self.at + len(buffer), item.size)
+        if end <= self.at:
+            return 0
+        if self.whole is None:
+            raw = self.fetch(end)
+        if self.whole is not None:
+            raw = self.whole[self.at : end]
+        buffer[: len(raw)] = raw
+        self.at = end
+        return len(raw)
+
+    def fetch(self, end):
+        item = self.item
+        response = request(
+            item.sdk.get_object,
+            Bucket=item.bucket,
+            Key=item.key,
+            IfMatch=item.etag,
+            Range=f"bytes={self.at}-{end - 1}",
+        )
+        body = response["Body"]
+        try:
+            raw = request(body.read)
+            memory.check()
+        finally:
+            body.close()
+        # A store which knows no ranges answers with the whole object.
+        if len(raw) == item.size:
+            self.whole = raw
+        elif len(raw) != end - self.at:
+            raise ValueError("S3 object changed while reading")
+        if response.get("ETag") != item.etag:
             raise ValueError("S3 object changed while reading")
         return raw
 

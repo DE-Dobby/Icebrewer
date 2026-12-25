@@ -1,5 +1,6 @@
 // What the canvas is given by the editor, and what it asks of it.
 import type { CardStep, CardWords, Progress } from "./cards.ts";
+import type { Mark } from "./marks.ts";
 import type { LineageInfo } from "./lineage.ts";
 import type { Band } from "./cards.ts";
 
@@ -24,7 +25,6 @@ export interface CanvasModel {
   /** A run started on this page. */
   localRun: boolean;
   live: { matched: boolean; steps: Record<string, Progress & { title?: string }>; starting?: boolean } | null;
-  previewed: boolean;
   lineage: LineageInfo | null;
   words: CardWords;
   bandOf: (type: string) => Band;
@@ -32,6 +32,7 @@ export interface CanvasModel {
   written: (key: string) => boolean;
   unfinished: (key: string) => string;
   changed: (key: string) => boolean;
+  marks: Record<string, Mark>;
   /** Changes when the old page would have drawn everything anew. The canvas then fits again. */
   drawn: string;
 }
@@ -41,7 +42,10 @@ export interface CanvasActions {
   choose: (key: string) => void;
   /** While a run goes on: show a step of it. */
   inspect: (key: string) => void;
-  chooseLine: (index: number) => void;
+  /** Choose a line; null lets go of the chosen one. */
+  chooseLine: (index: number | null) => void;
+  /** Take a line away. */
+  cut: (index: number) => void;
   /** Move a card under the pointer. No undo entry until it is let go. */
   move: (key: string, x: number, y?: number) => void;
   link: (from: string, to: string) => void;

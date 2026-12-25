@@ -5,7 +5,7 @@ import { fill, t } from "../core/i18n";
 import {
   canResume, inputsFor, phaseLabel, resumeReason, rowLabel, stepRows, tableSummary, uncertainTables,
 } from "../core/outcome";
-import { confirmation, resumeRun, startRun } from "../core/run";
+import { confirmation, resumeRun, startRun, unwiredQuestion } from "../core/run";
 import { loadWords } from "../core/session";
 import { add, redraw, selectStep, state, undoEdit } from "../core/store";
 import { order } from "../core/model";
@@ -69,9 +69,9 @@ const reaches = (a: string, b: string): boolean => a === b || state.E.some((e) =
 
 /** Selects the failed step on its settings, at the setting which broke. */
 export const repair = {
-  step: (key: string) => {
+  step: (key: string, failed?: any) => {
     if (runParts.tableRepair?.(key)) return;
-    const n = state.N[key], check = (n.record as any)?.checks?.find((c: any) => !c.ok) || (state.lastFailure?.key === key && state.lastFailure.check);
+    const n = state.N[key], check = failed || (n.record as any)?.checks?.find((c: any) => !c.ok) || (state.lastFailure?.key === key && state.lastFailure.check);
     flushSync(() => selectStep(key, true));
     let field: string | null = null;
     if (n.t === "chk" && check) {
@@ -90,7 +90,7 @@ export function Outcome() {
   const s = useEditor();
   const outcome = s.outcome;
   const offer = outcome && ["failed", "partial", "interrupted"].includes(outcome.status) && outcome.resume;
-  const hidden = !!(s.liveRun || s.localRun || !outcome || (!offer && (s.previewGraph || !tableSummary(outcome))));
+  const hidden = !!(s.liveRun || s.localRun || !outcome || (!offer && !tableSummary(outcome)));
   const running = executing();
   const failed = Object.keys(s.N).find((k) => s.S[k] === "failed") || (s.lastFailure && s.N[s.lastFailure.key] ? s.lastFailure.key : undefined);
   const relevant = failed && failed === s.lastFailure?.key ? inputsFor(failed!) : null;
@@ -102,7 +102,7 @@ export function Outcome() {
   const date = outcome?.run_date;
   const failedLine = failed && !running ? (
     <>
-      {(s.previewGraph ? t("previewFailedStep") : edited ? t("attempt") : t("failed")) + " · " + s.N[failed].n}
+      {(edited ? t("attempt") : t("failed")) + " · " + s.N[failed].n}
       <button className={resumeFirst ? "bt" : "bt p"} id="repair" onClick={() => repair.step(failed)}>{t("fixStep")}</button>
     </>
   ) : null;
@@ -115,7 +115,7 @@ export function Outcome() {
         <button id="restartRun" className="bt" hidden={!offer} disabled={blocked} onClick={keepFocus((button) => startRun(false, button))}>{t("startOver")}</button>
         <span id="resumeReason">{hidden ? "" : [uncertainTables(outcome), reason, date && offer && canResume() && !blocked ? fill(t("rdResume"), { date }) : ""].filter(Boolean).join(" ")}</span>
       </section>
-      <div role="status" id="removedEdit" hidden={!s.removed}>{t("removedEdit")} <button className="bt" id="undoEdit" onClick={() => undoEdit()}>{t("undoEdit")}</button></div>
+      <div role="status" id="removedEdit" hidden={!s.removed}>{s.removed} <button className="bt" id="undoEdit" onClick={() => undoEdit()}>{t("undoEdit")}</button></div>
       <div role="alert" id="alert" className="error" title={s.alertTitle || undefined}>{s.alert || (hidden ? failedLine : null)}{offered?.columns && offered.alert === s.alert && state.N[offered.key] ? <DupAdd step={offered.key} columns={offered.columns} /> : null}</div>
     </>
   );
@@ -196,6 +196,26 @@ export function LivePanel() {
     );
   }
   return <aside className="ins" id="live" hidden={!r} aria-labelledby="liveHeading">{body}</aside>;
+}
+
+export function UnwiredConfirm() {
+  useEditor();
+  const c = unwiredQuestion.open;
+  const answer = (then?: () => void) => () => {
+    closeNow("unwiredConfirm");
+    then?.();
+  };
+  return (
+    <Modal id="unwiredConfirm" aria-labelledby="unwiredTitle" aria-describedby="unwiredText" open={!!c} onClose={() => unwiredQuestion.open?.cancel()}>
+      <h3 id="unwiredTitle">{t("unwiredTitle")}</h3>
+      <div id="unwiredText">{c?.lines.map((line) => <p key={line}>{line}</p>)}</div>
+      <div className="answers">
+        <button className="bt" id="cancelUnwired" autoFocus onClick={answer(c?.cancel)}>{t("connCancel")}</button>
+        <button className="bt" id="runUnwired" onClick={answer(c?.run)}>{t("unwiredRun")}</button>
+        {c?.places.map((p) => <button key={p.label} className="bt p" data-place="" onClick={answer(p.put)}>{p.label}</button>)}
+      </div>
+    </Modal>
+  );
 }
 
 export function AppendConfirm() {

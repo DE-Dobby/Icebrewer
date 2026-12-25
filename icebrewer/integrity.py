@@ -5,6 +5,7 @@ import math
 import re
 import sys
 from collections import Counter
+from contextlib import suppress
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, localcontext
 from zoneinfo import available_timezones
@@ -124,10 +125,8 @@ def join_stats(left, right, how, out):
     )
 
 
-def paired_stats(left, right, mapping, how, out):
-    if len(mapping) == 1:
-        lk, rk = next(iter(mapping.items()))
-        return join_stats(left[lk], right[rk], how, out)
+def join_codes(left, right, mapping):
+    """Several keys as one text on each side, and what its parts stand for."""
     # Encode each pair together. Only nonnegative dictionary indices are
     # concatenated, so embedded delimiters cannot collide and nulls stay null.
     codes, dictionaries = [], []
@@ -144,9 +143,30 @@ def paired_stats(left, right, mapping, how, out):
         dictionaries.append(encoded.dictionary)
         codes.append(encoded.indices.cast(pa.string()))
     combined = pc.binary_join_element_wise(*codes, ":")
-    stats = join_stats(
-        combined.slice(0, len(left)), combined.slice(len(left)), how, out
+    return combined.slice(0, len(left)), combined.slice(len(left)), dictionaries
+
+
+def unmatched(left, right, mapping):
+    """Which rows of each side join_stats counts as unmatched, as two masks."""
+    if len(mapping) == 1:
+        lk, rk = next(iter(mapping.items()))
+        a, b = left[lk], right[rk]
+        dtype = combine.comparable(a.type, b.type)
+        a, b = (normalized(c if c.type == dtype else c.cast(dtype)) for c in (a, b))
+    else:
+        a, b, _ = join_codes(left, right, mapping)
+    return tuple(
+        pc.index_in(x, value_set=y, skip_nulls=True).is_null()
+        for x, y in ((a, b), (b, a))
     )
+
+
+def paired_stats(left, right, mapping, how, out):
+    if len(mapping) == 1:
+        lk, rk = next(iter(mapping.items()))
+        return join_stats(left[lk], right[rk], how, out)
+    a, b, dictionaries = join_codes(left, right, mapping)
+    stats = join_stats(a, b, how, out)
     for warning in stats["warnings"]:
         warning["keys"] = [
             tuple(d[int(i)].as_py() for d, i in zip(dictionaries, code.split(":")))
@@ -226,6 +246,9 @@ class References:
         # The folder of the job file, and whether vectors are only made later.
         self.base = None
         self.later = False
+        # How many rows of each failed rule a preview shows, and those rows.
+        self.shown = 0
+        self.failed = []
 
     def get(self, ref):
         if not isinstance(ref, str) or ref.count(".") != 2:
@@ -512,6 +535,19 @@ def violations(kind, cols, arg, full, new, refs):
     )
 
 
+def breaking(cols, values, full):
+    """The rows which hold the values a rule found, equal ones together."""
+    if len(cols) == 1:
+        col = full[cols[0]]
+        found = pa.array(values, col.type)
+        mask = pc.is_in(col, value_set=found)
+    else:
+        found = set(map(repr, values))
+        rows = zip(*(readable(full[c], normalized(full[c])).to_pylist() for c in cols))
+        mask = pa.array([repr(row) in found for row in rows], pa.bool_())
+    return full.filter(mask).sort_by([(c, "ascending") for c in cols])
+
+
 def evaluate(rule, full, new, refs, planning=False):
     extra = rule.keys() - {"type", "inputs", "name", "x", "y", *RULES}
     if extra:
@@ -560,6 +596,10 @@ def evaluate(rule, full, new, refs, planning=False):
                     new_examples=fresh[:3],
                     existing_examples=examples,
                 )
+                if getattr(refs, "shown", 0):
+                    with suppress(Exception):  # The rule itself says what is wrong.
+                        rows = breaking(cols, all_bad, full)
+                        refs.failed.append((item, rows.slice(0, refs.shown)))
                 raise ValueError(f"{reason}: {', '.join(cols)}")
         except memory.LimitExceeded:
             raise

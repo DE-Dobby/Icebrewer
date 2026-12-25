@@ -16,9 +16,10 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
-from . import connections, engine, files, memory, notify, run_date
+from . import connections, engine, files, job_versions, memory, notify, run_date
 from . import resume as recovery
 from .i18n import step_names, strings
+from .job_versions import revision
 from .pipeline import compile_graph, parse, require
 from .schema import check_schema
 from .state import Changed, StoreError, sqlite_store, state_path, utf8_text
@@ -301,6 +302,7 @@ def apply(
             return "deferred"
         if prior == item:
             return "unchanged"
+        keep_replaced(root, db, prior, text)
         db.execute(
             "INSERT OR REPLACE INTO jobs VALUES (?,?,?)", (name, str(path), text)
         )
@@ -478,12 +480,25 @@ def recover(db, name, root):
         )
 
 
-def revision(text):
-    return sha256(text.encode()).hexdigest()
-
-
 def applied(item):
-    return revision(item["path"] + "\0" + item["version"]) if item else "missing"
+    return (
+        sha256((item["path"] + "\0" + item["version"]).encode()).hexdigest()
+        if item
+        else "missing"
+    )
+
+
+def keep_replaced(root, db, prior, text):
+    """A run from before contents were kept is still explained by the text
+    which is registered, until that is replaced."""
+    if not prior or prior["version"] == text:
+        return
+    ran = db.execute(
+        "SELECT 1 FROM runs WHERE job=? AND revision=?",
+        (prior["id"], revision(prior["version"])),
+    ).fetchone()
+    if ran:
+        job_versions.keep(root, prior["version"])
 
 
 def stored_day(doc, state):
@@ -1013,6 +1028,12 @@ def execute_one(root, item, run_id, results, chain):
         failure.run_id = run_id
         failure.memory = None
         raise failure from exc
+    # Before the row which names it, and without the lock of the history.
+    definition = job_versions.keep(root, item["version"])
+    if definition == "failed":
+        if chain.on_unkept:
+            chain.on_unkept()
+            chain.on_unkept = None
     # The caller holds the lock of this job.
     with database(root) as live:
         started = datetime.now(timezone.utc).isoformat()
@@ -1062,6 +1083,7 @@ def execute_one(root, item, run_id, results, chain):
                 )
                 state["job_file"] = recovery.job_file(root, Path(item["path"]))
                 state["append_targets"] = append_targets(doc["steps"])
+                state["definition"] = definition
                 if rule:
                     state.update(run_date=rule[1], run_timezone=rule[0]["timezone"])
                 elif day := chain.handed.get(name):
@@ -1098,10 +1120,15 @@ def execute_one(root, item, run_id, results, chain):
                         engine.storage.catalog(root), run_id, results
                     )
                 state["append_targets"] = append_targets(doc["steps"])
+                state["definition"] = definition
+                now = revision(item["version"])
+                # The row keeps one hash. What it said before stays beside it.
+                if previous["revision"] and previous["revision"] != now:
+                    state.setdefault("revisions", []).append(previous["revision"])
                 with live:
                     live.execute(
-                        "UPDATE runs SET status='running',started=?,revision=? WHERE rowid=?",
-                        (started, revision(item["version"]), row),
+                        "UPDATE runs SET status='running',started=?,revision=?,sources=? WHERE rowid=?",
+                        (started, now, json.dumps({recovery.KEY: state}), row),
                     )
 
             def progress(key, steps, execution_order):
@@ -1339,6 +1366,7 @@ def run(
     candidate=None,
     on_wait=None,
     on_repeat=None,
+    on_unkept=None,
     date=None,
 ):
     if date is not None:
@@ -1353,6 +1381,7 @@ def run(
         chain.resume = resume
         chain.parallel = parallel
         chain.on_repeat = on_repeat
+        chain.on_unkept = on_unkept
         chain.requested = run_id
         # One instant, so that jobs which run next agree about today.
         chain.now = datetime.now(timezone.utc)
@@ -1383,6 +1412,9 @@ def run(
                             raise Changed("stateChanged")
                         current[target] = candidate
                         checked_graph(current, target)
+                        keep_replaced(
+                            root, db, definitions(db).get(target), candidate["version"]
+                        )
                         db.execute(
                             "UPDATE jobs SET path=?, version=? WHERE id=?",
                             (candidate["path"], candidate["version"], target),

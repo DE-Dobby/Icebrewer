@@ -68,6 +68,26 @@ def latest(db):
     return found
 
 
+def remembered(root, step, observed=None):
+    """What a past run or this editor found in all of a source, or None."""
+    import sqlite3
+    from contextlib import closing
+
+    settings = identity(step, root)
+    for item in (observed or {}).values():
+        if item["settings"] == settings:
+            return restore(item)
+    dbpath = state_path(root.resolve(), "jobs.db")
+    if dbpath.exists():
+        with (
+            sqlite_store(dbpath),
+            closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)) as db,
+        ):
+            db.row_factory = sqlite3.Row
+            if saved := latest(db).get(settings):
+                return restore(saved[0])
+
+
 def local_schema(root, step):
     """Resolve only project-local files, without following directory links."""
     import fnmatch
@@ -151,8 +171,6 @@ def local_schema(root, step):
 
 def describe(root, submitted, key, observed=None):
     """Plan against schemas only. Never execute a transform or open a database source."""
-    import sqlite3
-    from contextlib import closing
     from . import combine, lineage, pipeline, preview, storage
 
     steps = {
@@ -197,22 +215,8 @@ def describe(root, submitted, key, observed=None):
             memory.step(k)
             return local_schema(root, step)
         if kind in ("database", "file"):
-            settings = identity(step, root)
-            for item in (observed or {}).values():
-                if item["settings"] == settings:
-                    return restore(item)
-            dbpath = state_path(root.resolve(), "jobs.db")
-            if dbpath.exists():
-                with (
-                    sqlite_store(dbpath),
-                    closing(
-                        sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)
-                    ) as db,
-                ):
-                    db.row_factory = sqlite3.Row
-                    saved = latest(db).get(settings)
-                    if saved:
-                        return restore(saved[0])
+            if (schema := remembered(root, step, observed)) is not None:
+                return schema
             if kind == "database" and step.get("table") and not step.get("query"):
                 # For a named relation the drivers can obtain column metadata
                 # with FETCH 0 or LIMIT 0. Never submit arbitrary user SQL here.

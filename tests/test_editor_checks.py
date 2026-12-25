@@ -10,7 +10,7 @@ import pytest
 
 from icebrewer import i18n
 from icebrewer.pipeline import parse
-from editor_core import chosen, frames, late_columns, preview_says, steps, take_option
+from editor_core import chosen, frames, late_columns, run_says, steps, take_option, to_finish
 from editor_panels import Drafts
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
@@ -110,14 +110,14 @@ def test_add_every_kind_undo_and_save(tmp_path, browser, lang):  # noqa: F811
         assert t["checksUniqueTogether"] in page.inner_text(".checks")
 
         add(page, "not_null")
-        page.click("#verify")
+        to_finish(page)
         assert t["checksNeedColumn"] in page.inner_text("#alert")
         page.locator('[data-f="checks:col:0"]').click()
         pick(page, "amount")
 
         add(page, "range")
         pick(page, "amount")
-        page.click("#verify")
+        to_finish(page)
         assert t["checksNeedValue"].format(
             rule=t["checksKindRange"]
         ) in page.inner_text("#alert")
@@ -393,7 +393,7 @@ def test_a_new_check_step_guesses_no_column(tmp_path, browser, lang):  # noqa: F
         page.locator(".checksSuggest button").first.wait_for()
         assert page.locator(".checksRule").count() == 0
         assert not rules & set(drafts.step(new))
-        page.click("#verify")
+        to_finish(page)
         page.locator("#alert").filter(has_text=t["checksNone"]).wait_for()
 
 
@@ -499,7 +499,7 @@ def test_late_columns_keep_the_focus_on_a_rule_to_repair(tmp_path, browser):  # 
     with editor(tmp_path, browser, "en") as page:
         with late_columns(page) as arrive:
             check = dict(ok=False, rule="unique", columns=["id"])
-            preview_says(page, {"verify": dict(status="failed", checks=[check])})
+            run_says(page, {"verify": dict(status="failed", checks=[check])})
             page.press("#repair", "Enter")
             expect(page.locator('#ins input[data-c="0"]')).to_be_focused()
             arrive()

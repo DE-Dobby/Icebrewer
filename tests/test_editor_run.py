@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from editor_core import (  # noqa: F401  (browser is a fixture)
-    browser, command, editor, open_step,
+    browser, command, editor, open_step, preview,
 )
 
 from icebrewer import files, i18n, jobs
@@ -216,20 +216,21 @@ def test_resume_and_start_over_keep_focus_after_failing_again(tmp_path, browser)
             page.locator(f"{button}:focus:enabled").wait_for()
 
 
-def test_a_failed_preview_marks_the_check_card_as_a_run_does(tmp_path, browser):  # noqa: F811
+def test_a_failed_preview_marks_its_steps_in_the_window_alone(tmp_path, browser):  # noqa: F811
     (tmp_path / "orders.yaml").write_text(JOB)
     (tmp_path / "orders.csv").write_text("id\n1\n1\n")
     with editor(tmp_path, browser, "en") as page:
-        page.click("#verify")
-        page.click("#closeReport")
-        card = page.locator(".n.failed[data-k=verify]")
-        card.wait_for()
-        assert "Duplicate value" in card.inner_text()
-        assert "publish" not in card.inner_text()
-        assert page.locator(".n.blocked[data-k=publish]").count() == 1
-        name = card.locator("b").first.inner_text()
-        assert page.locator("#alert").inner_text().startswith(f"Preview failed · {name}")
-        page.click("#repair")
+        preview(page)
+        check = page.locator("#report .pvSteps [data-k=verify]")
+        name = check.locator("b").inner_text()
+        assert check.locator(".bad").count() == 1
+        assert page.locator("#report .pvSteps [data-k=publish] .bad").count() == 1
+        said = page.inner_text("#previewErrors")
+        assert f"{name} · " in said and "Duplicate" in said and "publish" not in said
+        page.click("#flowGo")
+        page.locator("#report .pvRows [data-mark]").first.wait_for()
+        page.click("#flowFix")
+        assert not page.locator(".n.failed, .n.blocked").count()
         page.locator("#ins [data-rule], #ins [data-c]").first.wait_for()
 
 

@@ -224,7 +224,7 @@ def test_unknown_ui_job_creates_no_registry(tmp_path):
     from icebrewer import server
 
     with pytest.raises(ValueError, match="Unknown job"):
-        server.request(None, "verify", {"job": "missing"}, tmp_path)
+        server.request(None, "flow", {"job": "missing"}, tmp_path)
     assert not list(tmp_path.iterdir())
 
 

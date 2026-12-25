@@ -173,6 +173,15 @@
         pointer-events: none;
         width: max-content;
       }
+      .mnPlace {
+        margin: 0 0 5px;
+        padding: 5px 10px 8px;
+        border-bottom: 1px solid var(--ln);
+        color: var(--od);
+        font-size: 12.5px;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
       #menuHint small, .mn.inline small { display: block; }
       .mn.inline { width: 292px; }
       .mn.inline button { min-height: 48px; }
@@ -185,25 +194,44 @@
       .fs details summary {cursor:pointer;color:var(--od);font-size:13px}
       .fs details label {display:block;margin-top:10px}
       .fieldError {display:block;color:#a33100;font-size:12px;margin-top:3px}
-      .pl {
-        opacity: 0;
+      .pl, .px {
         cursor: pointer;
         transition: opacity 0.12s;
       }
-      .eg:hover .pl,
-      .pl:focus-visible,
-      .pl.on {
-        opacity: 1;
+      /* Seen at rest, so that a line shows that a step can go on it. */
+      .pl {
+        opacity: 0.45;
       }
-      .pl circle {
+      .px {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .tools.over :is(.pl, .px),
+      :is(.pl, .px):is(.on, :focus-visible) {
+        opacity: 1;
+        pointer-events: auto;
+      }
+      .pl circle, .px circle {
         fill: #fff;
         stroke: var(--o);
         stroke-width: 1.5;
       }
-      .pl path {
+      .px circle {
+        stroke: #b9a295;
+      }
+      .pl path, .px path {
         stroke: var(--o);
         stroke-width: 1.6;
         fill: none;
+      }
+      .px path {
+        stroke: #705447;
+      }
+      .px:hover circle {
+        stroke: #b42318;
+      }
+      .px:hover path {
+        stroke: #b42318;
       }
       svg.i {
         flex: none;
@@ -411,6 +439,13 @@
         bottom: -11px;
         cursor: crosshair;
       }
+      /* Where a line starts, only the dot itself is pressed: the rest is the line's. */
+      .pt.out:not(.end) {
+        pointer-events: none;
+      }
+      .pt.out:not(.end):after {
+        pointer-events: auto;
+      }
       .pt.out:after {
         content: "+";
         width: 18px;
@@ -490,6 +525,9 @@
       .tx:hover {
         color: #b42318 !important;
       }
+      .tabRow {position:relative}
+      #previewStep {position:absolute;right:0;top:0;padding:4px 0}
+      #previewStep:hover {color:var(--tx) !important}
       .tabs {
         display: flex;
         gap: 18px;
@@ -773,53 +811,11 @@
         color: var(--od);
         padding: 8px 16px;
       }
-      #report {
-        width: min(880px, 96vw);
-        overflow-wrap: anywhere;
-      }
-      #report .ih { flex-wrap: wrap; }
-      #previewRepeated { background:#fff7e6; border-radius:8px; padding:10px 12px; font-weight:700; }
-      #report .bt { flex-shrink: 0; white-space: nowrap; }
-      #report summary { cursor: pointer; padding: 6px 0; }
-      #report .options { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
-      #report .options input { display: block; width: 160px; }
-      #targets .delta { display: grid; grid-template-columns: repeat(auto-fit,minmax(120px,1fr)); gap: 5px; margin: 8px 0; }
-      #targets .delta span { padding: 6px 9px; background: var(--o1); border-radius: 6px; }
-      #targets .delta b { float: right; }
-      #targets .sc { margin: 6px 0; }
-      #targets section {
-        padding: 14px 4px;
-        border-top: 1px solid var(--ln);
-        margin-top: 12px;
-      }
-      #targets h3 {
-        margin: 0 0 10px;
-      }
-      #targets td,
-      #targets th {
-        padding: 7px 12px;
-      }
-      #targets th {
-        background: var(--o1);
-      }
-      #targets .stats {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 16px;
-        padding: 10px 0;
-      }
-      .previewing .n {
-        outline: 1px dashed var(--o3);
-      }
-      .previewing .n.ok small span:last-child:not(:empty):before {
-        content: "≈ ";
-      }
       .warn {
         color: var(--od);
       }
       /* A warned step keeps a mark beside its row count and says why on focus. */
-      #cv:not(.previewing) .n.ok.warned:not(.failed) small span:last-child:not(:empty):before {content:"⚠ "}
-      #cv.previewing .n.ok.warned small span:last-child:not(:empty):before {content:"⚠ ≈ "}
+      #cv .n.ok.warned:not(.failed) small span:last-child:not(:empty,.caution):before {content:"⚠ "}
       #cv:not(.live) .n[data-warning]:focus-visible:after {content:attr(data-warning);position:absolute;left:0;bottom:calc(100% + 8px);width:max-content;max-width:230px;padding:4px 8px;font-size:12px;font-weight:600;color:var(--od);background:#fff4ec;border:1px solid #f5b08a;border-radius:8px;overflow-wrap:anywhere;text-align:left}
       .chain, .chain ol {list-style:none;margin:8px 0;padding:0}
       .chain ol {margin:0}

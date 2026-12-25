@@ -435,7 +435,7 @@ def test_focus_save_and_preview_do_not_read_what_arrives(tmp_path, browser):  # 
         with page.expect_response("**/save"):
             page.click("#save")
         settled()
-        with page.expect_response("**/verify"):
+        with page.expect_response("**/flow"):
             page.click("#verify")
         settled()
         assert not asked

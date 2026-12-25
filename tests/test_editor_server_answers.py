@@ -98,9 +98,9 @@ def test_the_preview_names_the_card_of_a_failed_step(tmp_path, browser, lang):  
     )
     with editor(tmp_path, browser, lang) as page:
         page.click("#verify")
-        said = page.locator("#previewErrors .error").first
+        said = page.locator("#previewErrors")
         said.wait_for()
-        assert said.inner_text().startswith("Paid ones: "), said.inner_text()
+        assert " · Paid ones · " in said.inner_text(), said.inner_text()
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])

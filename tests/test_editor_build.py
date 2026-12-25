@@ -6,7 +6,7 @@ import pytest
 
 from icebrewer import i18n
 from editor_core import (  # noqa: F401  (browser is a fixture)
-    add_step, browser, card, chosen, editor, kept, keys, open_step, page_job, preview_says, saved, step, undo, view,
+    add_step, browser, card, chosen, editor, kept, keys, open_step, page_job, saved, step, undo, view,
 )
 
 
@@ -59,7 +59,8 @@ def test_card_follows_a_change_made_by_click(tmp_path, browser):  # noqa: F811
 
 # Where the line starts which has no button for adding a step on it.
 BARE_LINES = """() => [...document.querySelectorAll('#sv .eg')]
-  .filter(line => !line.querySelector('.pl'))
+  .filter(line => !document.querySelector(
+    `#sv .pl[data-p="${line.querySelector('.hit').dataset.i}"]`))
   .map(line => {
     const path = line.querySelector('.hit');
     const at = path.getPointAtLength(0).matrixTransform(path.getScreenCTM());
@@ -271,21 +272,12 @@ def test_one_name_per_type(tmp_path, browser, lang):  # noqa: F811
         (["bool", "boolean"], "typeBool"),
     ]
     # A preview's answer whose table has a column of every spelling.
-    schema = {name: name for spelled, _ in spellings for name in spelled}
-    answer = dict(
-        ok=True,
-        errors=[],
-        targets={"t": dict(table="qa.out", schema=schema, preview=[], current=0,
-                           incoming=0, after=0, checks=[])},
-        results={},
-        steps={},
-        run_date=None,
-    )
+    columns = [dict(name=name, type=name) for spelled, _ in spellings for name in spelled]
+    rows = dict(total=0, whole=True, columns=columns, rows=[])
     with editor(tmp_path, browser, lang) as page:
-        page.route("**/verify", lambda sent: sent.fulfill(json=answer))
+        page.route("**/flow_rows", lambda sent: sent.fulfill(json=rows))
         page.click("#verify")
-        page.locator("#targets summary").first.click()
-        shown = page.locator("#targets th small")
+        shown = page.locator("#report .pvRows th small")
         shown.first.wait_for()
         assert shown.all_inner_texts() == [
             t[key] for spelled, key in spellings for _ in spelled
@@ -309,10 +301,10 @@ def test_duplicate_keys_offer_the_step_that_removes_them(tmp_path, browser, lang
 def test_another_refusal_offers_no_deduplicate(tmp_path, browser):  # noqa: F811
     project(tmp_path, '  big: {from: orders, filter: "amount > 0"}\n', "  qa.out: {from: big, mode: overwrite}\n")
     with editor(tmp_path, browser, "en") as page:
-        page.route("**/verify", lambda sent: sent.fulfill(json=dict(ok=False, error="big: refused")))
+        page.route("**/flow", lambda sent: sent.fulfill(json=dict(error="big: refused")))
         page.click("#verify")
-        page.locator("#alert").get_by_text("refused").wait_for()
-        assert not page.locator("#alert .dupAdd").count()
+        page.locator("#report .error").get_by_text("refused").wait_for()
+        assert not page.locator(".dupAdd").count()
 
 
 def test_error_names_the_step_not_its_line(tmp_path, browser):  # noqa: F811

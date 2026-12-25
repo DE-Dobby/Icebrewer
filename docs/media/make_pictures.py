@@ -285,7 +285,7 @@ def video(screen):
     screen.step("Add region")
     add(2.5)
     screen.open()
-    screen.button("Preview")
+    screen.button("Preview", screen.page.locator(".top"))
     screen.settle(2000)
     add(3.5)
     screen.button("Close", screen.page.locator("dialog[open]"))

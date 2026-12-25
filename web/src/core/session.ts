@@ -13,12 +13,15 @@ import {
   applyResults, canResume, rawNote, recovery, resumeReason, statusText,
 } from "./outcome.ts";
 import type { Edge } from "./types.ts";
+import { frameCheck } from "./checks.ts";
 import { drop, read, write } from "./kept-in-browser.ts";
 
 /** What only the page can do. Set by editor/page.ts. */
 export const page = {
   /** Show the first unfinished setting; true when there is one. */
   focusMissing: (): boolean => false,
+  /** The same for the run date alone, without which no step can be calculated. */
+  focusDate: (): boolean => false,
   /** The date the next request runs for, and the run date dialog's choice. */
   runDateFor: (_op: string): string | null => null,
   shown: (_d: any, _op: string) => {},
@@ -105,7 +108,8 @@ function draftState() {
     ...(sourceLacks ? { without: sourceLacks } : {}),
     ...(runDate || savedRunDate ? { run_date: runDate } : {}),
     automatic: Object.entries(N).filter(([, n]) => n.autoRaw || n.suggestId).map(([k, n]) => [k, !!n.autoRaw, !!n.suggestId]),
-    pendingInsert: Object.entries(N).filter(([, n]) => n.insert).map(([key, n]) => [key, n.insert]) };
+    pendingInsert: Object.entries(N).filter(([, n]) => n.insert).map(([key, n]) => [key, n.insert]),
+    ...(Object.values(N).some((n) => n.placing) && { placing: Object.entries(N).filter(([, n]) => n.placing).map(([key, n]) => [key, n.placing]) }) };
 }
 export function unconfirmed() {
   // With nothing edited, a draft which is another's now cannot be removed: it holds nobody here.
@@ -553,7 +557,6 @@ async function pollProgress() {
       name === "duration" && typeof value === "number" ? Math.floor(value) : value);
     if (lastProgress === key) return;
     if (run?.status === "running") {
-      state.previewGraph = null;
       state.notice = "";
       if (!state.liveRun) returnFocus = page.rememberField();
       state.liveRun = run;
@@ -577,7 +580,6 @@ async function pollProgress() {
         const d = await post("open", { job: state.job });
         if (poll.signal.aborted || graph !== graphKey() || d.runs?.[0]?.run_id !== run.run_id || d.runs[0].status !== run.status) return;
         state.runs = d.runs;
-        state.previewGraph = null;
         state.notice = "";
         applyResults(d, "open", true);
         state.alert = "";
@@ -615,7 +617,7 @@ export function clearResults() {
     if (n.error) n.previousError = n.error;
     for (const key of ["record", "v", "r", "h", "error", "sn", "cur"]) delete n[key];
   }
-  if (!state.previewGraph) state.notice = "";
+  state.notice = "";
 }
 
 // ---- actions ----
@@ -628,7 +630,7 @@ export function namedStep(error: string): { key?: string; error: string } {
   return { key: at[1], error: name + error.slice(at[0].length) };
 }
 
-/** A request of the user: open, save, run, verify or rollback. */
+/** A request of the user: open, save, run or rollback. */
 export async function action(op: string, payload: any = {}) {
   const after = page.acting(op);
   try { await perform(op, payload); }
@@ -636,11 +638,13 @@ export async function action(op: string, payload: any = {}) {
 }
 async function perform(op: string, payload: any) {
   const restore = op === "save" ? page.rememberField() : null;
-  if (!state.busy && ["save", "verify", "run"].includes(op)) {
+  if (!state.busy && ["save", "run"].includes(op)) {
     const unfinished = Object.keys(state.N).find((k) => state.N[k].insert);
     if (unfinished) {
       selectStep(unfinished, true);
-      state.alert = t("finishInsert");
+      // A value to correct is said first, as for a step which is in place.
+      const { bad, missing } = frameCheck(unfinished);
+      state.alert = bad?.message || missing.find((f) => f.message)?.message || t("finishInsert");
       redraw();
       return;
     }
@@ -657,7 +661,7 @@ async function perform(op: string, payload: any) {
       redraw();
       return;
     }
-    if (op !== "verify" && state.revision !== requested) {
+    if (state.revision !== requested) {
       state.alert ||= t("fileChanged");
       redraw();
       return;
@@ -697,11 +701,10 @@ async function perform(op: string, payload: any) {
   scheduleProgress(state.localRun ? 100 : 0);
   state.pick = null;
   state.alert = state.alertTitle = "";
-  // Only a run takes the header: what it last said stays through a save or a preview.
+  // Only a run takes the header: what it last said stays through a save.
   if (op === "run") state.msg = t("running");
   state.inert = true;
   if (state.localRun) {
-    state.previewGraph = null;
     state.notice = "";
     state.liveRun = { starting: true, steps: {} };
     state.liveMatched = false;
@@ -760,7 +763,6 @@ async function perform(op: string, payload: any) {
     }
     if (d.duplicate !== undefined) state.alert = d.error;
     if (!d.steps) {
-      if (op === "verify" && (payload.against || payload.tolerance)) state.report = { failed: d.error };
       const { key, error } = namedStep(d.error);
       if (key) { state.sel = key; state.es = null; d.error = error; }
       state.alert ||= d.error;
@@ -786,11 +788,8 @@ async function perform(op: string, payload: any) {
       if (d.draft_warning) { draftError = t("draftCleanup"); draftNotice(); }
     }
     if (["open", "run", "save"].includes(op)) file.savedSteps = d.steps;
-    if (op != "verify") {
-      state.runs = d.runs || [];
-      state.previewGraph = null;
-      state.notice = "";
-    }
+    state.runs = d.runs || [];
+    state.notice = "";
     let diskUndo: string | undefined;
     if (op == "open") {
       state.connections = d.connections || [];
@@ -822,6 +821,7 @@ async function perform(op: string, payload: any) {
           state.runDate = draft.run_date ?? null;
           for (const [key, autoRaw, suggestId] of draft.automatic || []) if (Object.hasOwn(state.N, key)) Object.assign(state.N[key], { autoRaw, suggestId });
           for (const [key, edge] of draft.pendingInsert || []) if (state.N[key]) state.N[key].insert = edge as any;
+          for (const [key, placing] of draft.placing || []) if (state.N[key]) state.N[key].placing = placing;
           keptGraph = graphKey();
         } catch {
           state.N = diskNodes;
@@ -855,7 +855,7 @@ async function perform(op: string, payload: any) {
         if (diskUndo) history.previous.push(diskUndo);
       }
       history.present = configuration();
-      state.removed = false;
+      state.removed = "";
     }
     if (d.no_new_files)
       state.notice = d.last_load
@@ -868,15 +868,8 @@ async function perform(op: string, payload: any) {
     if (op === "open" && !payload.refresh && !d.counts_version) state.sel = Object.keys(state.N).find((k) => state.S[k] === "failed") ?? state.sel;
     if (op === "run") {
       const notes = [...(d.skip_notes || []), ...Object.values(d.results).map(rawNote).filter(Boolean)];
+      if (d.version_kept === false) notes.push(t("versionNotKept"));
       if (notes.length) state.notice = notes.join(" · ");
-    }
-    if (op == "verify") {
-      state.previewGraph = graphKey();
-      const bad = !d.ok || !!d.errors?.length;
-      state.notice = d.ok ? (state.review ? t("fileReloaded") + " " : "") + t(bad ? "previewFailed" : "notLoaded") : "";
-      state.report = d;
-      state.msg = d.ok ? t("preview") : "";
-      return;
     }
     if (op == "run" || op == "rollback") state.tab = "main";
     if (d.downstream_failed) {
@@ -977,20 +970,18 @@ export function startSession() {
   on("edited", () => {
     queueDraft();
     clearResults();
-    state.removed = false;
+    state.removed = "";
     if (state.review) showTargets();
-    // The counts on the screen were made of another graph.
-    if (state.previewGraph && state.notice && graphKey() !== state.previewGraph) state.notice = t("stale");
   });
-  on("removed", () => {
-    state.removed = true;
+  on("removed", (said: string) => {
+    state.removed = said;
     clearTimeout(removedTimer);
-    removedTimer = setTimeout(() => { state.removed = false; redraw(); }, 6000);
+    removedTimer = setTimeout(() => { state.removed = ""; redraw(); }, 6000);
     redraw();
   });
   on("amended", queueDraft);
   on("undone", () => {
-    state.removed = false;
+    state.removed = "";
     if (state.review) showTargets();
     clearResults();
     queueDraft();

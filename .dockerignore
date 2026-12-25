@@ -70,6 +70,8 @@
 !icebrewer/export.py
 !icebrewer/files.py
 !icebrewer/formats.py
+!icebrewer/flow.py
+!icebrewer/head.py
 !icebrewer/fonts.html
 !icebrewer/fonts/*.woff2
 !icebrewer/fonts/LICENSE.txt
@@ -80,6 +82,7 @@
 !icebrewer/header.html
 !icebrewer/integrity.py
 !icebrewer/jobs.html
+!icebrewer/job_versions.py
 !icebrewer/jobs.py
 !icebrewer/ko.json
 !icebrewer/lineage.py

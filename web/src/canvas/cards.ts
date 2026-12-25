@@ -5,6 +5,8 @@ import { fill, t } from "../core/i18n.ts";
 import { phaseLabel, rowCount, statusText, wasWritten } from "../core/outcome.ts";
 import { num } from "../core/values.ts";
 
+import type { Mark } from "./marks.ts";
+
 export type Band = "co" | "tr" | "sv";
 
 export interface CardStep {
@@ -162,7 +164,6 @@ export interface CardInput {
   /** Names of steps by key, for what a card says of another step. */
   nameOf: (key: string) => string | undefined;
   words: CardWords;
-  previewed: boolean;
   written: boolean;
   /** A run started here which has not told about itself yet. */
   starting: boolean;
@@ -171,6 +172,7 @@ export interface CardInput {
   /** What is left to set, as a sentence, else empty. */
   unfinished: string;
   changed: boolean;
+  mark?: Mark;
 }
 
 export interface CardView {
@@ -186,6 +188,8 @@ export interface CardView {
   kind: string;
   detail: string;
   status: string;
+  /** The tone of the mark which the status is. */
+  tone?: Mark["tone"];
   unfinished: boolean;
   changed: boolean;
   input: boolean;
@@ -224,9 +228,9 @@ export function cardView(c: CardInput): CardView {
     : state === "already" ? t("stepAlreadyDone")
     : state === "no_new_files" ? t("noNewFiles")
     : "";
-  let drawing = station(band, step.t, state === "ok" && step.t === "load" && !c.previewed && c.written ? "written" : state);
+  let drawing = station(band, step.t, state === "ok" && step.t === "load" && c.written ? "written" : state);
   let unfinished = false;
-  let runPhase: string | undefined;
+  let runPhase: string | undefined, mark: Mark | undefined;
 
   const without = (names: string[]) => classes.filter((name) => !names.includes(name));
   if (live && !starting) {
@@ -237,7 +241,7 @@ export function cardView(c: CardInput): CardView {
     if (["failed", "blocked", "already"].includes(now)) classes.push(now);
     if (s?.status === "running") classes.push("running");
     if (s?.status === "waiting") classes.push("waiting");
-    const shown = now === "ok" && step.t === "load" && !c.previewed && wasWritten(s) ? "written" : now;
+    const shown = now === "ok" && step.t === "load" && wasWritten(s) ? "written" : now;
     drawing = station(band, step.t, shown);
     if (account?.warnings?.length) full = step.n;
     warned = false;
@@ -268,14 +272,16 @@ export function cardView(c: CardInput): CardView {
   } else {
     unfinished = !!c.unfinished && state !== "failed";
     if (unfinished) status = "! " + c.unfinished;
+    else if (c.mark && state !== "failed") mark = c.mark;
+    if (mark) status = mark.text;
   }
   const changed = !unfinished && c.changed;
   if (!live && !starting)
-    label = [label, unfinished ? c.unfinished : "", changed ? t("changedMark") : ""].filter(Boolean).join(" · ");
+    label = [label, unfinished ? c.unfinished : "", mark ? mark.label ?? mark.text : "", changed ? t("changedMark") : ""].filter(Boolean).join(" · ");
 
   return {
     key,
-    className: ["n", band, ...classes.filter(Boolean), ...(warned ? ["warned"] : [])].join(" "),
+    className: ["n", band, ...classes.filter(Boolean), ...(warned ? ["warned"] : []), ...(mark ? ["marked"] : [])].join(" "),
     title,
     label,
     full,
@@ -286,6 +292,7 @@ export function cardView(c: CardInput): CardView {
     kind: info.kind,
     detail: info.detail,
     status,
+    tone: mark?.tone,
     unfinished,
     changed,
     input: c.takesInput,

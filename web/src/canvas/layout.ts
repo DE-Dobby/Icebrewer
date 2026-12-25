@@ -71,6 +71,27 @@ export function route(
   return [curve(x, y, X, Y), (x + X) / 2, middle];
 }
 
+/** Where a line's buttons stand: beside it, clear of the cards and of the line itself. */
+export function toolSpot([d, x, middle]: [string, number, number], a: Point, b: Point, all: Point[], rowScale: number) {
+  const LONG = 54, R = 12;
+  const clear = (y: number, side: number) => all.every((n) => {
+    const top = viewY(n.y, rowScale), near = side > 0 ? x + 6 : x - LONG;
+    return y + R <= top || y - R >= top + H || near + LONG - 6 <= n.x || near >= n.x + W;
+  });
+  const start = viewY(a.y, rowScale) + H + 18, end = viewY(b.y, rowScale) - 18;
+  // Only a line in its lane goes straight, and has the same place at every height.
+  const heights = [middle, ...(d.includes(" V") ? all.flatMap((n) => [viewY(n.y, rowScale) - 18, viewY(n.y, rowScale) + H + 18]) : [])]
+    .filter((y, i) => !i || (y >= start && y <= end));
+  for (const y of heights) for (const side of [1, -1] as const) if (clear(y, side)) return { x, y, side };
+  return { x, y: middle, side: 1 as const };
+}
+
+/** The step whose input dot is within reach of the pointer. */
+export function nearInput<T extends Point>(at: Point, spots: T[], rowScale: number, reach: number): T | undefined {
+  const far = (s: T) => Math.hypot(at.x - s.x - W / 2, at.y - viewY(s.y, rowScale));
+  return spots.filter((s) => far(s) <= reach).sort((s, u) => far(s) - far(u))[0];
+}
+
 /** Line width by the row count shown on the card. */
 export function lineWidth(rows: string | undefined): number {
   const n = +String(rows || "").replace(/\D/g, "");

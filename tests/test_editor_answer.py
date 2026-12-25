@@ -185,15 +185,16 @@ def test_make_a_check_again_after_a_preview_came_between(tmp_path, browser):  # 
         made, previews = [], []
         page.route("**/kept_list", lambda route: route.fulfill(json=listed))
         page.route("**/eval", lambda route: made.append(route))
-        page.route("**/verify", lambda route: previews.append(route))
+        page.route("**/flow", lambda route: previews.append(route))
         open_search(page)
         button = page.locator("#keptMake")
         with page.expect_request("**/eval"):
             button.click()
-        with page.expect_request("**/verify"):
+        with page.expect_request("**/flow"):
             page.click("#verify")
         made[0].fulfill(json={"found": 1})
         previews[0].fulfill(json={"error": "no"})
+        page.locator("#report .error").wait_for()
         page.click("#closeReport")
         page.locator("#keptMake:not([aria-disabled])").wait_for(timeout=10000)
         with page.expect_request("**/eval"):

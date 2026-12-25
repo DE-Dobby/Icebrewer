@@ -3,6 +3,7 @@
 import pytest
 
 from icebrewer import i18n
+from editor_core import preview
 from test_editor_menus import browser, editor  # noqa: F401
 from test_editor_run_date import dated_job, run
 
@@ -34,11 +35,6 @@ def run_now(page):
     page.locator("#go:enabled").wait_for()
 
 
-def preview(page):
-    page.click("#verify")
-    page.locator("#report[open]").wait_for()
-
-
 def history(page):
     page.click("#more")
     page.click("#logs")
@@ -62,14 +58,17 @@ def test_preview_says_a_file_was_already_loaded(
     with editor(tmp_path, browser, lang) as page:
         run_now(page)
         preview(page)
-        assert page.inner_text("#previewRepeated") == t["previewRepeated"]
+        said = page.locator("#previewErrors")
+        assert "id" in said.inner_text()
+        assert t["previewRepeated"] not in said.inner_text()
+        page.click("#flowNext")
+        assert t["previewRepeated"] in said.inner_text()
         page.click("#closeReport")
-        assert t["previewFailedStep"] + " · " in page.inner_text(".app")
         # Other rows that repeat a loaded key are not the same file.
         (tmp_path / "a.csv").write_text("id\n1\n3\n")
         preview(page)
-        assert page.locator("#previewErrors p").count()
-        assert page.locator("#previewRepeated").is_hidden()
+        assert said.count() and not page.locator("#flowNext").count()
+        assert t["previewRepeated"] not in page.inner_text("#report")
 
 
 @LANGS
@@ -114,7 +113,7 @@ def test_history_preview_uses_that_runs_date(
     with editor(tmp_path, browser, lang) as page:
         run(page, days[2])
         history(page)
-        with page.expect_request("**/verify") as asked:
+        with page.expect_request("**/flow") as asked:
             page.locator("#logbody .examples button").first.click()
         assert asked.value.post_data_json["date"] == str(days[2])
         page.locator("#report[open]").wait_for()
@@ -129,15 +128,16 @@ def test_preview_does_not_repeat_the_day_table(
     t = i18n.strings(lang)
     with editor(tmp_path, browser, lang) as page:
         preview(page)
-        assert page.locator("#targets .rdDays").count()
-        assert not page.locator("#targets .stats").count()
-        assert t["input"] + " · " not in page.inner_text("#targets")
+        does = page.inner_text("#report .does")
+        assert does.count(str(days[0])) == 1
+        assert t["flowNewTable"].split("{")[0] not in does
     # Without a day table the numbers stay.
     project(tmp_path, APPEND, "id\n1\n2\n")
     with editor(tmp_path, browser, lang) as page:
         preview(page)
-        assert page.locator("#targets .stats").count()
-        assert t["input"] + " · " in page.inner_text("#targets")
+        assert t["flowNewTable"].split("{")[0] in page.inner_text("#report .does")
+        page.click("#report [data-view=about]")
+        assert t["incoming"] in page.inner_text("#report .stats")
 
 
 @LANGS

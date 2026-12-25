@@ -9,7 +9,7 @@ import { duplicateRule as duplicateRuleOf } from "../core/model";
 import { fill, t } from "../core/i18n";
 import { kindText } from "../core/kinds";
 import { page } from "../core/session";
-import { checkpoint, configuration, endTyping, on, redraw, selectStep, state, subscribe } from "../core/store";
+import { amendEdit, checkpoint, configuration, endTyping, on, redraw, selectStep, state, subscribe } from "../core/store";
 import { composing, num, parseData } from "../core/values";
 import type { Step } from "../core/types";
 import { guard, shut } from "./menu";
@@ -353,6 +353,10 @@ async function finish() {
     if (frame !== s || s.node.insert) return;
   }
   const key = state.sel;
+  if (state.N[key!].placing) {
+    delete state.N[key!].placing;
+    amendEdit();
+  }
   frame = null;
   state.tab = "main";
   applied.hidden = true;

@@ -41,7 +41,6 @@ export interface OverviewInput {
   inspected: string | null;
   search: string;
   narrow: boolean;
-  previewed: boolean;
   written: (key: string) => boolean;
   starting: boolean;
   live?: { matched: boolean; steps: Record<string, Progress & { title?: string }> };
@@ -106,7 +105,7 @@ export function overview(o: OverviewInput) {
     const published =
       progress && (progress.committed != null || [progress.added, progress.updated, progress.deleted].some((n) => (n ?? 0) > 0));
     const written =
-      state === "ok" && step.t === "load" && !o.previewed && (o.live ? !!published : !o.starting && o.written(k));
+      state === "ok" && step.t === "load" && (o.live ? !!published : !o.starting && o.written(k));
     return station(o.bandOf(k), step.t, written ? "written" : state);
   };
   const chosen = o.live ? o.inspected : o.selected;

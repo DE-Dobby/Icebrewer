@@ -62,7 +62,7 @@ def test_open_says_why_and_nothing_writes(tmp_path, name):
     assert not isinstance(caught.value, Changed)
     korean = i18n.translate_error(str(caught.value), "ko")
     assert korean != str(caught.value) or name == "wrong.yaml"
-    for action in ("revision", "save", "run", "verify", "rollback"):
+    for action in ("revision", "save", "run", "flow", "rollback"):
         with pytest.raises(Changed):
             ask(root, action, name, steps={}, replace=True, revision="")
     assert before is None or path.read_bytes() == before
@@ -73,7 +73,7 @@ def test_a_missing_file_is_gone_and_only_keeping_edits_writes_it(tmp_path, name)
     opened = ask(tmp_path, "open", name)
     assert opened["gone"] == name and not opened["registered"]
     assert ask(tmp_path, "revision", name)["revision"] == opened["revision"]
-    for action in ("run", "save", "verify"):
+    for action in ("run", "save", "flow"):
         with pytest.raises(Changed):
             ask(tmp_path, action, name, steps={}, revision=opened["revision"])
     assert not (tmp_path / name).exists()

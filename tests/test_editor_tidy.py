@@ -128,6 +128,9 @@ def test_from_the_menu_by_keyboard_to_saved_yaml(tmp_path, browser, lang):  # no
         assert t["tidyDuplicate"] in page.inner_text("#alert")
         assert "tidy" not in saved(tmp_path)
         field(page, "back:qty").click()
+        # It stands before the next step, and takes that place when finished.
+        page.click("#stepFinish")
+        page.locator("#stepFinish").wait_for(state="hidden")
         page.click("#save")
         for _ in range(100):
             if key in saved(tmp_path):

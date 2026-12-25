@@ -6,15 +6,18 @@ import { registerPlace } from "../editor/registry.ts";
 import { useEditor } from "../editor/useEditor.ts";
 import { bandOf as storeBand, kindText, type Band as Band3 } from "../core/kinds.ts";
 import { columnsFrom, pairRows } from "../core/model.ts";
-import { B1 } from "../core/graph.ts";
+import { B1, leadsTo } from "../core/graph.ts";
+import { fill, t } from "../core/i18n.ts";
+import { addAfter, below, placeTitle } from "../core/places.ts";
 import { changedSteps } from "../core/changed.ts";
 import { frameCheck, frameLeft } from "../core/checks.ts";
-import { add, choose, edit, link, on, opens, redraw, selectLine, selectStep, state } from "../core/store.ts";
+import { add, choose, edit, link, on, opens, redraw, remove, selectLine, selectStep, state } from "../core/store.ts";
 import { composing } from "../core/values.ts";
 import { guard, menuOpen, shut, stepMenu } from "../editor/menu.ts";
 import type { Kind } from "../core/types.ts";
 import type { Band } from "./cards.ts";
 import { Cards, Icons, SwitchView } from "./Canvas.tsx";
+import { marksOf } from "./marks.ts";
 import type { CanvasActions, CanvasModel } from "./model.ts";
 import { drawnSignature, outside, view } from "./state.ts";
 import { condWords, joinedWords, loadWords, tidyWords, warningText } from "./words.ts";
@@ -30,10 +33,10 @@ function stepName(k: string) {
 
 /** A dropped canvas menu: the canvas moved under it. */
 let opened: { left: number; top: number } | null = null;
-function openMenu(opener: Element, x: number, y: number, bands: Band3[], chosen: (kind: Kind) => void) {
+function openMenu(opener: Element, x: number, y: number, bands: Band3[], chosen: (kind: Kind) => void, place?: string) {
   const vw = view.elements!.vw;
   opened = { left: vw.scrollLeft, top: vw.scrollTop };
-  stepMenu(x, y, bands, chosen, opener as HTMLElement);
+  stepMenu(x, y, bands, chosen, opener as HTMLElement, place);
 }
 
 /** The old page's new cards and lines carried no lineage marks. */
@@ -54,13 +57,13 @@ function model(): CanvasModel {
     opened: !!state.baseline || state.unopened,
     live: state.liveRun ? { matched: state.liveMatched, steps: state.liveRun.steps, starting: !!state.liveRun.starting } : null,
     inspected: state.inspectLive,
-    previewed: state.previewGraph !== null,
     written: (k) => state.written.has(k),
     unfinished: (k) => {
       const check = frameCheck(k);
       return check.count ? frameLeft(check) : "";
     },
     changed: (k) => !!changed?.has(k),
+    marks: marksOf(state),
     words: {
       kind: (type) => kindText(type as Kind)[1],
       filter: condWords,
@@ -82,9 +85,6 @@ function model(): CanvasModel {
   return { ...shown, drawn, lineage: outside.lineage };
 }
 
-/** Where a step chosen from a menu goes, and what leads to it. */
-const below = (key: string) => Math.max(B1 + 16, state.N[key].y + 120);
-
 const actions: CanvasActions = {
   choose: (k) => {
     choose(k);
@@ -101,6 +101,11 @@ const actions: CanvasActions = {
     state.sel = null;
     selectLine(i);
   },
+  cut: (i) => {
+    if (state.busy || state.liveRun) return;
+    state.es = i;
+    remove();
+  },
   move: (k, x, y) => {
     const n = state.N[k];
     n.x = x;
@@ -112,7 +117,7 @@ const actions: CanvasActions = {
   next: (k, x, y, opener, at) =>
     // A check only guards a load, so nothing else is offered after it.
     openMenu(opener, x, y, state.N[k].t === "chk" ? ["serve"] : ["transform", "serve"], (kind) =>
-      add(kind as Kind, at ? at[0] : state.N[k].x, at ? at[1] : below(k), k),
+      addAfter(kind, at ? at[0] : state.N[k].x, at ? at[1] : below(k), k), placeTitle(k),
     ),
   between: (i, x, y, opener) =>
     openMenu(opener, x, y, ["transform"], (kind) => {
@@ -120,15 +125,19 @@ const actions: CanvasActions = {
       add(kind as Kind, state.N[a].x, below(a), a, { a, b, i });
     }),
   addInBand: (to, left, button) => {
-    const create = (kind: string) => {
+    const after = (kind: Kind) => {
       const sel = state.sel;
-      const from =
-        sel && kindText(kind as Kind)[3] && state.N[sel].t !== "load" && (state.N[sel].t !== "chk" || kind === "load") ? sel : undefined;
-      add(kind as Kind, left(), to === "tr" ? B1 + 16 : 0, from);
+      return sel && kindText(kind)[3] && state.N[sel].t !== "load" && (state.N[sel].t !== "chk" || kind === "load") ? sel : undefined;
+    };
+    const line = state.es === null ? undefined : state.E[state.es], on = line && state.N[line[0]].t !== "chk" ? line : undefined;
+    const create = (kind: Kind) => {
+      if (on && to === "tr") return add(kind, state.N[on[0]].x, below(on[0]), on[0], { a: on[0], b: on[1], i: state.E.indexOf(on) });
+      addAfter(kind, left(), to === "tr" ? B1 + 16 : 0, after(kind));
     };
     if (to !== "sv") {
       const r = button.getBoundingClientRect();
-      return openMenu(button, r.right + 8, r.top, [to === "co" ? "collect" : "transform"], create);
+      const place = to === "co" ? "" : on ? fill(t("placeBefore"), { name: leadsTo(state, on[1]) }) : placeTitle(after("filt"));
+      return openMenu(button, r.right + 8, r.top, [to === "co" ? "collect" : "transform"], create, place);
     }
     guard.run(() => {
       shut();

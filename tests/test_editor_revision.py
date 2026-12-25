@@ -18,7 +18,7 @@ serve:
     return p
 
 
-@pytest.mark.parametrize("op", ["save", "run", "verify", "rollback", "lineage"])
+@pytest.mark.parametrize("op", ["save", "run", "flow", "rollback", "lineage"])
 def test_missing_or_old_revision(path, op):
     opened = server.request(path, "open", {})
     with pytest.raises(Changed):

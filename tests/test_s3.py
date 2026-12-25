@@ -96,6 +96,10 @@ def bucket(tmp_path, monkeypatch):
                 return self.reply(
                     b"<Error><Code>PreconditionFailed</Code></Error>", 412
                 )
+            if self.command == "GET" and (span := self.headers.get("Range")):
+                first, last = map(int, span.removeprefix("bytes=").split("-"))
+                calls[-1] += (last - first + 1,)
+                return self.reply(data[first : last + 1], 206, etag)
             return self.reply(data, tag=etag)
 
         do_HEAD = do_GET
@@ -355,3 +359,31 @@ def test_wrong_credentials_are_refused_alike(bucket, name):
     for key in ("one.csv", "*.csv"):
         with pytest.raises(ValueError, match="S3 access denied"):
             s3.objects(f"s3://{name}/{key}")
+
+
+def test_only_the_start_of_a_large_object_is_fetched(bucket, tmp_path, monkeypatch):
+    from icebrewer import head
+
+    objects, calls = bucket
+    monkeypatch.setattr(s3, "PART", 1000)
+    monkeypatch.setattr(head, "SAMPLE", 500)
+    text = b"id,name\n" + b"".join(b"%d,name %d\n" % (i, i) for i in range(20_000))
+    objects["a.csv"] = (text, '"a"')
+    step = dict(type="file", path="s3://orders/a.csv")
+    assert head.read(step, tmp_path, 10)["id"].to_pylist() == list(range(10))
+    # The buffer hands a large read through, so ask for no more than it holds.
+    fetched = [call[2] for call in calls if len(call) == 3]
+    assert fetched and sum(fetched) <= head.BLOCK
+
+    item = s3.objects("s3://orders/a.csv")[0]
+    objects["a.csv"] = (text, '"b"')
+    with pytest.raises(ValueError, match="changed while reading"):
+        head.parse(item, 10)
+
+    out = io.BytesIO()
+    pq.write_table(pa.table({"id": range(200_000)}), out, row_group_size=20_000)
+    objects["a.parquet"] = (out.getvalue(), '"p"')
+    calls.clear()
+    step = dict(type="file", path="s3://orders/a.parquet")
+    assert head.read(step, tmp_path, 10)["id"].to_pylist() == list(range(10))
+    assert sum(c[2] for c in calls if len(c) == 3) < len(out.getvalue()) / 2

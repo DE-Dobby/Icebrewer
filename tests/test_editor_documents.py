@@ -93,6 +93,8 @@ def test_the_documents_of_a_table(tmp_path, browser, lang, width):  # noqa: F811
         # A preview says what the next run would do.
         (tmp_path / "docs/later.md").write_text("Added after the run.")
         page.locator("#verify").click()
+        page.locator("#flowAll").click()
+        page.locator("#report [data-view=documents]").click()
         preview = page.locator("#report .docCard")
         preview.wait_for()
         assert preview.locator("h3").inner_text() == t["docTitle"].format(total=14)

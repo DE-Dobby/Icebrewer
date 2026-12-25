@@ -84,6 +84,9 @@ Docker 이미지를 삭제해도 마운트한 호스트 폴더는 남아요. 두
 - 편집기의 임시 저장 파일은 이미 Git에서 제외한 `.icebrewer/` 폴더 안의
   `.icebrewer/drafts/`에 있어요. Docker에 연결한 프로젝트도 옮기거나 백업할 때
   이 폴더를 함께 보관하면 작성 중인 내용을 유지할 수 있어요.
+- 실행한 작업의 내용은 `.icebrewer/versions/`에 내용마다 YAML 파일 하나로 남아요.
+  `password:`나 `token:` 같은 이름이 있는 작업은 보관하지 않아요. 폴더에 쓸 수 없어도
+  실행은 계속하고 경고만 보여줘요. 여기 있는 파일을 지워도 다른 기능에는 영향이 없어요.
 - 각 YAML 파일이 있는 폴더의 `.icebrewer/<파일명>.positions.json`에 저장한 편집기 배치 정보.
   예를 들어 `.icebrewer/orders.yaml.positions.json`이에요.
 - `~/.cache/icebrewer/<revision>/`에 저장한 `model.onnx`와 `tokenizer.json`.

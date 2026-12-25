@@ -33,7 +33,6 @@ const input = (more: Partial<CardInput> = {}): CardInput => ({
   inputs: [],
   nameOf: (k) => k,
   words,
-  previewed: false,
   written: false,
   starting: false,
   unfinished: "",

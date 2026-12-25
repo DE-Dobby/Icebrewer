@@ -5,9 +5,9 @@ import { flushSync } from "react-dom";
 import { fill, t } from "../core/i18n.ts";
 import { Card, type CardHandlers } from "./Card.tsx";
 import { cardDetail, cardView, station, stepReady, type Band } from "./cards.ts";
-import { curve, dragSpot, graphY, H, B1, W, lineWidth, positionRows, route, viewY, type Spot } from "./layout.ts";
+import { curve, dragSpot, graphY, H, B1, W, lineWidth, nearInput, positionRows, route, toolSpot, viewY, type Spot } from "./layout.ts";
 import { cardMark, edgeMark, markClasses } from "./lineage.ts";
-import { Line, type LineHandlers } from "./Line.tsx";
+import { Line, LineTools, type LineHandlers } from "./Line.tsx";
 import type { CanvasActions, CanvasModel } from "./model.ts";
 import { addLabel, BAND_NAMES, Finder, Strips } from "./Overview.tsx";
 import { findSteps, isLarge, overview } from "./overview.ts";
@@ -41,6 +41,24 @@ const linked = (model: CanvasModel) => {
   return { inputs, outputs };
 };
 
+/** Which line is meant where several lie under the pointer: the closest one. */
+function nearestLine(e: { clientX: number; clientY: number }, view: View) {
+  const hits = document.elementsFromPoint(e.clientX, e.clientY).filter((x) => x.classList.contains("hit")) as SVGPathElement[];
+  if (hits.length < 2) return hits.length ? Number(hits[0].dataset.i) : null;
+  const at = view.point(e);
+  const far = (path: SVGPathElement) => {
+    const length = path.getTotalLength(), steps = Math.max(24, Math.min(200, length / 4));
+    let least = Infinity;
+    for (let i = 0; i <= steps; i++) {
+      const p = path.getPointAtLength((length * i) / steps);
+      least = Math.min(least, Math.hypot(p.x - at.x, p.y - at.y));
+    }
+    return least;
+  };
+  const [first] = hits.map((path) => ({ path, d: far(path) })).sort((a, b) => a.d - b.d);
+  return Number(first.path.dataset.i);
+}
+
 export function Cards({ model, actions, view }: Props) {
   useSyncExternalStore(view.subscribe, view.read);
   const vw = useRef<HTMLDivElement>(null),
@@ -50,18 +68,24 @@ export function Cards({ model, actions, view }: Props) {
   const latest = useRef({ model, actions });
   latest.current = { model, actions };
   const [trail, setTrail] = useState<string>();
+  // The line under the pointer, and the card which a dragged line would join.
+  const [over, setOver] = useState<number | null>(null);
+  const [aim, setAim] = useState<string>();
   const executing = !!model.live || model.localRun;
   const keys = Object.keys(model.steps);
 
   const { spots, b2, spotOf } = spotsOf(model);
   view.spots = spots;
   view.b2 = b2;
-  view.previewed = model.previewed && !executing;
   view.live = executing;
   view.selectedSpot = model.selected ? (spotOf.get(model.selected) ?? null) : null;
 
   // The card handlers, one object for the life of the canvas.
   const drag = useRef<{ key: string; moved: boolean; out: boolean; start: { x: number; y: number }; grip: { x: number; y: number }; el: HTMLElement } | null>(null);
+  /** The card under the pointer, or the one whose input dot is close by. */
+  const cardAt = (e: { clientX: number; clientY: number }) =>
+    document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>(".n")?.dataset.k ??
+    nearInput(view.point(e), (view.spots as (Spot & { key: string })[]).filter((s) => latest.current.model.takesInput(latest.current.model.steps[s.key].t)), view.rowScale, 16 / view.z)?.key;
   const handlers = useMemo<CardHandlers>(
     () => ({
       onClick: (key) => {
@@ -109,6 +133,7 @@ export function Cards({ model, actions, view }: Props) {
         // The release never came here, as when the held card was taken away.
         if (!e.buttons) {
           drag.current = null;
+          setAim(undefined);
           return setTrail(undefined);
         }
         const { model, actions } = latest.current;
@@ -118,7 +143,12 @@ export function Cards({ model, actions, view }: Props) {
           if (!d.out) view.autoFit = false;
         }
         const spot = view.spots.find((s) => (s as Spot & { key: string }).key === d.key)!;
-        if (d.out) return flushSync(() => setTrail(curve(spot.x + W / 2, viewY(spot.y, view.rowScale) + H, p.x, p.y)));
+        if (d.out)
+          return flushSync(() => {
+            const to = d.moved ? cardAt(e) : undefined;
+            setAim(to !== d.key && to && model.takesInput(model.steps[to].t) ? to : undefined);
+            setTrail(curve(spot.x + W / 2, viewY(spot.y, view.rowScale) + H, p.x, p.y));
+          });
         view.elements!.vw.style.overflowX = "auto";
         d.moved = true;
         const to = dragSpot(model.bandOf(model.steps[d.key].t), p, d.grip, view.size(), view.rowScale);
@@ -129,14 +159,15 @@ export function Cards({ model, actions, view }: Props) {
         if (!d) return;
         drag.current = null;
         setTrail(undefined);
+        setAim(undefined);
         const { actions } = latest.current;
         if (d.out) {
-          const target = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>(".n");
+          const target = cardAt(e);
           if (!d.moved) {
             flushSync(actions.redraw);
             return actions.next(d.key, e.clientX + 14, e.clientY - 10, d.el);
           }
-          if (target) actions.link(d.key, target.dataset.k!);
+          if (target) actions.link(d.key, target);
           else {
             const p = view.point(e);
             flushSync(actions.redraw);
@@ -149,6 +180,7 @@ export function Cards({ model, actions, view }: Props) {
       onPointerCancel: () => {
         drag.current = null;
         setTrail(undefined);
+        setAim(undefined);
         latest.current.actions.redraw();
       },
     }),
@@ -156,9 +188,14 @@ export function Cards({ model, actions, view }: Props) {
   );
   const lineHandlers = useMemo<LineHandlers>(
     () => ({
-      choose: (index) => {
-        flushSync(() => latest.current.actions.chooseLine(index));
-        view.elements?.cv.querySelector<SVGElement>(".pl.on")?.focus({ preventScroll: true });
+      choose: (index, e) => {
+        flushSync(() => latest.current.actions.chooseLine(nearestLine(e, view) ?? index));
+        view.elements?.cv.querySelector<SVGElement>(".pl.on,.px.on")?.focus({ preventScroll: true });
+      },
+      over: (index, e) => setOver(index !== null && e ? (nearestLine(e, view) ?? index) : index),
+      cut: (index) => {
+        setOver(null);
+        flushSync(() => latest.current.actions.cut(index));
       },
       insert: (index, x, y, opener) => latest.current.actions.between(index, x, y, opener),
       busy: () => latest.current.model.busy,
@@ -225,6 +262,7 @@ export function Cards({ model, actions, view }: Props) {
   // Cards.
   const { inputs, outputs } = linked(model);
   const nameOf = (k: string) => model.steps[k]?.n;
+  const tied = model.edges[over ?? model.line ?? -1];
   const cards = keys.map((key) => {
     const step = model.steps[key],
       spot = spotOf.get(key)!;
@@ -239,13 +277,13 @@ export function Cards({ model, actions, view }: Props) {
       inputs: inputs.get(key) ?? [],
       nameOf,
       words: model.words,
-      previewed: model.previewed,
       written: model.written(key),
       // Until the run is first heard of, `live` says only that it starts.
       starting: model.localRun && (!model.live || !!model.live.starting),
       live: model.live ?? undefined,
       unfinished: executing ? "" : model.unfinished(key),
       changed: model.changed(key),
+      mark: executing ? undefined : model.marks[key],
     });
     const { key: _, station: drawing, ...rest } = v;
     const mark = cardMark(model.lineage, key);
@@ -260,7 +298,7 @@ export function Cards({ model, actions, view }: Props) {
         drawing={drawing.style}
         left={spot.x}
         top={viewY(spot.y, view.rowScale)}
-        trace={markClasses(mark)}
+        trace={markClasses(mark) + (tied?.includes(key) ? " tied" : "") + (aim === key ? " aim" : "")}
         description={mark.role ? (mark.role === "value" ? t("lineValue") : t("lineInfluence")) : undefined}
         handlers={handlers}
       />
@@ -268,26 +306,42 @@ export function Cards({ model, actions, view }: Props) {
   });
 
   // Lines.
+  const chosen = model.line !== null && model.edges[model.line] ? model.line : null;
+  const tools: React.ReactNode[] = [];
+  let top: React.ReactNode = null;
   const lines = model.edges.map(([a, b], i) => {
     const from = spotOf.get(a)!,
       to = spotOf.get(b)!;
-    const [d, x, y] = route(from, to, spots, view.rowScale, view.size().width);
+    const path = route(from, to, spots, view.rowScale, view.size().width),
+      [d] = path;
     const done = model.live
       ? model.live.matched && stepReady(model.live.steps[a])
       : !model.localRun && model.states[a] === "ok";
+    // A join can take one step twice.
+    const key = a + ">" + b + (model.edges.findIndex((e) => e[0] === a && e[1] === b) === i ? "" : ">" + i);
+    tools.push(
+      <LineTools
+        key={key}
+        index={i}
+        {...toolSpot(path, from, to, spots, view.rowScale)}
+        add={model.steps[a].t !== "chk"}
+        on={chosen === i}
+        over={over === i}
+        label={fill(t("beforeStep"), { name: model.steps[b].n })}
+        cutLabel={fill(t("lineCut"), { before: model.steps[a].n, after: model.steps[b].n })}
+        handlers={lineHandlers}
+      />,
+    );
+    // Over the others, which can cross it.
+    if (chosen === i) top = <path className="e on" d={d} />;
     return (
       <Line
-        key={a + ">" + b}
+        key={key}
         index={i}
         d={d}
-        x={x}
-        y={y}
         width={lineWidth(model.steps[a].r)}
-        className={`e ${done ? "finished" : ""} ${model.line === i ? "on" : ""} ${model.busy && model.states[b] === "run" ? "go" : ""}`}
+        className={`e ${done ? "finished" : ""} ${chosen === i ? "on" : ""} ${over === i ? "over" : ""} ${model.busy && model.states[b] === "run" ? "go" : ""}`}
         trace={markClasses(edgeMark(model.lineage, a, b))}
-        button={model.steps[a].t !== "chk"}
-        on={model.line === i}
-        label={fill(t("beforeStep"), { name: model.steps[b].n })}
         handlers={lineHandlers}
       />
     );
@@ -295,10 +349,10 @@ export function Cards({ model, actions, view }: Props) {
 
   // A line which is taken away or put back takes its button with it. As on the old
   // page, the keyboard stays on the line at the same place. Read while drawing.
-  const held = document.activeElement?.closest<SVGElement>(".pl")?.dataset.p;
+  const held = document.activeElement?.closest<SVGElement>("#sv [data-p]")?.dataset.p;
   useLayoutEffect(() => {
     if (held !== undefined && document.activeElement === document.body)
-      view.elements?.cv.querySelector<SVGElement>(`.pl[data-p="${held}"]`)?.focus({ preventScroll: true });
+      view.elements?.cv.querySelector<SVGElement>(`[data-p="${held}"][tabindex="0"]`)?.focus({ preventScroll: true });
   });
 
   // Band buttons.
@@ -323,6 +377,9 @@ export function Cards({ model, actions, view }: Props) {
         className="vw"
         id="vw"
         ref={vw}
+        onPointerDown={(e) => {
+          if (model.line !== null && !(e.target as Element).closest(".n,.hit,.tools")) actions.chooseLine(null);
+        }}
         onScroll={() => {
           view.place();
           actions.scrolled(vw.current!.scrollLeft, vw.current!.scrollTop);
@@ -332,6 +389,8 @@ export function Cards({ model, actions, view }: Props) {
           <div id="cv" ref={cv}>
             <svg id="sv">
               {lines}
+              {top}
+              {!executing && tools}
               {trail && <path className="e on" style={{ strokeWidth: 2 }} d={trail} />}
             </svg>
             {cards}
@@ -412,7 +471,6 @@ export function Icons({ model, actions, view }: Props) {
           inspected: model.inspected,
           search: view.search,
           narrow: matchMedia("(max-width:600px)").matches,
-          previewed: model.previewed,
           written: model.written,
           starting: model.localRun && !model.live,
           live: model.live ?? undefined,

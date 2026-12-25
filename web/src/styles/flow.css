@@ -1,0 +1,79 @@
+/* The preview window. The rows take what the rest leaves of it. */
+#report{width:min(1560px,calc(100vw - 32px));max-width:none;height:calc(100dvh - 32px);max-height:none;padding:0;overflow:hidden}
+#report[open]{display:flex;flex-direction:column}
+#report .sp{margin-left:auto}
+#report .bt{flex:none;white-space:nowrap}
+.pvHead{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:12px 18px;border-bottom:1px solid var(--ln)}
+.pvHead h2{margin:0;font-size:18px}
+.pvChip{padding:2px 11px;border-radius:20px;background:#eaf5ee;color:#1f6b3e;font-size:13px}
+.pvDate{font-size:13px}.pvDate input{border:1px solid #d5cbc5;border-radius:8px;padding:4px 8px;background:#fff}
+#previewReload{margin:0;padding:8px 18px;background:#fff7e6}
+.pvLine{display:flex;align-items:center;gap:6px 12px;min-height:46px;padding:5px 18px;box-sizing:border-box;background:var(--bg);border-bottom:1px solid var(--ln)}
+.pvLine.caution{background:#fff4e2}.pvLine.bad{background:#fdeef1}
+.pvLine .text{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pvLine .turn{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums}
+.pvLine .bt{padding:4px 11px}
+.pvLine .how{flex:none;max-width:60%;margin-left:auto;display:flex;align-items:center;gap:12px}
+#flowState{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mu);font-size:13px;font-variant-numeric:tabular-nums}
+#flowSaid{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.pvBar{position:absolute;bottom:-2px;left:0;right:0;height:3px;z-index:3;display:flex;background:var(--o2);pointer-events:none}
+.pvBar i{background:var(--o)}
+.pvBar i.now{background:repeating-linear-gradient(90deg,var(--o3) 0 12px,var(--o2) 12px 24px);background-size:24px 100%;animation:pvBar .6s linear infinite}
+@keyframes pvBar{to{background-position:24px 0}}
+.pvBody{flex:1;min-height:0;display:grid;grid-template:minmax(0,1fr)/232px minmax(0,1fr)}
+.pvSteps{overflow:auto;padding:12px 10px;background:#fbf7f4;border-right:1px solid var(--ln)}
+.pvSteps h4{margin:12px 0 4px;padding:0 10px;font-size:12.5px;color:var(--od)}
+.pvSteps>div:first-child h4{margin-top:0}
+.app .pvSteps button,.pvSteps button{display:block;width:100%;box-sizing:border-box;padding:7px 10px;border:0;border-radius:10px;background:none;text-align:left;line-height:1.4;cursor:pointer}
+.pvSteps button:hover{background:#f3ebe6}
+.pvSteps button[aria-pressed=true]{background:#fff;box-shadow:0 0 0 1.5px var(--o)}
+.pvSteps .l{display:flex;gap:8px}
+.pvSteps b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pvSteps .c{flex:none;color:#4d4540;font-variant-numeric:tabular-nums}
+.pvSteps small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px;color:var(--mu)}
+.pvSteps small.good{color:var(--green);font-weight:600}.pvSteps small.caution{color:#9a4b00;font-weight:600}.pvSteps small.bad{color:var(--red);font-weight:600}
+.pvStep{min-width:0;min-height:0;display:flex;flex-direction:column;padding:14px 0 0}
+.pvStep>:not(.pvRows,.pvAbout){flex:none;margin:0;padding:0 18px}
+.pvStep h3{font-size:18px;overflow-wrap:anywhere}
+.pvStep .does{overflow-wrap:anywhere;max-height:4.5em;overflow:auto}
+.pvStep>p{margin-top:4px!important;overflow-wrap:anywhere}
+.pvStep>p .bt{padding:3px 11px}
+.pvFacts{max-height:6em;overflow:auto;font-size:13px;color:var(--mu)}
+.pvFacts>:is(p,div){display:inline-block;margin:4px 18px 0 0}
+.pvViews{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px!important}
+.pvViews .bt{padding:4px 13px;border-radius:20px}
+.app .pvViews .bt[aria-pressed=true],.pvViews .bt[aria-pressed=true]{background:#221d1a;border-color:#221d1a;color:#fff}
+.pvRows,.pvAbout{flex:1;min-height:0;overflow:auto;margin-top:10px;border-top:1px solid var(--ln)}
+.pvRows table{border-collapse:separate;border-spacing:0;min-width:100%;font-variant-numeric:tabular-nums}
+.pvRows caption{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.pvRows :is(th,td){padding:7px 12px;text-align:left;white-space:nowrap;border-bottom:1px solid #f0ebe8;max-width:420px;overflow:hidden;text-overflow:ellipsis}
+.pvRows :is(th,td):first-child{padding-left:18px}
+.pvRows th{position:sticky;top:0;z-index:1;background:#fff;border-bottom-color:var(--ln);color:var(--mu);font-size:13px;font-weight:600}
+.pvRows th small{font-size:11.5px;font-weight:400;opacity:.85}
+.pvRows th small.news{color:#9a4b00;opacity:1;font-weight:600}
+.pvRows .r{text-align:right}
+.pvRows .none{color:#8f0f33}.pvRows td.empty{background:#fdeef2}
+.pvRows td.changed{background:#fff0e0}
+.pvRows td s{color:#857b75;margin-right:4px}
+.pvRows td small{color:var(--mu)}
+.pvMark{font-size:12.5px;font-weight:600;color:var(--red)}
+[data-mark=added] td:not(.empty){background:#f0f8f3}[data-mark=added] .pvMark{color:var(--green)}
+[data-mark=changed] .pvMark{color:#a85a00}
+[data-mark=removed] td{background:#faf5f3;color:var(--mu);text-decoration:line-through}[data-mark=removed] td:first-child{text-decoration:none}
+.pvRows>p{position:sticky;left:0;width:fit-content;margin:12px 18px}
+.pvAbout{padding:8px 18px 18px}
+.pvAbout table{width:auto;min-width:min(560px,100%);border-collapse:collapse;margin:6px 0 14px}
+.pvAbout :is(th,td){padding:5px 14px 5px 0;text-align:left;border-bottom:1px solid var(--ln)}
+.pvAbout .r{text-align:right}
+.pvAbout summary{cursor:pointer;padding:6px 0}.pvAbout details div{overflow-wrap:anywhere}
+.pvAbout .options{display:flex;flex-wrap:wrap;align-items:end;gap:8px 12px;margin-top:14px}
+.pvAbout .options b{flex-basis:100%}
+.pvAbout .options input{display:block;width:180px;box-sizing:border-box}
+@media(max-width:900px){#readAgain{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
+@media(max-width:700px){
+#report{width:calc(100vw - 12px);height:calc(100dvh - 12px)}
+.pvHead{padding:8px 12px;gap:6px}.pvHead h2{font-size:16px}.pvChip{padding:2px 8px;font-size:12px}.pvHead .bt{padding:6px 11px}.pvLine{flex-wrap:wrap;padding:6px 12px}.pvLine .text{flex-basis:100%;height:2.8em;line-height:1.4;white-space:normal}.pvLine .how{flex-basis:100%;max-width:none;min-height:31px;margin:0;justify-content:space-between}
+.pvBody{grid-template:minmax(0,1fr)/minmax(0,1fr);grid-template-rows:minmax(96px,28%) minmax(0,1fr)}
+.pvSteps{border-right:0;border-bottom:1px solid var(--ln);padding:8px}
+.pvStep{padding-top:10px}.pvStep>:not(.pvRows,.pvAbout){padding:0 12px}
+}

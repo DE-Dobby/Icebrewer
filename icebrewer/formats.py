@@ -838,7 +838,9 @@ def parquet_table(file, limit, columns=None):
 def read_parquet(source, limit):
     """Read INT96 times in microseconds. In nanoseconds, which Arrow takes
     for them, a year outside 1677 to 2262 turns into another time."""
-    file = parquet.ParquetFile(source, coerce_int96_timestamp_unit="us")
+    # Buffering ahead would fetch every row group for the first rows.
+    ahead = dict(pre_buffer=False) if limit else {}
+    file = parquet.ParquetFile(source, coerce_int96_timestamp_unit="us", **ahead)
     memory.check()
     table = parquet_table(file, limit)
     paths = [
@@ -855,7 +857,7 @@ def read_parquet(source, limit):
     ]
     if hasattr(source, "seek"):
         source.seek(0)
-    nanos = parquet_table(parquet.ParquetFile(source), limit, names)
+    nanos = parquet_table(parquet.ParquetFile(source, **ahead), limit, names)
     for name in names:
         i = table.schema.get_field_index(name)
         exact = nanos.column(name)
@@ -942,7 +944,7 @@ def parse_file(
             raw = payload(path, fingerprints)
             source = io.BytesIO(raw) if kind == ".avro" else pa.BufferReader(raw)
     elif kind == ".parquet" and limit:
-        source = io.BytesIO(path.read_bytes(sampled_parquet=True))
+        source = path.open("rb")
     else:
         raw = path.read_bytes()
         if fingerprints is not None:

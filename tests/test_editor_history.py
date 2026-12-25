@@ -75,15 +75,16 @@ def test_drawing_a_new_step_changes_nothing(tmp_path, browser, parent):  # noqa:
                 # From its band, with no step chosen to follow.
                 click_line(page, 0)
                 assert chosen(page) is None
-            key = add_step(page, kind, source)
+            key = add_step(page, kind, source, between=True)
             frames(page)
             added = page_job(page)
             made = [v for k, v in added["steps"].items() if k not in start["steps"]]
-            expected = NEW[kind] | {"inputs": [source] if source else []}
+            # With no step chosen it goes into the only line, except a source
+            # or a table, which stand at an end of one.
+            into = source or (None if kind in ("file", "db", "ice", "load") else "orders")
+            expected = NEW[kind] | {"inputs": [into] if into else []}
             if kind == "sql":
-                expected["query"] = (
-                    f"SELECT * FROM {source}" if source else "SELECT *\nFROM input"
-                )
+                expected["query"] = f"SELECT * FROM {into}"
             held = [{k: v for k, v in s.items() if k not in ("x", "y")} for s in made]
             redraw(page)
             drawn = page_job(page)
@@ -91,7 +92,7 @@ def test_drawing_a_new_step_changes_nothing(tmp_path, browser, parent):  # noqa:
             undo(page)
             if held != [expected] or drawn != added or page_job(page) != start \
                     or key in keys(page):
-                changed.append(kind)
+                changed.append((kind, held))
     assert changed == []
 
 
@@ -184,7 +185,7 @@ def test_undo_takes_away_the_tidy_step_whose_settings_are_open(tmp_path, browser
     errors = []
     with editor(tmp_path, browser, lang) as page:
         page.on("pageerror", lambda e: errors.append(str(e)))
-        key = add_step(page, "cols", "orders")
+        key = add_step(page, "cols", "orders", between=True)
         open_step(page, key)
         page.locator("#tidy").wait_for()
         undo(page)

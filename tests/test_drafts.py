@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from previews import previewed
+
 from icebrewer import drafts, jobs, server, storage
 from icebrewer.state import Changed
 
@@ -282,7 +284,7 @@ def test_saved_graph_only(tmp_path):
     assert all("draft" not in r for r in jobs.listing(tmp_path))
     opened = server.request(parent, "open", {})
     assert "unfinished" not in opened["steps"]
-    assert server.request(parent, "verify", opened)["ok"]
+    assert previewed(parent, opened)["ok"]
     assert "unfinished" not in str(server.request(parent, "lineage", opened))
     jobs.run(tmp_path, "job")
     for name in ("job", "child"):

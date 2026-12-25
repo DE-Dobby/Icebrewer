@@ -52,7 +52,7 @@ def test_a_held_key_previews_once(tmp_path, browser):  # noqa: F811
             page.wait_for_timeout(500)
         page.keyboard.up("Enter")
         page.wait_for_timeout(500)
-    assert sent.count("verify") == 1
+    assert sent.count("flow") == 1
 
 
 def test_the_bar_of_the_step_holds_focus_clear(tmp_path, browser):  # noqa: F811
@@ -78,7 +78,7 @@ def test_a_removal_offers_its_undo_for_a_moment(tmp_path, browser):  # noqa: F81
         page.locator("#removedEdit").wait_for(state="hidden", timeout=9000)
 
 
-def test_an_edit_outdates_the_preview_and_keeps_the_full_name(  # noqa: F811
+def test_an_edited_step_is_previewed_anew_and_keeps_its_full_name(  # noqa: F811
     tmp_path, browser
 ):
     job(tmp_path, "serve:\n  sales.orders:\n    from: orders\n    mode: append\n")
@@ -88,8 +88,11 @@ def test_an_edit_outdates_the_preview_and_keeps_the_full_name(  # noqa: F811
         page.locator("#closeReport").click()
         page.locator('.n[data-k="orders"]').click()
         page.locator("#nm").fill(long)
-        page.locator("#notice", has_text="Outdated preview").wait_for()
         assert page.locator("#fullName").inner_text() == long
+        with page.expect_response("**/flow"):
+            page.locator("#verify").click()
+        listed = page.locator('#report .pvSteps [data-k="orders"]')
+        assert listed.get_attribute("title") == long
 
 
 def test_the_step_is_left_as_the_old_page_left_it(tmp_path, browser):  # noqa: F811

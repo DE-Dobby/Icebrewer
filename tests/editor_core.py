@@ -245,9 +245,10 @@ def open_step(page, key, tab="cfg", leave=False):
         button.click()
 
 
-def add_step(page, kind, source=None):
+def add_step(page, kind, source=None, between=False):
     """A new step, as a user adds it: from the "+" of a card, or else from the
-    button of its band. Returns its step."""
+    button of its band. After a card it becomes a branch, or with between it
+    keeps the place before the next step. Returns its step."""
     before = set(keys(page))
     if source:
         page.locator(f"#cv .n[data-k='{source}']").focus()
@@ -264,6 +265,9 @@ def add_step(page, kind, source=None):
           return now && !before.includes(now.dataset.k)}""",
         arg=list(before),
     )
+    place = page.locator("#placeStep")
+    if source and not between and place.count():
+        place.select_option("free")
     return chosen(page)
 
 
@@ -322,20 +326,53 @@ def redraw(page):
         frames(page)
 
 
-def preview_says(page, results):
-    """A preview whose server answers with these results, one for each step."""
-    page.route(
-        "**/verify",
-        lambda sent: sent.fulfill(
-            json=dict(
-                ok=False, errors=["refused"], targets={}, results=results,
-                steps={}, run_date=None,
-            )
-        ),
-    )
+def run_says(page, results, unwired=False):
+    """A run whose server answers with these results, one for each step.
+    The job may have steps which no table uses."""
+    failed = any(result.get("status") == "failed" for result in results.values())
+
+    def answer(sent):
+        response = sent.fetch()
+        said = response.json() | dict(results=results, last_load=None)
+        if failed:
+            said |= dict(status="failed", error="refused")
+        sent.fulfill(json=said)
+
+    page.route("**/run", answer)
+    with page.expect_response("**/run"):
+        page.locator("#go:visible, #restartRun:visible").first.click()
+        if unwired:
+            page.click("#runUnwired")
+    idle(page)
+    page.unroute("**/run")
+
+
+def preview(page, step=None):
+    """The preview window with everything calculated, at a step or table."""
     page.click("#verify")
-    page.click("#closeReport")
-    page.unroute("**/verify")
+    calculated(page)
+    if step:
+        page.click(f'#report .pvSteps [data-k="{step}"]')
+
+
+def calculated(page):
+    """Wait until the window has its figures and says how much they are of."""
+    page.locator("#report[open]").wait_for()
+    page.wait_for_function(
+        "() => document.querySelector('#report .pvSteps')"
+        " && !document.querySelector('#flowStop')"
+        " && !document.querySelector('#report[aria-busy=true]')"
+    )
+
+
+def to_finish(page):
+    """Preview, and go from what it says of an unfinished step to its field."""
+    preview(page)
+    lang = page.locator("html").get_attribute("lang")
+    left = i18n.strings(lang)["flowUnfinishedMark"]
+    page.locator("#report .pvSteps button", has_text=left).first.click()
+    page.click("#flowFix")
+    page.locator("#report").wait_for(state="hidden")
 
 
 def click_line(page, index):

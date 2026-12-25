@@ -122,7 +122,7 @@ export function ChainOf({ step }: { step: string }) {
   const uses = (k: string | null) => !!k && state.N[k]?.t === "load" && state.N[k].record?.lineage?.some((x: any) => x.step === step);
   const table = uses(view.table) ? view.table : Object.keys(state.N).find(uses);
   const steps = chainSteps((table && state.N[table].record) || {});
-  return steps.length ? <><b>{t(state.previewGraph ? "preview" : "lastRun")}</b><Chain steps={steps} /></> : null;
+  return steps.length ? <><b>{t("lastRun")}</b><Chain steps={steps} /></> : null;
 }
 
 /** Whether the record has anything which `Details` says. */

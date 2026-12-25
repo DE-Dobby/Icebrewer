@@ -6,7 +6,7 @@ from decimal import Decimal, localcontext
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from . import combine, memory, upsert
+from . import combine, memory, step_keys, upsert
 from .integrity import normalized
 
 
@@ -136,7 +136,27 @@ def unviewed(table):
     return table
 
 
-def compare(old, new, mode, key=None, tolerance=0, group=None, missing=False):
+def outside(count, chosen):
+    """Which of so many rows are not among the chosen ones."""
+    return pc.invert(pc.is_in(step_keys.sequence(count), value_set=chosen))
+
+
+def compare(
+    old,
+    new,
+    mode,
+    key=None,
+    tolerance=0,
+    group=None,
+    missing=False,
+    kept=(),
+    rows=None,
+):
+    """What a load changes. ``kept`` numbers old rows which it must not remove.
+
+    ``rows`` is a limit and a dictionary, which receives the first rows behind
+    each number: those of ``changed`` as they were, as they become, and which
+    columns differ."""
     if not math.isfinite(tolerance) or tolerance < 0:
         raise ValueError("Expected a finite non-negative tolerance")
     keys = [key] if isinstance(key, str) else key
@@ -175,25 +195,41 @@ def compare(old, new, mode, key=None, tolerance=0, group=None, missing=False):
             result["warning"] = str(exc)
             keys = None
     pending = pending_vectors(old) or pending_vectors(new)
+    if rows:
+        rows[1]["pending"] = pending
     if not keys:
         result["totals"] = {"before": totals(old), "incoming": totals(new)}
         if pending:
             for side in result["totals"].values():
                 side.pop("vector", None)
+        if rows:
+            limit, found = rows
+            # Without a key nothing tells which row was there before.
+            added = mode == "append" or not len(old)
+            found["added" if added else "incoming"] = new.slice(0, limit)
+            if mode == "append":
+                found["same"] = old.slice(0, limit)
         return result
-    removed = len(old) - len(left)
-    if mode == "upsert" and not missing:
+    # Which old rows the load removes when nothing comes for them.
+    lost = None
+    if mode == "append" or mode == "upsert" and not missing and not group:
         removed = 0
-        if group:
+    else:
+        lost = outside(len(old), left)
+        if mode == "upsert" and not missing:
             selected = pc.is_in(
                 normalized(old[group]), value_set=normalized(new[group])
             )
-            removed = (pc.sum(selected).as_py() or 0) - len(left)
-    elif mode == "append":
-        removed = 0
+            lost = pc.and_(lost, selected)
+        if kept:
+            lost = pc.and_(
+                lost, outside(len(old), pa.array(sorted(kept), pa.int64()))
+            )
+        removed = pc.sum(lost).as_py() or 0
     samples = []
     columns = {}
     changed = 0
+    differ = []
     common = [n for n in names if n in before and n in after and n not in keys]
     for start in range(0, len(right), 65536):
         memory.check()
@@ -212,6 +248,14 @@ def compare(old, new, mode, key=None, tolerance=0, group=None, missing=False):
                 any_change = mask if any_change is None else pc.or_(any_change, mask)
         if any_change is not None:
             changed += pc.sum(any_change).as_py()
+            if rows:
+                differ.append(left.slice(start, 65536).filter(any_change))
+                found = rows[1].setdefault("changed", [])
+                part = pc.indices_nonzero(any_change).slice(0, rows[0] - len(found))
+                found.extend(
+                    (a.slice(i, 1), b.slice(i, 1), [n for n in masks if masks[n][i].as_py()])
+                    for i in part.to_pylist()
+                )
             for i in (
                 pc.indices_nonzero(any_change).slice(0, 5 - len(samples)).to_pylist()
             ):
@@ -231,4 +275,14 @@ def compare(old, new, mode, key=None, tolerance=0, group=None, missing=False):
         columns=columns,
         samples=samples,
     )
+    if rows:
+        limit, found = rows
+        found["added"] = new.filter(outside(len(new), right)).slice(0, limit)
+        stays = pa.repeat(True, len(old)) if lost is None else pc.invert(lost)
+        if lost is not None:
+            found["removed"] = old.filter(lost).slice(0, limit)
+        if differ:
+            differ = pa.concat_arrays([c for part in differ for c in part.chunks])
+            stays = pc.and_(stays, outside(len(old), differ))
+        found["same"] = old.filter(stays).slice(0, limit)
     return result

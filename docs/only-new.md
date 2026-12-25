@@ -15,7 +15,7 @@ serve:
 
 Paths resolve beside the YAML file. Without `only_new`, `orders: orders/*.csv` reads all matches in sorted path order on every run. No matches is an error. Files must agree on column names, order and compatible types. Quote patterns that begin with `*`.
 
-With `only_new: true`, run `icebrewer verify orders.yaml` to see the pending paths for each target. In the editor choose **New files only** and expand **Files to read** in Preview. Sampling limits parsed rows per source, but file identity still requires scanning bytes. A target with no new files reports `no_new_files` and writes no snapshot, even when no files match. Use append for recurring jobs. Create works for the first load. Overwrite is rejected.
+With `only_new: true`, run `icebrewer verify orders.yaml` to see the pending paths for each target. In the editor choose **New files only** and expand **Files to read** under **How it is compared** in Preview. Sampling limits parsed rows per source, but file identity still requires scanning bytes. A target with no new files reports `no_new_files` and writes no snapshot, even when no files match. Use append for recurring jobs. Create works for the first load. Overwrite is rejected.
 
 Each target tracks files independently. Transformations see only its pending files. For a join against all customers, leave the customers source in the default mode. When combining two incremental inputs, a previously seen input with no pending files supplies an empty table. A first batch needs a schema from each input. A file counts as consumed even if a filter discards all its rows.
 

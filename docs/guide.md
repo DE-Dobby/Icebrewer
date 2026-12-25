@@ -171,10 +171,19 @@ binds to 127.0.0.1. Use one browser tab and trusted pipelines.
 - The gear opens connections, save location, memory and language settings.
   In **Settings**, leave **Parallel steps** on **Auto** or set a maximum.
   Use **•••** for **Run history** and **Arrange**.
-- The **+** on a band adds a disconnected step. The **+** below a card
-  adds a step connected to that card. Drag from it to an existing card
-  to connect them. On an edge, click **+**, configure the new step, then
-  confirm **Insert before**. Only that connection changes.
+- The **+** below a card, on a line and on a band puts the new step between two
+  steps: configure it and choose **Finish step**. The table after it keeps its load
+  mode, key and checks. If several steps come next, choose the one under
+  **Where it goes** in the settings, which can also make the step a branch. Drag from
+  the **+** of a card to another card, or near its input, to connect them.
+- Select a line to highlight it, then remove it with the **✕** beside it or
+  Delete. A line which cannot be made says why in red. Removing a step with one
+  input connects the steps around it, and the note at the bottom offers **Undo**.
+  A join remembers which side lost its input, so connecting it again keeps left
+  and right.
+- A step whose result reaches no table has a caution mark, since a run leaves it
+  out. **Run** then asks whether to put it before the table, run as it is or
+  cancel. Saving is not held back.
 - On a File step, **Choose…** lists the folders and readable data files on the
   computer that runs the editor. It opens beside the current path, or in the
   project folder. Select a file, or use every file of one type in the folder,
@@ -218,7 +227,7 @@ binds to 127.0.0.1. Use one browser tab and trusted pipelines.
   reloads it. Check the destinations and load modes on the notice, then click
   **Reviewed** to enable **Run** and **Run transforms only**. Even comment or
   layout changes trigger this check. You can also **Preview** the reloaded job
-  and run it directly from a successful preview.
+  and run it directly from that window.
 
 If an edited run fails or is interrupted, **Jobs** and `list` show **File changed**.
 Timers calling `icebrewer run JOB_ID` still use the previous definition. Tables
@@ -434,8 +443,9 @@ read only when you select **Count**.
   Cmd/Ctrl+Enter is **Finish step**, except in an SQL step.
 - Moving elsewhere keeps a complete change and offers **Undo**. With something missing,
   choose **Keep editing**, **Leave unfinished** or **Discard changes**.
-- An unfinished card shows how many required values are left. **Preview**, **Run** and
-  **Save job** open the first one.
+- An unfinished card shows how many required values are left. **Run** and
+  **Save job** open the first one. **Preview** shows the steps which are ready, and
+  **Fix** beside an unfinished one opens it.
 - Beside the job name, see how many steps changed since the file was written.
   Those cards show **Changed**.
 - Leaving the editor with changes asks you to **Save job and leave**, **Leave as draft**
@@ -668,11 +678,44 @@ range or reference rule per column. Choosing such a kind again opens the rule
 you have. More columns in the duplicate rule are checked together as one
 combination, not one by one.
 
+## Preview a job
+
+**Preview** opens a window with every step you see and publishes nothing. The list
+on the left has the tables, the sources and the transforms with their rows. The
+arrow keys move in it. On the right are the rows of the step you choose. It opens on the
+first table, or on the selected step if you choose **Preview** in its settings.
+
+- A table shows its **Changes** and the rows which stay the **Same**. The value before a
+  change is crossed out beside the new one. Without a key column a table which is
+  replaced shows the incoming rows only.
+- A filter or Dedupe has a view of the rows it left out, a join of the **Unmatched** rows.
+  A check which fails shows the rows which break it.
+- **How it is compared** has the totals, the changes of each column and of the
+  schema, and the files to read. Name other keys, a tolerance or a baseline job there.
+
+If something needs a look, a line above the list says so. **See the rows** goes
+to them, and the arrows beside it go through the others.
+
+Local inputs up to 10 MB are read whole. Of larger ones Preview reads the first
+1,000 rows, so rows appear at once. Counts and totals over a part of the rows would
+be wrong, so the list says **Some rows** or **Columns only** in their place, and a
+table says nothing of its changes. A join counts unmatched rows only if the other side was
+read to its end. Column types marked with `?` are a guess from those rows.
+
+**Calculate all rows** reads the rest. The window says which step is calculated and how
+long it takes, and steps which are finished can be looked at meanwhile. **Stop**
+returns to the rows you had. Files on S3, databases and documents are not read
+before you ask: choose **Show some rows** or **Calculate all rows**.
+
+**Run** in the window always reads the sources again. Esc closes the window, and the graph is
+as you left it.
+
 ## Compare before loading
 
 Run `icebrewer verify orders.yaml --key id --against orders` after editing a
-previously applied job named `orders`. In **Preview → Comparison options**,
-enter the applied job ID and preview again. The CLI also accepts a baseline
+previously applied job named `orders`. In **Preview**, choose the table, open
+**How it is compared**, enter the applied job ID under **Comparison options** and
+calculate again. The CLI also accepts a baseline
 YAML path. Omit the baseline to compare only with the current target.
 
 * **Target** (`comparison` under each target in `--json`) shows the proposed
@@ -853,7 +896,8 @@ See [local run time and memory](performance.md) for full loads and grouped total
 This version runs on one machine. Sources, intermediate Arrow tables and
 whole staged results must fit in memory together. Each selected S3 object
 is downloaded into memory. Text files are fully decompressed and decoded
-even for sampled previews. Sampling limits parsed rows, not bytes. Avro
+even with `--sample`, which limits parsed rows, not bytes. Only **Preview** in the
+editor reads just the start of a large file. Avro
 records also occupy memory while Arrow arrays are built. Icebrewer checks each staged table before publishing it. Each target table commits independently, so
 killing a run between two commits can leave only the first table updated.
 Keep published snapshot history for retries and rollback.

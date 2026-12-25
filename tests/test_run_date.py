@@ -9,6 +9,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from previews import previewed
+
 from icebrewer import jobs, server, storage
 
 pytestmark = pytest.mark.usefixtures("one_day")
@@ -140,7 +142,7 @@ def test_editor_main_path(tmp_path, job):
     assert opened["run_date"] == dict(rule, previous=None)
     body = {"revision": opened["revision"], "steps": opened["steps"]}
 
-    preview = server.request(job, "verify", dict(body, date=older.isoformat()))
+    preview = previewed(job, dict(body, date=older.isoformat()))
     assert preview["ok"], preview["errors"]
     assert preview["run_date"]["date"] == older.isoformat()
     assert preview["targets"]["shop.daily"]["day"] == dict(

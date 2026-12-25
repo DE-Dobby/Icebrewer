@@ -35,7 +35,7 @@ def display_types(record):
     return result
 
 
-def blocks(record, lang, *, concise=False):
+def blocks(record, lang, *, concise=False, samples=True):
     t = strings(lang)
     output = []
     table = record.get("comparison", {})
@@ -102,6 +102,7 @@ def blocks(record, lang, *, concise=False):
                         (1,),
                     )
                 )
+            if d["columns"] and samples:
                 tables.append(
                     (
                         [t["key"], t["column"], t["beforeValue"], t["afterValue"]],

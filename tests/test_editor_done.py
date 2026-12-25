@@ -8,7 +8,7 @@ import pytest
 from icebrewer import i18n
 from icebrewer.pipeline import parse
 from editor_core import (  # noqa: F401  (browser is a fixture)
-    add_step, browser, card, chosen, draft_state, editor, focused, frames, kept, open_step, page_job, shown_tab, step, until, view,
+    add_step, browser, card, chosen, draft_state, editor, focused, frames, kept, open_step, page_job, shown_tab, step, to_finish, until, view,
 )
 
 LANGS = ["en", "ko"]
@@ -259,7 +259,7 @@ def test_optional_marks_and_red_after_leaving(tmp_path, browser, lang):  # noqa:
         key = chosen(page)
         page.click("#stepFinish")
         # A step with one field has nothing optional to tell apart.
-        add_step(page, "union", "orders")
+        add_step(page, "union", "orders", between=True)
         assert not page.locator("#ins .opt").all_inner_texts()[1:]
         # Reopened unfinished: the missing value shows at once.
         open_step(page, key)
@@ -496,7 +496,7 @@ def test_run_and_preview_open_the_unfinished_step(tmp_path, browser, button, lan
         page.fill('#ins [data-c="0"]', "")
         card(page, "paid").click()
         page.click('#stepLeave [data-choice="leave"]')
-        page.click(button)
+        to_finish(page) if button == "#verify" else page.click(button)
         assert view(page) == ["orders", "cfg"]
         assert t["path"] in page.inner_text("#alert") or "orders" in page.inner_text(
             "#alert"
@@ -516,7 +516,7 @@ def test_a_lost_background_read_does_not_take_the_previews_message_away(tmp_path
         page.fill('#ins [data-c="0"]', "")
         card(page, "paid").click()
         page.click('#stepLeave [data-choice="leave"]')
-        page.click("#verify")
+        to_finish(page)
         alert = page.locator("#alert")
         expect(alert).to_contain_text(t["path"])
         page.evaluate(
