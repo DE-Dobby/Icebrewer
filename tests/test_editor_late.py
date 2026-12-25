@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from icebrewer import i18n, storage
-from editor_core import add_step, card, command, open_step
+from editor_core import details, add_step, card, command, open_step
 from editor_panels import open_search
 from test_editor_answer import ask
 from test_editor_kept import STAND_IN
@@ -436,7 +436,7 @@ def test_focus_save_and_preview_do_not_read_what_arrives(tmp_path, browser):  # 
             page.click("#save")
         settled()
         with page.expect_response("**/verify"):
-            page.click("#verify")
+            details(page)
         settled()
         assert not asked
 

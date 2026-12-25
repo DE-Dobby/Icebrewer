@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from editor_core import (  # noqa: F401  (browser is a fixture)
+    details,
     add_step, browser, chosen, click_line, command, drafts, editor, frames, kept, keys,
     open_step, page_job, preview_says, reply, saved, steps, undo, until, zoom,
 )
@@ -133,8 +134,9 @@ serve:
             assert "error" not in data, data.get("error")
             page.locator("#cv:not(.live) .n.ok").first.wait_for()
 
-        def check(totals, changes):
+        def check(totals, changes, merged=("", "")):
             for i, (total, change) in enumerate(zip(totals, changes), 1):
+                more = merged[i - 3] if i > 2 else ""
                 suffix = "" if i == 1 else f"_{i}"
                 check_card = page.locator(".n[data-k=verify" + suffix + "]")
                 target = page.locator(".n[data-k=publish" + suffix + "]")
@@ -144,9 +146,9 @@ serve:
                     return f"{n}{text['row' if n == 1 else 'rows']}"
 
                 card = check_card.locator("small span:last-child")
-                assert card.text_content() == count(2)
+                assert card.text_content() == "✓ " + text["flowChecksPassed"].format(n=1)
                 card = target.locator("small span:last-child")
-                assert card.text_content() == count(total)
+                assert card.text_content() == count(total) + more
                 assert target.get_attribute("data-change") is None
                 target.press("Enter")
                 last = page.locator("#ins .chain [aria-current=step]")
@@ -162,9 +164,13 @@ serve:
         run("#go")
         source.write_text("grp,id\n1,1\n1,5\n")
         run("#go")
-        check([6, 2, 5, 3], [2, None, 1, -1])
+        # The cards of the merged tables also tell what became of their rows.
+        text = i18n.strings(lang)
+        added, deleted = text["flowAdded"].format(n=1), text["flowDeleted"].format(n=2)
+        merged = (f" · {added}", f" · {added} · {deleted}")
+        check([6, 2, 5, 3], [2, None, 1, -1], merged)
         page.reload()
-        check([6, 2, 5, 3], [2, None, 1, -1])
+        check([6, 2, 5, 3], [2, None, 1, -1], merged)
         source.unlink()
         run("#transformOnly")
         check([8, 2, 5, 3], [2, None, None, None])
@@ -209,7 +215,8 @@ serve:
             assert response.value.ok
             assert calls.count(action) == 1
 
-        click("#verify", "verify")
+        click("#verify", "flow")
+        click("#flowDetails", "verify")
         page.locator("#report[open]").wait_for()
         click("#loadNow", "run")
         page.locator(".n.ok[data-k=publish]").wait_for()
@@ -303,7 +310,7 @@ serve:
         with page.expect_download() as download:
             page.click("#exportTable")
         assert "1,10" in download.value.path().read_text()
-        page.click("#verify")
+        details(page)
         page.click("#closeReport")
         page.click(".sn[data-s='0']")
         expect(page.locator("#ins")).not_to_contain_text("777")
@@ -350,7 +357,7 @@ serve:
         two = f"2{t['rows']}"
         assert f"{t['newFailures']} {two}" in text and f"{t['existing']} {two}" in text
         assert "[]" not in text and t["previewExamples"] in text
-        page.click("#verify")
+        details(page)
         page.locator("#report[open]").wait_for()
         assert t["previewExamples"] not in page.inner_text("#targets")
         report = page.inner_text("#targets")
@@ -440,7 +447,7 @@ serve:
         assert run("#go") == "sales.second"
 
         path.write_text(path.read_text().replace("sales.second", "sales.third"))
-        page.click("#verify")
+        details(page)
         page.locator("#previewReload").wait_for()
         assert "sales.third" in page.inner_text("#targets")
         path.write_text(path.read_text().replace("sales.third", "sales.fourth"))
@@ -526,7 +533,7 @@ def test_failed_preview_and_reread(tmp_path, browser, lang):
         page.click("#go")
         page.locator(".n.ok[data-k=publish]").wait_for()
         source.write_text("id,amount\n1,wrong\n")
-        page.click("#verify")
+        details(page)
         page.locator("#report[open]").wait_for()
         error = page.inner_text("#previewErrors")
         assert "qa.out" in error and "amount" in error
@@ -536,7 +543,7 @@ def test_failed_preview_and_reread(tmp_path, browser, lang):
         assert not page.is_visible("#loadNow") and not page.is_visible("#readAgain")
         page.click("#closeReport")
         source.write_text("id,amount\n1,15\n")
-        page.click("#verify")
+        details(page)
         page.locator("#report[open]").wait_for()
         assert not page.inner_text("#previewErrors")
         assert page.inner_text("#readAgain") == t["readAgain"]
@@ -595,7 +602,7 @@ serve:
             assert page.is_disabled("#go") and page.is_disabled("#transformOnly")
             assert "run" not in calls and not cat.table_exists(name)
             path.write_text(path.read_text().replace(name, "qa.out"))
-            page.click("#verify")
+            details(page)
             page.locator("#report[open]").wait_for()
             if i + 1 < len(delays):
                 page.click("#closeReport")
@@ -623,7 +630,7 @@ serve:
         for selector in ("#loadNow", "#go", "#transformOnly"):
             for delay in delays:
                 if selector == "#loadNow" and expected:
-                    page.click("#verify")
+                    details(page)
                     page.locator("#report[open]").wait_for()
                 once(selector, delay)
         path.write_text(path.read_text().replace("orders.csv", "gone.csv"))
@@ -834,7 +841,7 @@ serve:
         run = tab("/?job=orders")
         transform = tab("/")
         preview = tab("/")
-        preview.click("#verify")
+        details(preview)
         preview.wait_for_selector("#report[open]")
         listing = tab("/jobs")
         other_tab = tab("/?job=other")
@@ -953,7 +960,7 @@ def test_card_slots_and_positions(tmp_path, browser):
         assert "SELECT * FROM orders" in paid.get_attribute("title")
         assert "SQL" in paid.get_attribute("aria-label")
         assert page.locator('.n use[href="#kind-file"]').count() == 1
-        page.click("#verify")
+        details(page)
         page.wait_for_selector("#report[open]")
         assert not page.locator(".n .written").count()
         page.click("#closeReport")
@@ -1522,7 +1529,7 @@ def test_append_resume_after_preview(tmp_path, browser, lang, entry):
         minimum.press("Tab")
         assert i18n.strings(lang)["editedPending"] in page.inner_text("#priorError")
         assert "19" in page.inner_text("#priorError")
-        page.click("#verify")
+        details(page)
         page.click("#loadNow")
         page.wait_for_selector("#appendConfirm[open]")
         if entry == "restart":
@@ -1652,6 +1659,9 @@ serve:
             assert page.url == url
             assert calls.count("run") == 1 and "jobs" not in calls
         activate_twice(page, "#verify", method, 85)
+        page.locator(".dockRows td").first.wait_for()
+        assert calls.count("flow") == 1 and "flow_stop" not in calls
+        activate_twice(page, "#flowDetails", method, 85)
         page.wait_for_selector("#report[open]")
         assert calls.count("verify") == 1
         page.click("#closeReport")
@@ -1746,7 +1756,7 @@ serve:
     source = tmp_path / "orders.csv"
     source.write_text("id,amount\n1,2\n2,3,cell_marker\n")
     with editor(tmp_path, browser, lang) as page:
-        page.click("#verify")
+        details(page)
         page.wait_for_selector("#report[open]")
         assert t["csvWidth"].format(line=3, found=3, expected=2) in page.inner_text(
             "#previewErrors"
@@ -1855,7 +1865,7 @@ def test_no_destination(tmp_path, browser, lang):
         page.click('[data-f="mode"]')
         page.fill('[data-c="0"]', "id > 0")
         assert page.inner_text("#unused")
-        page.click("#verify")
+        details(page)
         page.wait_for_selector("#report[open]")
         assert page.inner_text("#unusedPreview") == page.inner_text("#unused")
 
@@ -1932,7 +1942,7 @@ def test_repeated_append_confirmation(tmp_path, browser, lang):
         page.click("#cancelRestart")
         cat = storage.catalog(tmp_path)
         assert cat.load_table("qa.out").scan().count() == 1
-        page.click("#verify")
+        details(page)
         page.click("#loadNow")
         with page.expect_response("**/run"):
             page.click("#confirmRestart")
@@ -2273,7 +2283,7 @@ transform:
 serve: {qa.out: {from: query, mode: overwrite}}
 """)
     with editor(tmp_path, browser, lang) as page:
-        page.click("#verify")
+        details(page)
         page.click("#closeReport")
         assert "SQL" in page.inner_text(".n.failed small span:last-child >> nth=0")
         assert "transform.query" not in page.inner_text(".n.failed")
@@ -2301,7 +2311,7 @@ def test_review_table_rule(tmp_path, browser, lang):
         # qa.out does not exist yet, so the panel asks for schema and name.
         page.fill("#newSchema", "sales")
         page.fill("#newName", "서울정산")
-        page.click("#verify")
+        details(page)
         page.wait_for_selector("#alert:not(:empty)")
         assert "A-Z" in page.inner_text("body")
 
@@ -2727,10 +2737,10 @@ def test_multiple_rules_survive_or_block(tmp_path, browser, lang):
         drafts_request(tmp_path, path, opened, {"sel": "verify", "tab": "cfg"})
         with editor(tmp_path, browser, lang) as page:
             page.locator("#discardDraft").wait_for()
-            for button in ("#save", "#verify", "#restartRun"):
+            for button in ("#save", "#flowDetails", "#restartRun"):
                 if button == "#restartRun" and not page.is_visible(button):
                     continue
-                page.click(button)
+                details(page) if button == "#flowDetails" else page.click(button)
                 assert i18n.strings(lang)["duplicateRule"] in page.inner_text("#alert")
             for i in (2, 1):
                 page.click(f'[data-drop="{i}"]')
@@ -2961,7 +2971,7 @@ def reading(path):
 Path.read_bytes=reading
 """
     with editor(tmp_path, browser, lang, setup) as page:
-        page.click("#verify")
+        details(page)
         page.wait_for_selector("#report[open]")
         assert labels["readRetry"] in page.inner_text("#previewErrors")
         page.click("#closeReport")
@@ -4064,7 +4074,7 @@ def test_preview_actions_stay_visible(tmp_path, browser, lang):
         page.set_viewport_size({"width": 1280, "height": 600})
 
         def preview():
-            page.click("#verify")
+            details(page)
             page.locator("#report[open]").wait_for()
             report = page.locator("#report")
             report.evaluate(
@@ -4150,7 +4160,7 @@ def test_large_counts_have_separators(tmp_path, browser, lang):
             "return s.scrollWidth<=s.clientWidth && e.offsetHeight===84}",
             "1,234,567,890" + i18n.strings(lang)["rows"],
         )
-        page.click("#verify")
+        details(page)
         page.locator("#report[open]").wait_for()
         page.locator("#targets details").evaluate_all(
             "all=>all.forEach(d=>d.open=true)"
@@ -4212,13 +4222,26 @@ def test_cards_show_result_rows(tmp_path, browser, lang):
         def card(key):
             return page.locator(f".n[data-k={key}] small span:last-child")
 
+        # The one thing to know beside the count, and ⚠ where it needs a look.
+        said = {
+            "paid": ("", t["flowRemoved"].format(n=1)),
+            "unique": ("", t["flowDuplicates"].format(n=1)),
+            "none": ("⚠ ", ""),
+        }
+
         def check():
             for key, rows in expected.items():
-                assert card(key).text_content() == count(rows), key
+                sign, more = said.get(key, ("", ""))
+                text = sign + " · ".join(filter(None, [count(rows), more]))
+                if key == "joined":  # Longer than the card: what to look at is first.
+                    text = {
+                        "en": "⚠ 1 added by the join · 3 rows", "ko": "⚠ 3행 · 1행 늘어남"
+                    }[lang]
+                assert card(key).text_content() == text, key
             # No card carries a difference to its input.
             assert not page.locator(".n[data-change]").count()
 
-        page.click("#verify")
+        details(page)
         page.locator("#report[open]").wait_for()
         page.click("#closeReport")
         check()
@@ -4230,7 +4253,8 @@ def test_cards_show_result_rows(tmp_path, browser, lang):
         check()
         warned = page.locator(".n.warned[data-k=joined]")
         assert t["multiplied"] in warned.get_attribute("title")
-        assert "⚠" in card("joined").evaluate(
+        # The words have the sign already, so it is not put before them again.
+        assert "⚠" not in card("joined").evaluate(
             "e=>getComputedStyle(e,'::before').content"
         )
         # Keyboard focus puts the warning into words above the card.
@@ -4271,7 +4295,7 @@ def test_cards_show_result_rows(tmp_path, browser, lang):
 def test_no_old_counts_while_running(tmp_path, browser, lang):
     steps_project(tmp_path)
     with editor(tmp_path, browser, lang, _PAUSE_FIRST) as page:
-        page.click("#verify")
+        details(page)
         page.locator("#report[open]").wait_for()
         page.click("#closeReport")
         page.click("#go")
@@ -4492,7 +4516,7 @@ def test_nested_values_in_preview_and_snapshot(tmp_path, browser, lang):
     with editor(tmp_path, browser, lang) as page:
         page.click("#go")
         page.locator(".n.ok[data-k=publish]").wait_for()
-        page.click("#verify")
+        details(page)
         page.locator("#report[open] #targets section").wait_for()
         assert '{"k":"v"}' in page.locator("#targets").text_content()
         page.click("#closeReport")
@@ -4705,7 +4729,7 @@ serve:
         page.click("#go")
         page.locator(".sn[data-s]").wait_for()
         for _ in range(2):
-            page.click("#verify")
+            details(page)
             page.click("#closeReport")
             expect(page.locator("#snapshotRows td").first).to_be_visible()
             expect(page.locator(".exportBar")).to_have_count(1)
@@ -4786,7 +4810,7 @@ serve:
     (data / "x.csv").write_text("id,amount\n1,10\n")
     (data / "y.csv").write_text("id,amount\n2,20\n")
     with editor(tmp_path, browser, lang) as page:
-        page.click("#verify")
+        details(page)
         listed = page.locator("#targets details").filter(
             has_text=i18n.strings(lang)["selectedFiles"]
         )
@@ -4794,7 +4818,7 @@ serve:
         expect(listed.locator("div")).to_have_count(4)
         (data / "y.csv").unlink()
         page.click("#closeReport")
-        page.click("#verify")
+        details(page)
         expect(listed.locator("div")).to_have_count(2)
         # A new preview starts folded.
         listed.locator("summary").click()

@@ -6,6 +6,7 @@ import pytest
 
 from icebrewer import i18n
 from editor_core import (  # noqa: F401  (browser is a fixture)
+    details,
     add_step, browser, card, chosen, editor, kept, keys, open_step, page_job, preview_says, saved, step, undo, view,
 )
 
@@ -284,7 +285,7 @@ def test_one_name_per_type(tmp_path, browser, lang):  # noqa: F811
     )
     with editor(tmp_path, browser, lang) as page:
         page.route("**/verify", lambda sent: sent.fulfill(json=answer))
-        page.click("#verify")
+        details(page)
         page.locator("#targets summary").first.click()
         shown = page.locator("#targets th small")
         shown.first.wait_for()
@@ -311,7 +312,7 @@ def test_another_refusal_offers_no_deduplicate(tmp_path, browser):  # noqa: F811
     project(tmp_path, '  big: {from: orders, filter: "amount > 0"}\n', "  qa.out: {from: big, mode: overwrite}\n")
     with editor(tmp_path, browser, "en") as page:
         page.route("**/verify", lambda sent: sent.fulfill(json=dict(ok=False, error="big: refused")))
-        page.click("#verify")
+        details(page)
         page.locator("#alert").get_by_text("refused").wait_for()
         assert not page.locator("#alert .dupAdd").count()
 

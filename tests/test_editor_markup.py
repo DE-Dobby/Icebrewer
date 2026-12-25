@@ -10,7 +10,7 @@ from html import escape
 import pytest
 
 from icebrewer import i18n
-from editor_core import open_step
+from editor_core import details, open_step
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 from test_parts import para, word
 
@@ -152,7 +152,7 @@ def test_table_checks_and_run(tmp_path, browser, lang):  # noqa: F811
         page.click('#ins [data-load="overwrite"]')
 
         leave(page)
-        page.click("#verify")
+        details(page)
         page.locator("#report[open]").wait_for()
         harmless(page, TITLE)
         page.click("#closeReport")

@@ -226,8 +226,8 @@ binds to 127.0.0.1. Use one browser tab and trusted pipelines.
 - If another editor changes the file and you have no unsaved edits, Icebrewer
   reloads it. Check the destinations and load modes on the notice, then click
   **Reviewed** to enable **Run** and **Run transforms only**. Even comment or
-  layout changes trigger this check. You can also **Preview** the reloaded job
-  and run it directly from a successful preview.
+  layout changes trigger this check. You can also open **Preview → Details**
+  for the reloaded job and run it directly from there.
 
 If an edited run fails or is interrupted, **Jobs** and `list` show **File changed**.
 Timers calling `icebrewer run JOB_ID` still use the previous definition. Tables
@@ -443,8 +443,9 @@ read only when you select **Count**.
   Cmd/Ctrl+Enter is **Finish step**, except in an SQL step.
 - Moving elsewhere keeps a complete change and offers **Undo**. With something missing,
   choose **Keep editing**, **Leave unfinished** or **Discard changes**.
-- An unfinished card shows how many required values are left. **Preview**, **Run** and
-  **Save job** open the first one.
+- An unfinished card shows how many required values are left. **Run**,
+  **Save job** and **Details** in the preview open the first one. **Preview** shows
+  the steps which are ready.
 - Beside the job name, see how many steps changed since the file was written.
   Those cards show **Changed**.
 - Leaving the editor with changes asks you to **Save job and leave**, **Leave as draft**
@@ -546,7 +547,7 @@ saved row.
 
 A run started now takes the date from the rule. **Run** in the editor shows it
 first, so you can choose another day for this run only. It also says if that day
-was loaded before. Preview has the same date field, and **Run** from the preview
+was loaded before. Preview has the same date field, and **Run** in its **Details**
 uses the date you previewed. The job itself does not change.
 
 ![The run dialog with the run date filled in](media/guide-run-dialog.png)
@@ -677,10 +678,33 @@ range or reference rule per column. Choosing such a kind again opens the rule
 you have. More columns in the duplicate rule are checked together as one
 combination, not one by one.
 
+## Preview a job
+
+**Preview** calculates the steps you see and publishes nothing. No window opens.
+Each card shows its rows and the one thing to look at, such as `⚠ 42 rows · 1 unmatched`
+for a join. The panel under the graph shows the rows of the step you select. Beside
+the result it has tabs for the rows a filter dropped and the rows of a join without
+a match. Drag its upper edge to resize it, or choose **Collapse**.
+
+Local inputs up to 10 MB are read whole. Of larger ones Preview reads the first
+1,000 rows, so rows appear at once. Counts and totals over a part of the rows would
+be wrong, so the cards say **Some rows** or **Columns only** in their place.
+A join counts unmatched rows only if the other side was read to its end. Column
+types marked with `?` are a guess from those rows.
+
+The button beside **Run** then becomes **Calculate all rows**. While it works, the
+card being calculated and the line into it move, and the panel shows the step and
+the time. **Stop** returns to the rows you had. Files on S3, databases and documents
+are not read before you ask: choose **Show some rows** or **Calculate all rows**.
+
+After an edit, the values it can change are marked **Old value** until you
+preview again. **Details** in the panel reads all rows, runs the checks and compares
+with the tables. **Run** always reads the sources again.
+
 ## Compare before loading
 
 Run `icebrewer verify orders.yaml --key id --against orders` after editing a
-previously applied job named `orders`. In **Preview → Comparison options**,
+previously applied job named `orders`. In **Preview → Details → Comparison options**,
 enter the applied job ID and preview again. The CLI also accepts a baseline
 YAML path. Omit the baseline to compare only with the current target.
 
@@ -862,7 +886,8 @@ See [local run time and memory](performance.md) for full loads and grouped total
 This version runs on one machine. Sources, intermediate Arrow tables and
 whole staged results must fit in memory together. Each selected S3 object
 is downloaded into memory. Text files are fully decompressed and decoded
-even for sampled previews. Sampling limits parsed rows, not bytes. Avro
+even with `--sample`, which limits parsed rows, not bytes. Only **Preview** in the
+editor reads just the start of a large file. Avro
 records also occupy memory while Arrow arrays are built. Icebrewer checks each staged table before publishing it. Each target table commits independently, so
 killing a run between two commits can leave only the first table updated.
 Keep published snapshot history for retries and rollback.

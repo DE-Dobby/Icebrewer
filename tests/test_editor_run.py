@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from editor_core import (  # noqa: F401  (browser is a fixture)
+    details,
     browser, command, editor, open_step,
 )
 
@@ -220,7 +221,7 @@ def test_a_failed_preview_marks_the_check_card_as_a_run_does(tmp_path, browser):
     (tmp_path / "orders.yaml").write_text(JOB)
     (tmp_path / "orders.csv").write_text("id\n1\n1\n")
     with editor(tmp_path, browser, "en") as page:
-        page.click("#verify")
+        details(page)
         page.click("#closeReport")
         card = page.locator(".n.failed[data-k=verify]")
         card.wait_for()

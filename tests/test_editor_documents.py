@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 import pytest
-from editor_core import idle
+from editor_core import details, idle
 from editor_panels import press_save
 from test_editor_menus import browser, editor  # noqa: F401 - shared fixture
 
@@ -92,7 +92,7 @@ def test_the_documents_of_a_table(tmp_path, browser, lang, width):  # noqa: F811
 
         # A preview says what the next run would do.
         (tmp_path / "docs/later.md").write_text("Added after the run.")
-        page.locator("#verify").click()
+        details(page)
         preview = page.locator("#report .docCard")
         preview.wait_for()
         assert preview.locator("h3").inner_text() == t["docTitle"].format(total=14)

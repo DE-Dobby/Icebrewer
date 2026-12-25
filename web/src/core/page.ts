@@ -36,7 +36,7 @@ export function nameSilentServer({
 /** A fast load may finish, move a control or open a dialog between taps. */
 export function guardDoublePress() {
   const actions =
-    "#go,#transformOnly,#verify,#resumeRun,#restartRun,#preferResume,#confirmRestart,#loadNow,#repair,#rb,#exportTable,#del,#reviewed,#items button,#items .fix,#items .primary";
+    "#go,#transformOnly,#verify,#flowAll,#flowDetails,#resumeRun,#restartRun,#preferResume,#confirmRestart,#loadNow,#repair,#rb,#exportTable,#del,#reviewed,#items button,#items .fix,#items .primary";
   let last: { control: Element; time: number; x: number; y: number } | null = null;
   function guard(e: Event) {
     const event = e as PointerEvent & KeyboardEvent;

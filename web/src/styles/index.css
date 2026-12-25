@@ -846,15 +846,11 @@
       .previewing .n {
         outline: 1px dashed var(--o3);
       }
-      .previewing .n.ok small span:last-child:not(:empty):before {
-        content: "≈ ";
-      }
       .warn {
         color: var(--od);
       }
       /* A warned step keeps a mark beside its row count and says why on focus. */
-      #cv:not(.previewing) .n.ok.warned:not(.failed) small span:last-child:not(:empty):before {content:"⚠ "}
-      #cv.previewing .n.ok.warned small span:last-child:not(:empty):before {content:"⚠ ≈ "}
+      #cv .n.ok.warned:not(.failed) small span:last-child:not(:empty,.caution):before {content:"⚠ "}
       #cv:not(.live) .n[data-warning]:focus-visible:after {content:attr(data-warning);position:absolute;left:0;bottom:calc(100% + 8px);width:max-content;max-width:230px;padding:4px 8px;font-size:12px;font-weight:600;color:var(--od);background:#fff4ec;border:1px solid #f5b08a;border-radius:8px;overflow-wrap:anywhere;text-align:left}
       .chain, .chain ol {list-style:none;margin:8px 0;padding:0}
       .chain ol {margin:0}

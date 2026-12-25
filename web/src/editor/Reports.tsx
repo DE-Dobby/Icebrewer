@@ -113,7 +113,7 @@ export function ReportDialog() {
     startRun(false, document.getElementById("loadNow"));
   };
   return (
-    <dialog id="report" ref={ref} onClose={() => { if (document.activeElement === document.body) document.getElementById("verify")?.focus(); }}>
+    <dialog id="report" ref={ref} onClose={() => { if (document.activeElement === document.body) (document.getElementById("flowDetails") ?? document.getElementById("verify"))?.focus(); }}>
       <div className="ih" data-bar="">
         <b id="previewTitle">{t(bad ? "previewFailed" : "notLoaded")}</b><span className="sp"></span>
         <button className="bt" id="closeReport" onClick={() => ref.current!.close()}>{t("close")}</button>

@@ -6,6 +6,7 @@ import pytest
 
 from icebrewer import i18n
 from editor_core import (  # noqa: F401  (browser is a fixture)
+    details,
     add_step, browser, editor, open_step, refocus, reply, saved, undo, until, zoom,
 )
 
@@ -87,7 +88,7 @@ def test_the_review_names_no_table_which_is_not_chosen(tmp_path, browser, lang):
 def test_a_new_preview_starts_with_its_sections_folded(tmp_path, browser, lang):
     with editor(tmp_path, browser, lang) as page:
         (tmp_path / "orders.csv").write_text("id,amount\n1,10\n2,20\n")
-        page.click("#verify")
+        details(page)
         sample = page.locator("#targets details").filter(
             has_text=i18n.strings(lang)["batchPreview"]
         ).first
@@ -117,6 +118,6 @@ def test_the_header_still_says_a_run_is_over_after_another_action(tmp_path, brow
         page.route("**/verify", lambda route: route.fulfill(
             status=409, json={"conflict": True, "error": "changed"}
         ))
-        page.click("#verify")
+        details(page)
         page.locator("#conflict[open]").wait_for()
         expect(page.locator("#st")).to_have_text(done, timeout=1000)

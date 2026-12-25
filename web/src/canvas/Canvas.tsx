@@ -224,7 +224,8 @@ export function Cards({ model, actions, view }: Props) {
     const parent = el.box;
     const large = isLarge(view.spots, {
       boxWidth: parent.clientWidth,
-      boxHeight: parent.clientHeight,
+      // The panel below takes room, and is no reason to show icons.
+      boxHeight: parent.clientHeight + (document.getElementById("dock")?.offsetHeight ?? 0),
       windowWidth: innerWidth,
       narrow: matchMedia("(max-width:600px)").matches,
     });
@@ -271,7 +272,7 @@ export function Cards({ model, actions, view }: Props) {
       key,
       step,
       band: spot.band,
-      state: model.states[key] || "new",
+      state: (!executing && model.marks[key]?.state) || model.states[key] || "new",
       selected: key === model.selected,
       takesInput: model.takesInput(step.t),
       hasOutput: outputs.has(key),
@@ -286,6 +287,7 @@ export function Cards({ model, actions, view }: Props) {
       unfinished: executing ? "" : model.unfinished(key),
       changed: model.changed(key),
       mark: executing ? undefined : model.marks[key],
+      calculating: !executing && model.calculating === key,
     });
     const { key: _, station: drawing, ...rest } = v;
     const mark = cardMark(model.lineage, key);
@@ -342,7 +344,7 @@ export function Cards({ model, actions, view }: Props) {
         index={i}
         d={d}
         width={lineWidth(model.steps[a].r)}
-        className={`e ${done ? "finished" : ""} ${chosen === i ? "on" : ""} ${over === i ? "over" : ""} ${model.busy && model.states[b] === "run" ? "go" : ""}`}
+        className={`e ${done ? "finished" : ""} ${chosen === i ? "on" : ""} ${over === i ? "over" : ""} ${model.calculating === b ? "go" : ""}`}
         trace={markClasses(edgeMark(model.lineage, a, b))}
         handlers={lineHandlers}
       />

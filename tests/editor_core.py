@@ -326,6 +326,14 @@ def redraw(page):
         frames(page)
 
 
+def details(page):
+    """Compare with the tables and check: Preview, and then Details in the
+    panel which it opens under the graph."""
+    if not page.locator("#flowDetails").is_visible():
+        page.click("#verify")
+    page.click("#flowDetails")
+
+
 def preview_says(page, results):
     """A preview whose server answers with these results, one for each step."""
     page.route(
@@ -337,7 +345,7 @@ def preview_says(page, results):
             )
         ),
     )
-    page.click("#verify")
+    details(page)
     page.click("#closeReport")
     page.unroute("**/verify")
 

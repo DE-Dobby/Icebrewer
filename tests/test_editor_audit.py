@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from editor_core import details
 from test_editor_menus import browser, editor  # noqa: F401
 
 
@@ -46,12 +47,14 @@ def test_a_held_key_previews_once(tmp_path, browser):  # noqa: F811
     with editor(tmp_path, browser, "en") as page:
         sent = []
         page.on("request", lambda r: sent.append(r.url.rsplit("/", 1)[1]))
-        page.locator("#verify").focus()
-        for _ in range(8):
-            page.keyboard.down("Enter")
+        for button in ("#verify", "#flowDetails"):
+            page.locator(button).focus()
+            for _ in range(8):
+                page.keyboard.down("Enter")
+                page.wait_for_timeout(500)
+            page.keyboard.up("Enter")
             page.wait_for_timeout(500)
-        page.keyboard.up("Enter")
-        page.wait_for_timeout(500)
+    assert sent.count("flow") == 1 and "flow_stop" not in sent
     assert sent.count("verify") == 1
 
 
@@ -84,7 +87,7 @@ def test_an_edit_outdates_the_preview_and_keeps_the_full_name(  # noqa: F811
     job(tmp_path, "serve:\n  sales.orders:\n    from: orders\n    mode: append\n")
     long = "orders with a very long name which does not fit in the box at all"
     with editor(tmp_path, browser, "en") as page:
-        page.locator("#verify").click()
+        details(page)
         page.locator("#closeReport").click()
         page.locator('.n[data-k="orders"]').click()
         page.locator("#nm").fill(long)

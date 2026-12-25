@@ -706,6 +706,8 @@ async function perform(op: string, payload: any) {
   state.inert = true;
   if (state.localRun) {
     state.previewGraph = null;
+    // What the run finds takes the place of what was shown before it.
+    state.flowing = false;
     state.notice = "";
     state.liveRun = { starting: true, steps: {} };
     state.liveMatched = false;

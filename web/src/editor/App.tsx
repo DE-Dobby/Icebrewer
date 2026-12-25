@@ -5,12 +5,13 @@ import { canSave, save } from "../core/session";
 import { gearMenu, moreMenu } from "./menu";
 import { Bars, ConflictDialog, goHome, LeaveDialog } from "./Messages";
 import { SaveState } from "./SaveState";
-import { runDate, startRun } from "../core/run";
+import { startRun } from "../core/run";
 import { AppendConfirm, LivePanel, Outcome, Receipt, UnwiredConfirm } from "./RunViews";
-import { LogDialog, preview, ReportDialog } from "./Reports";
+import { LogDialog, ReportDialog } from "./Reports";
 import { RunDatePanel, RunDateQuestion } from "./RunDate";
 import { Inspector } from "./Inspector";
 import { places } from "./registry";
+import { Dock, PreviewButton } from "../flow/Dock";
 import { useEditor } from "./useEditor";
 import { EditorPart } from "./EditorPart";
 
@@ -35,7 +36,7 @@ function TopBar() {
       <button className="bt" id="gear" aria-label={t("jobSettings")} aria-haspopup="menu" onClick={(e) => gearMenu(e.currentTarget)}>⚙</button>
       <button id="more" className="bt" aria-label={t("stepMore")} aria-haspopup="menu" aria-expanded="false" onClick={(e) => moreMenu(e.currentTarget)}>•••</button>
       <button className="bt" id="save" title={t("saveJobTip")} disabled={blocked || !canSave()} onClick={save}>{t("saveJob")}</button>
-      <button className="bt" id="verify" disabled={blocked} onClick={() => { runDate.previewChoice = null; preview(); }}>{t("preview")}</button>
+      <EditorPart><PreviewButton blocked={blocked} /></EditorPart>
       <button className="bt" id="transformOnly" hidden={!Object.values(s.N).some((n) => n.raw != null)} disabled={blocked || !!s.review} onClick={(e) => startRun(true, e.currentTarget)}>{t("transformOnly")}</button>
       <button className="bt p" id="go" disabled={blocked || !!s.review} onClick={(e) => startRun(false, e.currentTarget)}>{t("run")}</button>
     </div>
@@ -74,6 +75,7 @@ export function App() {
           {Studio && <EditorPart><Studio /></EditorPart>}
           <EditorPart><Canvas /></EditorPart>
         </div>
+        <EditorPart><Dock /></EditorPart>
         <div className="ins" id="ins" inert={s.inert} hidden={!!s.liveRun}>
           <EditorPart><Inspector /></EditorPart>
         </div>

@@ -3,6 +3,7 @@
 import pytest
 
 from icebrewer import i18n
+from editor_core import details
 from test_editor_menus import browser, editor  # noqa: F401
 from test_editor_run_date import dated_job, run
 
@@ -35,7 +36,7 @@ def run_now(page):
 
 
 def preview(page):
-    page.click("#verify")
+    details(page)
     page.locator("#report[open]").wait_for()
 
 
@@ -168,4 +169,4 @@ def test_closing_the_preview_returns_focus_to_its_button(
             page.click("#closeReport")
         else:
             page.keyboard.press("Escape")
-        page.locator("#verify:focus").wait_for()
+        page.locator("#flowDetails:focus").wait_for()

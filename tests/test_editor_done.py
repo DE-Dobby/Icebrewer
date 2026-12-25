@@ -8,6 +8,7 @@ import pytest
 from icebrewer import i18n
 from icebrewer.pipeline import parse
 from editor_core import (  # noqa: F401  (browser is a fixture)
+    details,
     add_step, browser, card, chosen, draft_state, editor, focused, frames, kept, open_step, page_job, shown_tab, step, until, view,
 )
 
@@ -487,7 +488,7 @@ def test_status_changed_marks_and_save_job(tmp_path, browser, lang):  # noqa: F8
 
 
 @pytest.mark.parametrize("lang", LANGS)
-@pytest.mark.parametrize("button", ["#verify", "#go"])
+@pytest.mark.parametrize("button", ["#flowDetails", "#go"])
 def test_run_and_preview_open_the_unfinished_step(tmp_path, browser, button, lang):  # noqa: F811
     t = i18n.strings(lang)
     project(tmp_path)
@@ -496,7 +497,7 @@ def test_run_and_preview_open_the_unfinished_step(tmp_path, browser, button, lan
         page.fill('#ins [data-c="0"]', "")
         card(page, "paid").click()
         page.click('#stepLeave [data-choice="leave"]')
-        page.click(button)
+        details(page) if button == "#flowDetails" else page.click(button)
         assert view(page) == ["orders", "cfg"]
         assert t["path"] in page.inner_text("#alert") or "orders" in page.inner_text(
             "#alert"
@@ -516,7 +517,7 @@ def test_a_lost_background_read_does_not_take_the_previews_message_away(tmp_path
         page.fill('#ins [data-c="0"]', "")
         card(page, "paid").click()
         page.click('#stepLeave [data-choice="leave"]')
-        page.click("#verify")
+        details(page)
         alert = page.locator("#alert")
         expect(alert).to_contain_text(t["path"])
         page.evaluate(

@@ -34,6 +34,8 @@ export interface CanvasModel {
   unfinished: (key: string) => string;
   changed: (key: string) => boolean;
   marks: Record<string, Mark>;
+  /** The step which a preview calculates, once that takes long enough to be shown. */
+  calculating: string | null;
   /** Changes when the old page would have drawn everything anew. The canvas then fits again. */
   drawn: string;
 }

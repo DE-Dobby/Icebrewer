@@ -6,6 +6,7 @@ import threading
 import pytest
 from editor_panels import open_search
 from test_answers import Standin
+from editor_core import details
 from test_editor_menus import browser, editor  # noqa: F401 - shared fixture
 
 from icebrewer import i18n
@@ -191,7 +192,7 @@ def test_make_a_check_again_after_a_preview_came_between(tmp_path, browser):  # 
         with page.expect_request("**/eval"):
             button.click()
         with page.expect_request("**/verify"):
-            page.click("#verify")
+            details(page)
         made[0].fulfill(json={"found": 1})
         previews[0].fulfill(json={"error": "no"})
         page.click("#closeReport")

@@ -174,6 +174,8 @@ export interface CardInput {
   unfinished: string;
   changed: boolean;
   mark?: Mark;
+  /** It is being calculated now, and that took long enough to be shown. */
+  calculating?: boolean;
 }
 
 export interface CardView {
@@ -273,7 +275,7 @@ export function cardView(c: CardInput): CardView {
   } else {
     unfinished = !!c.unfinished && state !== "failed";
     if (unfinished) status = "! " + c.unfinished;
-    else if (c.mark && state !== "failed") mark = c.mark;
+    else if (c.mark && (state !== "failed" || c.mark.state)) mark = c.mark;
     if (mark) status = mark.text;
   }
   const changed = !unfinished && c.changed;
@@ -282,7 +284,7 @@ export function cardView(c: CardInput): CardView {
 
   return {
     key,
-    className: ["n", band, ...classes.filter(Boolean), ...(warned ? ["warned"] : []), ...(mark ? ["marked"] : [])].join(" "),
+    className: ["n", band, ...classes.filter(Boolean), ...(warned ? ["warned"] : []), ...(mark ? ["marked"] : []), ...(c.calculating ? ["calc"] : [])].join(" "),
     title,
     label,
     full,

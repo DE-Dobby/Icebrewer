@@ -1,0 +1,40 @@
+/* The panel under the graph, and how a calculation is shown. Nothing here may move the graph. */
+#verify{display:inline-grid;justify-items:center;align-content:center;row-gap:0}
+#verify .widest{height:0;overflow:hidden;visibility:hidden;display:grid;justify-items:center}
+#verify .widest i{font-style:normal;height:0}
+.mid{grid-template-areas:"v" "d" "i"}
+#dock{grid-area:d;position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;background:#fff;border-top:1px solid var(--ln)}
+.dockGrip{position:absolute;top:-4px;left:0;right:0;height:8px;z-index:4;cursor:row-resize;touch-action:none}
+.dockGrip:hover,.dockGrip:focus-visible{background:var(--o3);opacity:.6}
+.dockHead{display:flex;align-items:center;gap:10px;height:40px;flex:none;padding:0 14px;white-space:nowrap}
+.dockHead b{min-width:40px;overflow:hidden;text-overflow:ellipsis}
+.dockHead .mark{overflow:hidden;text-overflow:ellipsis;color:var(--mu);font-size:12.5px}
+.dockHead .mark.good{color:var(--green)}.dockHead .mark.caution{color:#9a4b00}.dockHead .mark.bad{color:var(--red)}
+.dockHead .bt{padding:4px 10px;font-size:12.5px;flex:none}
+.dockDate{color:var(--mu);font-size:12.5px}.dockDate input{border:1px solid var(--ln);border-radius:7px;padding:2px 6px}
+#flowState{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--mu);font-size:12.5px}
+#flowState .secs{font-variant-numeric:tabular-nums}
+#flowSaid{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.dockBody{flex:1;min-height:0;display:flex;flex-direction:column;padding:0 14px 8px}
+.dockBody>p{margin:2px 0 6px;overflow-wrap:anywhere}
+#dock .tabs{flex:none;margin:0 0 4px}
+.dockRows{flex:1;min-height:0;overflow:auto;border:1px solid var(--ln);border-radius:8px}
+.dockRows.old{opacity:.55}
+.dockRows table{border-collapse:collapse;font-size:12.5px}
+.dockRows caption{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.dockRows :is(th,td){padding:4px 12px;text-align:left;white-space:nowrap;border-bottom:1px solid var(--ln);max-width:340px;overflow:hidden;text-overflow:ellipsis}
+.dockRows th{position:sticky;top:0;background:#fff;z-index:1}
+.dockRows th small{display:block;color:var(--mu);font-weight:500}
+.dockRows td.none{color:#a49b95}
+.dockRows>p{margin:8px 12px}
+.flowBar{position:absolute;top:-2px;left:0;right:0;height:3px;z-index:3;display:flex;background:var(--o2);pointer-events:none}
+.flowBar i{background:var(--o)}
+.flowBar i.now{background:repeating-linear-gradient(90deg,var(--o3) 0 12px,var(--o2) 12px 24px);background-size:24px 100%;animation:flowBar .6s linear infinite}
+@keyframes flowBar{to{background-position:24px 0}}
+#cv .n small span.mark.old{color:var(--mu);opacity:.75}
+#cv .n.calc{outline:2px solid var(--o)}
+#cv .n.calc:after{content:"";position:absolute;right:7px;top:50%;width:36px;height:36px;margin-top:-18px;box-sizing:border-box;border-radius:50%;border:2px solid var(--o2);border-top-color:var(--o);animation:flowTurn .8s linear infinite}
+@keyframes flowTurn{to{transform:rotate(1turn)}}
+@media(min-width:1080px){.mid{grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"v i" "d i"}}
+@media(max-width:1079px){#dock{max-height:none}}
+@media(max-width:600px){.dockHead{gap:6px;padding:0 8px}.dockHead .mark{display:none}#flowState{font-size:11.5px}.dockBody{padding:0 8px 8px}}

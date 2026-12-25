@@ -76,7 +76,7 @@ All modules are in `icebrewer/`.
 | YAML, transforms and checks | `pipeline.py`, `engine.py`, `safe_sql.py`, `integrity.py`, `upsert.py` |
 | Sources | `formats.py`, `files.py`, `database.py`, `s3.py`, `documents.py` |
 | Runs, history and resume | `jobs.py`, `job_versions.py`, `raw.py`, `resume.py`, `memory.py` |
-| Preview, comparison and lineage | `preview.py`, `compare.py`, `lineage.py`, `lineage_plan.py` |
+| Preview, comparison and lineage | `flow.py`, `head.py`, `preview.py`, `compare.py`, `lineage.py`, `lineage_plan.py` |
 | Catalog and connections | `storage.py`, `connections.py`, `secret_store.py` |
 
 ## Pull requests
