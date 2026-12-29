@@ -42,10 +42,6 @@ const README_PAGES = {
     en: { file: 'README.md', from: 'Install', to: 'Your first table' },
     ko: { file: 'README.ko.md', from: '설치하기', to: '첫 테이블 만들기' },
   },
-  'first-table': {
-    en: { file: 'README.md', from: 'Your first table', to: 'When to use it' },
-    ko: { file: 'README.ko.md', from: '첫 테이블 만들기', to: '어떤 작업에 잘 맞을까요?' },
-  },
 };
 
 export function readmeSection(file, from, to) {
