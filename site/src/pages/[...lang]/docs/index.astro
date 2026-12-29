@@ -1,0 +1,85 @@
+---
+import Base from '../../../layouts/Base.astro';
+import Video from '../../../components/Video.astro';
+import DocsMenu from '../../../components/DocsMenu.astro';
+import { marked } from 'marked';
+import { langPaths, url } from '../../../lib/paths.mjs';
+import { TEXT } from '../../../lib/text.mjs';
+import { posts } from '../../../lib/blog.mjs';
+import { pageSource, readmeSection } from '../../../lib/docs.mjs';
+import { render } from '../../../lib/markdown.mjs';
+import { summary } from '../../../lib/summary.mjs';
+
+export const getStaticPaths = langPaths;
+const { lang } = Astro.props;
+const t = TEXT[lang];
+const ko = lang === 'ko';
+
+// The paragraph which says what it is, and what it does not fit, from the README.
+const file = ko ? 'README.ko.md' : 'README.md';
+const readme = (await import('node:fs')).readFileSync(`../${file}`, 'utf-8');
+const about = readme.split('\n\n').find((p) => p.startsWith(ko ? 'Icebrewer는 ' : 'Icebrewer is a '));
+if (!about) throw new Error(`${file}: no paragraph which says what Icebrewer is`);
+const not = marked.lexer(ko
+  ? readmeSection(file, '어떤 작업에 잘 맞을까요?', '도움받기와 기여하기')
+  : readmeSection(file, 'When to use it', 'Help and contributing')).find((x) => x.type === 'list');
+// The bold first words of each: "Several users.", "Windows." and so on.
+const limits = not.items.slice(0, 4).map((item) => render(item.text.split(/(?<=\.|요\.) /)[0], { from: file, lang }).html);
+
+// The three commands of the README's section on the first table.
+const text = pageSource('first-table', lang).text;
+let init = marked.lexer(text).find((x) => x.type === 'code').text.split('\n').slice(0, 3).join('\n');
+// Korean names for the job and its steps, as the Korean README says.
+if (ko) init = init.replace('init my-pipeline', 'init my-pipeline --lang ko');
+const install = marked.lexer(pageSource('install', lang).text).find((x) => x.type === 'code').text;
+
+const c = ko ? {
+  title: 'Icebrewer 설명서', steps: '세 단계로 첫 테이블 만들기', want: '하고 싶은 일로 찾기', limits: '이럴 땐 맞지 않아요',
+  list: [['설치하기', 'macOS와 Linux, Python 3.11 이상', install], ['예제 만들기', '예제 파일과 작업이 생겨요', init], ['편집기 열기', '나온 주소를 열고 실행을 눌러요', 'icebrewer ui --lang ko']],
+  want_: [
+    ['매일 들어오는 파일을 담고 싶어요', '하루치만 읽고 그날만 바꿔요', 'guide/#기준일자'],
+    ['DB에서 바뀐 것만 읽고 싶어요', '어디까지 읽었는지 기억해요', 'database/#바뀐-행만-읽기'],
+    ['담기 전에 확인하고 싶어요', '바뀔 행을 미리 봐요', 'guide/#적재-전-변경-사항-비교'],
+    ['잘못 담은 걸 되돌리고 싶어요', '이전 스냅샷을 골라요', 'first-table/#담기--적재하고-이전-상태로-되돌려요'],
+    ['파이썬 코드를 쓰고 싶어요', '함수를 단계로 끼워 넣어요', 'python/'],
+    ['Airflow로 돌리고 싶어요', '작업 하나를 명령 하나로 실행해요', 'guide/#작업-등록'],
+  ],
+} : {
+  title: 'Icebrewer documentation', steps: 'Your first table in three steps', want: 'What do you want to do?', limits: 'Where it does not fit',
+  list: [['Install', 'macOS and Linux, Python 3.11 or later', install], ['Make the example', 'You get sample files and a job', init], ['Open the editor', 'Open the printed address and press Run', 'icebrewer ui']],
+  want_: [
+    ['Load files that arrive every day', 'Read one day’s file and replace that day', 'guide/#run-date'],
+    ['Read only what changed in a database', 'Icebrewer remembers how far it has read', 'database/#read-only-changed-rows'],
+    ['Check before loading', 'See which rows would change', 'guide/#compare-before-loading'],
+    ['Undo a bad load', 'Choose an earlier snapshot', 'first-table/#pour--load-and-restore'],
+    ['Use my own Python code', 'Call a function as a step', 'python/'],
+    ['Run it from Airflow', 'One command runs a job', 'guide/#register-jobs'],
+  ],
+};
+const latest = posts(lang).slice(0, 3);
+---
+<Base lang={lang} page="docs/" title={c.title} description={summary(about, c.title)} section="docs">
+  <div class="lay">
+    <DocsMenu lang={lang} current="" />
+    <main class="home">
+      <details class="small"><summary>{t.menu}</summary><DocsMenu lang={lang} current="" inline /></details>
+      <h1>{c.title}</h1>
+      <div class="lead prose"><Fragment set:html={render(about, { from: file, lang }).html} /></div>
+      <Video lang={lang} />
+      <h2>{c.steps}</h2>
+      {c.list.map(([name, say, code]) => (
+        <div class="step"><div><h3>{name}</h3><p>{say}</p></div><pre class="term" tabindex="0">{code}</pre></div>
+      ))}
+      <h2>{c.want}</h2>
+      <div class="tiles">
+        {c.want_.map(([name, say, to]) => <a href={url(lang, 'docs/' + to)}><b>{name}</b><span>{say}</span></a>)}
+      </div>
+    </main>
+    <aside>
+      <h2 style="font-size:19px;margin-bottom:6px">{t.latest}</h2>
+      {latest.map((p) => <a class="art" href={url(lang, `blog/${p.slug}/`)}><b>{p.title}</b><span>{p.description}</span></a>)}
+      <p style="margin-top:14px"><a class="more" href={url(lang, 'blog/')}>{t.allPosts}</a></p>
+      <div class="box prose"><b>{c.limits}</b><ul>{limits.map((l) => <li set:html={l} />)}</ul></div>
+    </aside>
+  </div>
+</Base>

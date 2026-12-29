@@ -1,0 +1,47 @@
+WEBVTT
+
+00:01.900 --> 00:04.900
+Icebrewer: Brew your data. Taste it. Pour it into Apache Iceberg.
+
+00:06.800 --> 00:12.500
+Drop your files, and they become steps.
+
+00:12.800 --> 00:16.800
+Drag a line to connect them.
+
+00:17.100 --> 00:22.400
+Keep only the paid orders.
+
+00:22.800 --> 00:30.000
+Join the customers to add a region.
+
+00:31.800 --> 00:35.300
+A check guards the table.
+
+00:35.600 --> 00:39.100
+If a rule breaks, the table stays as it was.
+
+00:39.400 --> 00:43.400
+See what will change before it loads.
+
+00:43.700 --> 00:47.500
+One order changed, and one is new.
+
+00:49.300 --> 00:55.600
+Press Run to load your Iceberg table.
+
+00:56.000 --> 01:01.700
+Go back to an earlier snapshot when you need to.
+
+01:02.000 --> 01:05.200
+Write Python beside its result.
+
+01:05.500 --> 01:08.500
+Compare a job before and after a change.
+
+01:08.800 --> 01:11.800
+Look back at your runs, day by day.
+
+01:12.900 --> 01:14.900
+uv tool install icebrewer
+github.com/DE-Dobby/Icebrewer

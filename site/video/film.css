@@ -1,0 +1,71 @@
+@font-face { font-family: Pretendard; font-weight: 500; src: url(/fonts/Pretendard-Medium.subset.woff2); }
+@font-face { font-family: Pretendard; font-weight: 600; src: url(/fonts/Pretendard-SemiBold.subset.woff2); }
+@font-face { font-family: Pretendard; font-weight: 700; src: url(/fonts/Pretendard-Bold.subset.woff2); }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 500; src: url(/fonts/IBMPlexMono-Medium.woff2); }
+
+:root {
+  --orange: #d9480f; --deep: #b8440f; --ink: #241c17; --soft: #6f625a; --ground: #fefdfb;
+  --bean: #f1e8e2; --beanline: #d8c5b9; --beanink: #6e4430;
+  --drip: #fbefe7; --dripline: #eccbb7;
+  --ice: #e4f1f7; --iceline: #bbd9e5; --iceink: #1d5a76;
+}
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--ground); overflow: hidden; }
+#stage {
+  position: relative; width: 1920px; height: 1080px; overflow: hidden;
+  background: var(--ground); color: var(--ink);
+  font-family: Pretendard, sans-serif; -webkit-font-smoothing: antialiased;
+}
+#stage > div { position: absolute; }
+
+/* The screen. Its ground is that of the canvas, so only a fine edge parts them. */
+#panel {
+  left: 60px; top: 44px; width: 1800px; height: 844px; border-radius: 26px; overflow: hidden;
+  background: #fff; box-shadow: 0 0 0 1.5px #e6dbd3, 0 2px 4px #4a2a140d, 0 24px 60px -18px #4a2a1433;
+}
+#worlds, #veil, .world, .cam { position: absolute; inset: 0; }
+.world { overflow: hidden; }
+.cam { inset: auto; left: 0; top: 0; transform-origin: 0 0; }
+.cam iframe { position: absolute; left: 0; top: 0; border: 0; background: var(--ground); }
+.cam > svg { position: absolute; left: 0; top: 0; overflow: visible; }
+.trail { fill: none; stroke: var(--orange); stroke-linecap: round; }
+.ring { fill: none; stroke: var(--orange); }
+.pointer { position: absolute; left: 0; top: 0; width: 44px; height: 52px; transform-origin: 5px 4px; overflow: visible; }
+.press { position: absolute; width: 0; height: 0; }
+.press i { position: absolute; left: -34px; top: -34px; width: 68px; height: 68px; border-radius: 50%; border: 5px solid var(--orange); }
+#veil { pointer-events: none; }
+.field { position: absolute; inset: 0; display: grid; place-items: center; }
+.field div { display: flex; align-items: center; gap: 44px; font-weight: 700; font-size: 168px; letter-spacing: -.035em; }
+.field svg { width: 176px; height: 176px; overflow: visible; }
+
+/* The settings brought near. */
+.near { position: absolute; left: 0; top: 0; width: 690px; height: 844px; overflow: hidden; background: #fff; border-left: 1.5px solid #e6dbd3; }
+
+/* One line, always at the same place. */
+#band { left: 60px; right: 60px; top: 888px; height: 192px; }
+#captions { position: absolute; inset: 0 auto 0 0; width: 1290px; }
+.caption {
+  position: absolute; left: 4px; top: 61px; font-size: 54px; line-height: 70px; font-weight: 700;
+  letter-spacing: -.022em; white-space: nowrap;
+}
+:lang(ko) .caption { letter-spacing: -.03em; }
+.caption em { font-style: normal; color: var(--orange); }
+#nav { position: absolute; right: 0; top: 74px; height: 44px; display: flex; align-items: center; }
+#nav .stop { display: flex; align-items: center; gap: 11px; font-size: 28px; font-weight: 600; letter-spacing: -.01em; }
+#nav .stop svg { width: 34px; height: 34px; overflow: visible; }
+#nav .way { width: 46px; height: 4px; border-radius: 2px; margin: 0 14px; background: #e6dbd3; overflow: hidden; }
+#nav .way i { display: block; height: 100%; border-radius: 2px; background: var(--orange); transform-origin: 0 50%; }
+
+/* The opening and the end. */
+#front { inset: 0; }
+#front > * { position: absolute; }
+.mark { width: 640px; height: 640px; transform-origin: 0 0; overflow: visible; }
+.name { font-weight: 700; font-size: 168px; line-height: 200px; letter-spacing: -.045em; white-space: nowrap; }
+.said { font-weight: 600; font-size: 56px; line-height: 72px; letter-spacing: -.022em; white-space: nowrap; }
+.said span { display: inline-block; white-space: pre; }
+.command {
+  font: 500 50px/1 "IBM Plex Mono", monospace; letter-spacing: -.02em; white-space: pre;
+  background: var(--ink); color: #fff; border-radius: 22px; padding: 35px 46px 37px;
+}
+.command b { color: #f5b08a; font-weight: 500; }
+.address { font-weight: 600; font-size: 44px; line-height: 56px; letter-spacing: -.015em; white-space: nowrap; }

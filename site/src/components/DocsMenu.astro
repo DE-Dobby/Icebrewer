@@ -1,0 +1,28 @@
+---
+import { menu, pageSource } from '../lib/docs.mjs';
+import { render } from '../lib/markdown.mjs';
+import { url } from '../lib/paths.mjs';
+import { TEXT } from '../lib/text.mjs';
+
+const { lang, current, inline = false } = Astro.props;
+const titleOf = (name) => {
+  const { text, from } = pageSource(name, lang);
+  return render(text, { from, lang }).title;
+};
+const groups = menu(lang, titleOf);
+const Tag = inline ? 'div' : 'nav';
+---
+<Tag class="side" aria-label={inline ? undefined : TEXT[lang].menu}>
+  {groups.map((group) => (
+    <>
+      <h4>{group.heading}</h4>
+      <ul>
+        {group.items.map((item) => {
+          const on = item.name === current && !item.anchor;
+          const to = url(lang, 'docs/' + (item.name ? item.name + '/' : '')) + (item.anchor ? '#' + item.anchor : '');
+          return <li><a href={to} class:list={[{ on }]} aria-current={on ? 'page' : undefined}>{item.label}</a></li>;
+        })}
+      </ul>
+    </>
+  ))}
+</Tag>
