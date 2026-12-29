@@ -207,6 +207,16 @@ def without_values(report):
         without_values(later)
 
 
+def warn_new_files(lang, report):
+    """What the run's tables miss by reading new files only, also with --json."""
+    for step in report.get("steps", {}).values():
+        for found in step.get("account", {}).get("warnings", ()):
+            if found["kind"].startswith("newFiles"):
+                warn(lang, found["kind"], **found)
+    for later in report.get("downstream", {}).values():
+        warn_new_files(lang, later)
+
+
 def command(args):
     """The start of a command line for this project, to copy."""
     cmd = ["icebrewer"]
@@ -1181,6 +1191,8 @@ def _main():
             result = dispatch(args)
         if result is None:
             return
+        if args.command == "run":
+            warn_new_files(lang, result)
         night = args.command == "run" and args.all
         if args.command == "maintain":
             from .care_cli import show

@@ -1,0 +1,27 @@
+---
+import Base from '../../../layouts/Base.astro';
+import { day, posts } from '../../../lib/blog.mjs';
+import { LANGS, url } from '../../../lib/paths.mjs';
+import { TEXT } from '../../../lib/text.mjs';
+import { render } from '../../../lib/markdown.mjs';
+
+export function getStaticPaths() {
+  return LANGS.flatMap((lang) =>
+    posts(lang).map((post) => ({ params: { lang: lang === 'en' ? undefined : lang, slug: post.slug }, props: { lang, post } })),
+  );
+}
+const { lang, post } = Astro.props;
+const t = TEXT[lang];
+// Links of a post are written from the root of the repository, or of the site.
+const { html } = render(post.body, { from: 'post', lang });
+---
+<Base lang={lang} page={`blog/${post.slug}/`} title={post.title} description={post.description} section="blog" type="article">
+  <main class="page">
+    <article class="prose" data-pagefind-body>
+      <p class="meta">{post.tag} · <time datetime={post.date}>{day(post.date, lang)}</time></p>
+      <h1>{post.title}</h1>
+      <Fragment set:html={html} />
+    </article>
+    <p class="source"><a class="more" href={url(lang, 'blog/')}>{t.allPosts}</a></p>
+  </main>
+</Base>

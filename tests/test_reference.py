@@ -57,15 +57,20 @@ def test_reference():
 
 
 def test_readme_examples():
-    examples = []
-    for path in ("README.md", "README.ko.md"):
-        text = Path(path).read_text()
+    commands = []
+    for readme, page in (
+        ("README.md", "docs/first-table.md"),
+        ("README.ko.md", "docs/first-table.ko.md"),
+    ):
+        text = Path(page).read_text()
         snippets = re.findall(r"```yaml\n(.*?)```", text, re.S)
         assert len(snippets) == 2
         graph = pipeline.compile_graph(pipeline.parse("\n".join(snippets)))
         assert graph["steps"]["publish"]["mode"] == "upsert"
-        examples.append(re.findall(r"```sh\n(.*?)```", text, re.S))
-    assert examples[0] == examples[1]
+        commands.append(
+            [re.findall(r"```sh\n(.*?)```", t, re.S) for t in (Path(readme).read_text(), text)]
+        )
+    assert commands[0] == commands[1]
 
 
 def test_latest_revision_example(tmp_path):

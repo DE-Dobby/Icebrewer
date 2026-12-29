@@ -1,0 +1,15 @@
+---
+import Base from '../layouts/Base.astro';
+import { url } from '../lib/paths.mjs';
+// One page answers every wrong address, so it speaks both languages.
+---
+<Base lang="en" page="404.html" title="Page not found" description="This page does not exist." noindex find={false}>
+  <main class="page prose">
+    <h1>Page not found</h1>
+    <p>There is no page at this address. <a href={url('en')}>Front page</a> · <a href={url('en', 'docs/')}>Docs</a></p>
+    <div lang="ko">
+      <h2>페이지가 없어요</h2>
+      <p>이 주소에는 페이지가 없어요. <a href={url('ko')}>처음 화면</a> · <a href={url('ko', 'docs/')}>설명서</a></p>
+    </div>
+  </main>
+</Base>

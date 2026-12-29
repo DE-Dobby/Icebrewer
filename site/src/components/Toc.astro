@@ -1,0 +1,11 @@
+---
+import { TEXT } from '../lib/text.mjs';
+const { lang, headings, max = 3 } = Astro.props;
+const list = headings.filter((h) => h.depth >= 2 && h.depth <= max);
+---
+{list.length > 0 && (
+  <div class="toc">
+    <h4>{TEXT[lang].onThisPage}</h4>
+    <ul>{list.map((h) => <li><a href={'#' + h.id} class={'d' + h.depth}>{h.text}</a></li>)}</ul>
+  </div>
+)}

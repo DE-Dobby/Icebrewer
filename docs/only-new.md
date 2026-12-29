@@ -17,11 +17,13 @@ Paths resolve beside the YAML file. Without `only_new`, `orders: orders/*.csv` r
 
 With `only_new: true`, run `icebrewer verify orders.yaml` to see the pending paths for each target. In the editor choose **New files only** and expand **Files to read** under **How it is compared** in Preview. Sampling limits parsed rows per source, but file identity still requires scanning bytes. A target with no new files reports `no_new_files` and writes no snapshot, even when no files match. Use append for recurring jobs. Create works for the first load. Overwrite is rejected.
 
-Each target tracks files independently. Transformations see only its pending files. For a join against all customers, leave the customers source in the default mode. When combining two incremental inputs, a previously seen input with no pending files supplies an empty table. A first batch needs a schema from each input. A file counts as consumed even if a filter discards all its rows.
+Each target tracks files independently. Transformations see only its pending files. For a join against all customers, leave the customers source in the default mode. When combining two incremental inputs, a previously seen input with no pending files supplies an empty table. A first batch needs a schema from each input. A file counts as consumed even if a filter discards all its rows. `verify`, run and the editor warn when seeing only the pending files can lose rows or count them wrong, and the job still runs.
 
 ## File handoff
 
 Write outside the pattern, close the file, then rename it into place on the same filesystem. Use a new path for each batch. Icebrewer hashes every match with SHA-256 but parses only pending files. It checks file identity, size and timestamps across hashing, a 100 ms quiet interval, parsing and staging, including one final check after staging and before the catalog commit. This check does not lock the source files. A writer paused long enough can look finished. Only the producer knows when the file is complete.
+
+A file which comes into an earlier day's folder after that day's last run is not read by later runs.
 
 An existing resolved path with changed bytes stops the run. Deleting a loaded file leaves its rows and receipt intact. Restoring identical bytes at the same path skips it. Moving or copying it to another path can load it again. Start tracking on a fresh target or move historical inputs out of the pattern. Prior loads without tracking cannot be inferred from rows.
 

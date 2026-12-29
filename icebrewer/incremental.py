@@ -77,8 +77,12 @@ _NAMED = {
 }
 
 
-# What a database reads as the day or the time of the query.
-_MOVING = {"now", "today", "tomorrow", "yesterday"}
+# A text which a database reads as the day or the time of the query, also with a
+# time of day or a zone beside it, as 'today 12:00' and 'tomorrow allballs'.
+_WORD = r"(?:now|today|tomorrow|yesterday)"
+_HALF = r"(?:[ap]\.?m\.?)"
+_BESIDE = rf"(?:[\d:.+-]+{_HALF}?|{_HALF}|allballs|utc|gmt|z|[a-z]+/[a-z_]+)"
+_MOVING = re.compile(rf"(?:{_BESIDE} )*{_WORD}(?: (?:{_WORD}|{_BESIDE}))*")
 
 
 def unsafe(tree):
@@ -99,7 +103,7 @@ def unsafe(tree):
                 name, name.upper()
             )
         if isinstance(node, exp.Literal) and node.is_string:
-            if node.this.strip().lower() in _MOVING:
+            if _MOVING.fullmatch(" ".join(node.this.lower().split())):
                 return f"'{node.this}'"
         if isinstance(node, exp.In) and node.args.get("query"):
             return "IN (SELECT)"
@@ -333,6 +337,75 @@ def _check_path(steps, source, target):
                 "incremental",
                 k,
             )
+
+
+def new_files_warnings(steps):
+    """What a table loses or counts wrong because a run reads the new files only,
+    as ``step -> [warning]``. The walk is that of ``_check_path``, but nothing is
+    refused: such a job ran before this was said, and goes on to run."""
+    new = [
+        k
+        for k, s in steps.items()
+        if s.get("only_new") and not s.get("save_raw")
+    ]
+    found = {}
+    for source in new:
+        for target in loads(steps, source):
+            load = steps[target]
+            if load["mode"] not in MODES:
+                continue
+            if "replace_by" in load:
+                _note(found, target, "newFilesReplaceBy")
+            carries = {k for k in steps if k in new or set(new) & ancestors(steps, k)}
+            for k in path(steps, source, target):
+                if kind := _new_files_risk(steps[k], load["mode"], carries):
+                    _note(found, k, kind)
+    return found
+
+
+def _note(found, step, kind):
+    said = found.setdefault(step, [])
+    if all(w["kind"] != kind for w in said):
+        said.append(dict(kind=kind, step=step))
+
+
+def _new_files_risk(step, mode, carries):
+    """``carries`` are the steps which hold the rows of new files only. The other
+    inputs of a step are read in full."""
+    kind = step["type"]
+    sides = [d in carries for d in step.get("inputs", [])]
+    if kind == "aggregate":
+        return "newFilesTotal"
+    if kind == "join":
+        how = step.get("how", "inner")
+        # One side of new files, and it is the side whose rows the join keeps.
+        ok = sides == [True, False] and how != "right" and how != "full"
+        ok = ok or sides == [False, True] and how in ("inner", "right")
+        return None if ok else "newFilesJoin"
+    if kind == "union":
+        return "newFilesUnion" if mode == "append" and not all(sides) else None
+    if kind == "dedupe":
+        return "newFilesDedupe" if mode == "append" else None
+    if kind == "sql":
+        if sum(sides) > 1:
+            return "newFilesJoin"
+        return _query_risk(step["query"], mode)
+    return None
+
+
+def _query_risk(query, mode):
+    """What a SELECT gets wrong over new files only. One which cannot be read is
+    let be, and so is a choice of one row for each key before an upsert."""
+    from sqlglot import exp
+
+    for tree in parsed(query, ("postgres",)):
+        if tree is None:
+            continue
+        if tree.find(exp.AggFunc, exp.Group):
+            return "newFilesTotal"
+        if mode == "append" and tree.find(exp.Distinct):
+            return "newFilesDedupe"
+    return None
 
 
 def _check_keep(steps, source, target, between, dedupe):

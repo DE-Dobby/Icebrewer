@@ -152,8 +152,8 @@ def latest(row, steps, sources):
     if last["status"] == "not_run":
         held = sources.get(chains.HELD) or {}
         last["blocked_by"] = dict(job=held.get("job"), name=held.get("name"))
-    last["tables_loaded"] = len(state["loaded"]) if state else 0
-    last["tables_total"] = len(state["targets"]) if state else 0
+    last["tables_loaded"] = len(state.get("loaded", ())) if state else 0
+    last["tables_total"] = len(state.get("targets", ())) if state else 0
     uncertain = []
     if last["status"] in FAILED and state:
         uncertain = [state["targets"][k] for k in state.get("uncertain", [])]

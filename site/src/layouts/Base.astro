@@ -1,0 +1,98 @@
+---
+import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css';
+import '@fontsource/ibm-plex-mono/latin-400.css';
+import '@fontsource/ibm-plex-mono/latin-500.css';
+import '../styles/site.css';
+import { BASE, LANGS, absolute, asset, url } from '../lib/paths.mjs';
+import { TEXT } from '../lib/text.mjs';
+
+// `page` is the address below the language, such as "docs/guide/".
+const { lang, page, title, description, section = '', type = 'website', find = true, noindex = false } = Astro.props;
+const t = TEXT[lang];
+const other = t.otherLang;
+const full = page === '' ? `Icebrewer · ${title}` : `${title} · Icebrewer`;
+const card = absolute(asset(lang === 'ko' ? 'img/social-ko.png' : 'media/social.png'));
+const links = [
+  ['start', 'docs/first-table/'],
+  ['docs', 'docs/'],
+  ['blog', 'blog/'],
+  ['changelog', 'changelog/'],
+];
+const words = JSON.stringify({ play: t.play, pause: t.pause, seek: t.seek, full: t.fullScreen, close: t.close, enlarge: t.enlarge, copied: t.copied, nothing: t.nothing, off: t.searchOff, base: BASE });
+---
+<!doctype html>
+<html lang={lang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{full}</title>
+    <meta name="description" content={description} />
+    <meta name="theme-color" content="#fefdfb" />
+    <link rel="icon" href={asset('icebrewer.svg')} type="image/svg+xml" />
+    <link rel="alternate" type="application/rss+xml" title={`Icebrewer ${t.blog}`} href={url(lang, 'blog/rss.xml')} />
+    {noindex ? (
+      <meta name="robots" content="noindex" />
+    ) : (
+      <>
+        <link rel="canonical" href={absolute(url(lang, page))} />
+        {LANGS.map((l) => <link rel="alternate" hreflang={l} href={absolute(url(l, page))} />)}
+        <link rel="alternate" hreflang="x-default" href={absolute(url('en', page))} />
+        <meta property="og:url" content={absolute(url(lang, page))} />
+      </>
+    )}
+    <meta property="og:type" content={type} />
+    <meta property="og:site_name" content="Icebrewer" />
+    <meta property="og:title" content={full} />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content={card} />
+    <meta property="og:image:width" content="1280" />
+    <meta property="og:image:height" content="640" />
+    <meta property="og:locale" content={lang === 'ko' ? 'ko_KR' : 'en_US'} />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body data-words={words}>
+    <a class="skip" href="#content">{t.skip}</a>
+    <header>
+      <div class:list={['w', 'in', { wide: section === 'docs' }]}>
+        <a class="logo" href={url(lang)}><img src={asset('icebrewer.svg')} alt="" width="32" height="32" />Icebrewer</a>
+        {find && <button type="button" class="find" data-find aria-keyshortcuts="/">{t.search}</button>}
+        <nav aria-label={t.nav}>
+          {links.map(([key, to]) => (
+            <a href={url(lang, to)} class:list={[{ on: section === key }]} aria-current={section === key ? 'page' : undefined}>{t[key]}</a>
+          ))}
+          <span class="sp"></span>
+          <a href="https://github.com/DE-Dobby/Icebrewer">{t.github}</a>
+          <a href={noindex ? url(other) : url(other, page)} class="mu" lang={other} hreflang={other}>{t.other}</a>
+        </nav>
+      </div>
+    </header>
+    <div id="content" tabindex="-1">
+      <slot />
+    </div>
+    <footer>
+      <div class:list={['w', { wide: section === 'docs' }]}>
+        <div class="links">
+          <span>Icebrewer · Apache 2.0</span><span class="sp"></span>
+          <a href="https://github.com/DE-Dobby/Icebrewer">{t.github}</a>
+          <a href={url(lang, 'changelog/')}>{t.changelog}</a>
+          <a href="https://github.com/DE-Dobby/Icebrewer/blob/main/SECURITY.md">{t.security}</a>
+          <a href="https://github.com/DE-Dobby/Icebrewer/blob/main/CONTRIBUTING.md">{t.contributing}</a>
+        </div>
+        <p>{t.trademarks}</p>
+      </div>
+    </footer>
+    {find && (
+      <dialog class="search" aria-label={t.search}>
+        <div class="bar">
+          <input type="search" placeholder={t.search} aria-label={t.search} autocomplete="off" spellcheck="false" />
+          <form method="dialog"><button>{t.close}</button></form>
+        </div>
+        <p class="status" role="status"></p>
+        <ol></ol>
+      </dialog>
+    )}
+    <script>
+      import '../lib/client.js';
+    </script>
+  </body>
+</html>

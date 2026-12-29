@@ -1413,7 +1413,10 @@ def display(data, cmd, lang):
             emit(t["renamedColumns"], original, "→", alias)
         for w in warnings:
             kind = w["kind"]
-            if kind == "emptied":
+            # The run itself says it on stderr. A record of it says it here.
+            if kind.startswith("newFiles") and cmd == "run":
+                continue
+            if kind == "emptied" or kind.startswith("newFiles"):
                 emit("⚠", t[kind].format(**w))
                 continue
             parts = [label(kind)]
