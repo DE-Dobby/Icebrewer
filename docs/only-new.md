@@ -23,6 +23,8 @@ Each target tracks files independently. Transformations see only its pending fil
 
 Write outside the pattern, close the file, then rename it into place on the same filesystem. Use a new path for each batch. Icebrewer hashes every match with SHA-256 but parses only pending files. It checks file identity, size and timestamps across hashing, a 100 ms quiet interval, parsing and staging, including one final check after staging and before the catalog commit. This check does not lock the source files. A writer paused long enough can look finished. Only the producer knows when the file is complete.
 
+A file which comes into an earlier day's folder after that day's last run is not read by later runs.
+
 An existing resolved path with changed bytes stops the run. Deleting a loaded file leaves its rows and receipt intact. Restoring identical bytes at the same path skips it. Moving or copying it to another path can load it again. Start tracking on a fresh target or move historical inputs out of the pattern. Prior loads without tracking cannot be inferred from rows.
 
 ## Recovery and storage

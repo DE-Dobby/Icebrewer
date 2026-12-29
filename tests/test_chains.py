@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from icebrewer import chains, cli, i18n, jobs, run_date, storage
+from icebrewer import chains, cli, day_history, i18n, jobs, overview, run_date, storage
 
 
 def write(root, name, after=(), mode="append", rows=None, extra="", source=None):
@@ -604,3 +604,37 @@ def test_the_same_run_id_keeps_the_dates_of_its_night(tmp_path):
     assert chains.run_all(tmp_path, run_id="n")["status"] == "success"
     assert jobs.logs(tmp_path, "two")[0]["run_date"] == "2026-01-05"
     assert table(tmp_path, "one") == [2] and table(tmp_path, "two") == [1]
+
+
+@pytest.mark.parametrize("again", ["run", "run_all", "resume"])
+def test_a_job_which_failed_before_it_began_in_a_run_of_all_runs_again(
+    tmp_path, monkeypatch, again
+):
+    path = write(tmp_path, "orders", rows=[1, 2])
+    apply(tmp_path, path)
+
+    def broken(*args, **kwargs):
+        raise ValueError("broken")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs, "fixed_date", broken)
+        report = chains.run_all(tmp_path)
+    assert report["failed"] == ["orders"]
+    assert history(tmp_path, "orders") == [("failed", report["run_id"])]
+    # What the history, the job list and the resume button read of that row.
+    found = jobs.logs(tmp_path, "orders", latest=True)[0]
+    assert found["night"] and found["tables_loaded"] == found["tables_total"] == 0
+    assert found["resume"] == dict(available=False, reason="not_kept")
+    assert overview.listing(tmp_path)
+    with jobs.database(tmp_path) as db:
+        assert overview.summaries(db, tmp_path, {"orders": ["shop.orders"]})
+    with pytest.raises(Exception, match="not_kept"):
+        jobs.run(tmp_path, path, resume=True)
+
+    if again == "run":
+        jobs.run(tmp_path, path)
+    else:
+        assert chains.run_all(tmp_path, resume=again == "resume")["status"] == "success"
+    assert table(tmp_path, "orders") == [1, 2]
+    # The day and the run of all which the history page reads.
+    assert day_history.run(tmp_path, "orders", report["run_id"])

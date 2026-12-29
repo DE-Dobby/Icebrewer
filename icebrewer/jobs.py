@@ -792,7 +792,7 @@ def loaded_appends(state, steps):
         targets = append_targets(steps)
     return [
         state["targets"][k]
-        for k in [*state["loaded"], *state.get("uncertain", [])]
+        for k in [*state.get("loaded", ()), *state.get("uncertain", [])]
         if state["targets"][k] in targets
     ]
 
@@ -860,8 +860,8 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                 if (called := step_names(recorded).get(peak, peak)) != peak:
                     r["memory"]["peak_name"] = called
             r.update(
-                tables_loaded=len(state["loaded"]) if state else 0,
-                tables_total=len(state["targets"]) if state else 0,
+                tables_loaded=len(state.get("loaded", ())) if state else 0,
+                tables_total=len(state.get("targets", ())) if state else 0,
             )
             if r["status"] == "running" and state and state.get("retry"):
                 r["retry"] = state["retry"]
@@ -1526,7 +1526,7 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                 run_id = previous["run_id"]
                 row = previous["rowid"]
                 state = json.loads(previous["sources"]).get(recovery.KEY)
-                require(state, "not_kept")
+                require(state and not state.keys() <= {"night"}, "not_kept")
                 state.pop("interrupted", None)
                 state.pop("stopped", None)
                 require(
