@@ -486,6 +486,8 @@ def _verify(
                     memory.check()
                     record["rows"] = record["after"]
                     integrity.account(s, {d: data[d] for d in deps}, value, stats)
+                    if found := incremental.new_files_warnings(steps).get(k):
+                        stats.setdefault("warnings", []).extend(found)
                     if s["mode"] == "upsert":
                         stats.update(
                             {
@@ -517,6 +519,8 @@ def _verify(
                 plan.rows = len(value)
             value = engine.hold(k, s, value, data, unlisted)
             integrity.account(s, {d: data[d] for d in deps}, value, stats)
+            if found := incremental.new_files_warnings(steps).get(k):
+                stats.setdefault("warnings", []).extend(found)
             if notes := record.pop("notes", None):
                 stats.setdefault("warnings", []).extend(notes)
             record["account"] = stats

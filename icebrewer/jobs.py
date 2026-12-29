@@ -1168,7 +1168,7 @@ def step_record(step, value, rule, observed=None):
         account["warnings"] = [
             {
                 f: w[f]
-                for f in ("kind", "columns", "table", "rows", "snapshot")
+                for f in ("kind", "columns", "table", "rows", "snapshot", "step")
                 if f in w
             }
             for w in account["warnings"]

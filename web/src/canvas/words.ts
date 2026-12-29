@@ -53,10 +53,15 @@ export function joinedWords(pairs: [string, string][]) {
     .join(", ");
 }
 
+// Written out whole: the page is sent only the sentences whose key stands in it.
+const NEW_FILES = ["newFilesJoin", "newFilesTotal", "newFilesUnion", "newFilesDedupe", "newFilesReplaceBy"] as const;
+
 export function warningText(account: any, w: any): string {
   if (w.kind === "rawAppend") return t("rawAppend");
   if (w.kind === "emptied") return t("emptied").replace(/\{(\w+)\}/g, (_, name) => w[name]);
   if (w.kind === "tableOptionsIgnored") return t("tableOptionsIgnored");
+  const newFiles = NEW_FILES.find((key) => key === w.kind);
+  if (newFiles) return t(newFiles, { step: w.step });
   if (w.kind === "addedColumns") return t("addedColumns") + " · " + w.columns.join(", ");
   if (w.kind === "widenedColumns") return t("widenedColumns") + " · " + w.columns.join(", ");
   if (w.kind === "emptyColumns") return t("emptyColumns") + " · " + w.columns.join(", ");
