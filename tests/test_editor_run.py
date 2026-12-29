@@ -425,3 +425,47 @@ def test_a_job_opens_with_nothing_chosen_and_says_how_the_last_run_went(tmp_path
         page.locator("#lastRun", has_text="steps").wait_for()
         said = page.inner_text("#lastRun")
         assert re.fullmatch(r"Last run succeeded · today \d\d:\d\d · 4 steps", said), said
+
+
+def test_focus_stays_with_a_job_whose_row_goes_and_comes_as_another(tmp_path, browser):  # noqa: F811
+    """While a run starts, the lists can arrive in an order in which the job has no
+    row for a moment, and then only the one of its run in the line."""
+    (tmp_path / "orders.yaml").write_text(JOB)
+    (tmp_path / "second.yaml").write_text(JOB.replace("qa.out", "qa.second"))
+    (tmp_path / "orders.csv").write_text("id\n1\n2\n")
+    running = []
+
+    def lines(route):
+        data = route.fetch().json()
+        data["line"]["running"] = [
+            {"id": "run-1", "job": job, "name": job, "stoppable": True} for job in running
+        ]
+        route.fulfill(json=data)
+
+    def registered(route):
+        data = route.fetch().json()
+        data["files"].remove("second.yaml")
+        del data["fileInfo"]["second.yaml"]
+        route.fulfill(json=data)
+
+    focused = "document.activeElement.closest('#items tr')?.dataset.id"
+    with editor(tmp_path, browser, "en") as page:
+        page.click('a[href="/jobs"]')
+        run = page.locator('#items tr[data-file="second.yaml"] .run')
+        run.focus()
+
+        # No list has the job: its file is registered, its run not yet in the line.
+        page.route("**/files", registered)
+        running.append("other")
+        page.route("**/list", lines)
+        run.wait_for(state="detached")
+
+        running[:] = ["second"]
+        page.wait_for_function(f"() => {focused} === 'line:run-1'")
+
+        page.unroute("**/files")
+        running.clear()
+        run.wait_for()
+        page.wait_for_function(
+            "() => document.activeElement.matches('#items tr[data-file=\"second.yaml\"] .run')"
+        )

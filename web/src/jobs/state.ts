@@ -161,6 +161,9 @@ function heldRow() {
   return hover || document.activeElement?.closest("#items tr") || store.get().busy.size || store.get().menuKey;
 }
 
+/** The job of a row: one of the line has its own key. */
+const jobOf = (m: Model) => (m.kind === "line" ? m.entry?.job : m.id);
+
 /** The control of a row which has the focus, so that it can have it again
  * after the row has been drawn anew. */
 function focusedControl() {
@@ -170,26 +173,32 @@ function focusedControl() {
   return {
     active,
     key: row.dataset.id!,
+    job: store.get().rows.filter(m => m.key === row.dataset.id).map(jobOf)[0],
     cell: active.closest<HTMLTableCellElement>("td,th")!.cellIndex,
     name: active.dataset.f,
     action: active.matches(".actions > .primary, .actions > .run"),
   };
 }
 
-/** The row of a key. That of a waiting run becomes the row of its job. */
-function rowNow(key: string) {
-  const row = rowOf(key);
-  if (row || !key.startsWith("line:")) return row;
-  const job = store.get().rows.find(m => m.entry?.id === key.slice(5));
-  return job ? rowOf(job.key) : null;
+/** The row of what had the focus. While a job starts or ends, its row can be
+ * that of the job or that of its run in the line, each with its own key. */
+function rowNow({ key, job }: { key: string; job?: string | null }) {
+  const other = () => store.get().rows.find(m => jobOf(m) === job);
+  return rowOf(key) || (job ? rowOf(other()?.key ?? "") : null);
 }
 
 /** What has the focus in place of the button which started the job. */
 let lent: Element | null = null;
+/** The focus of a row which no list had just now. It gets it back with the row,
+ * unless the person has meanwhile pressed something. */
+let missed: ReturnType<typeof focusedControl> = null;
+for (const type of ["pointerdown", "keydown"])
+  globalThis.addEventListener?.(type, () => (missed = null), true);
 function refocus(before: ReturnType<typeof focusedControl>) {
   // Safari keeps the focus on a button just hidden until later, then drops it.
   if (!before || (document.activeElement === before.active && !before.active.hidden)) return;
-  const cell = (rowNow(before.key)?.children[before.cell] ?? null) as HTMLElement | null;
+  const cell = (rowNow(before)?.children[before.cell] ?? null) as HTMLElement | null;
+  missed = cell ? null : before;
   if (!cell) return;
   const started = before.action && !before.name || before.active === lent;
   const target = started
@@ -242,7 +251,7 @@ export function paint(force = false) {
   }
   if (menuKey && !keys.includes(menuKey)) menuKey = null;
   const more = fileData.total > fileData.files.length;
-  const focused = focusedControl();
+  const focused = focusedControl() ?? (document.activeElement === document.body ? missed : null);
   store.set({
     rows: keys.map(key => byKey.get(key)!),
     counts: count,
