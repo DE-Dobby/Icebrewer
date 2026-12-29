@@ -395,9 +395,13 @@ def sweep_job(root, db, name, expired_only=False):
         state = sources.get(KEY)
         if state and (
             not expired_only
-            or (row["status"] != "running" and time.time() - state["created"] > TTL)
+            or (
+                row["status"] != "running"
+                and time.time() - state.get("created", time.time()) > TTL
+            )
         ):
-            for key, entry in list(state["inputs"].items()):
+            # A job which failed before it read anything kept nothing.
+            for key, entry in list(state.get("inputs", {}).items()):
                 if "file" not in entry:
                     continue
                 discard(root, entry)
@@ -426,7 +430,9 @@ def verify(root, entry):
 
 
 def reason(root, state, steps=None, source_root=None, *, replay=None, cat=None):
-    if not state:
+    # Of a job which failed in a run of all before it began, only that the run
+    # was one is noted.
+    if not state or state.keys() <= {"night"}:
         return "not_kept"
     if "job_file" not in state or "inputs" not in state:
         return "source_changed"

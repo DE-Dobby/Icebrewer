@@ -731,6 +731,8 @@ def _execute(
             integrity.account(s, {d: data[d] for d in deps}, value, stats)
             if notes := results[k].pop("notes", None):
                 stats.setdefault("warnings", []).extend(notes)
+            if found := incremental.new_files_warnings(steps).get(k):
+                stats.setdefault("warnings", []).extend(found)
             if s.get("mode") == "upsert":
                 stats.update(
                     {

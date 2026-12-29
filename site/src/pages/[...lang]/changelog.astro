@@ -1,0 +1,27 @@
+---
+import Base from '../../layouts/Base.astro';
+import Toc from '../../components/Toc.astro';
+import { readFileSync } from 'node:fs';
+import { langPaths } from '../../lib/paths.mjs';
+import { TEXT } from '../../lib/text.mjs';
+import { render } from '../../lib/markdown.mjs';
+
+export const getStaticPaths = langPaths;
+const { lang } = Astro.props;
+const t = TEXT[lang];
+const from = lang === 'ko' ? 'CHANGELOG.ko.md' : 'CHANGELOG.md';
+// The first line of links leads to the other language, which the header does.
+const source = readFileSync(`../${from}`, 'utf-8').replace(/^\[(Korean|English)[^\]]*\]\(CHANGELOG(\.ko)?\.md\)\n/m, '');
+const { html, headings, title } = render(source, { from, lang });
+const description = lang === 'ko' ? '버전별로 Icebrewer에서 바뀐 것이에요.' : 'What changed in each version of Icebrewer.';
+---
+<Base lang={lang} page="changelog/" title={t.changelog} description={description} section="changelog">
+  <div class="log">
+    <main>
+      <article class="prose" data-pagefind-body>
+        <Fragment set:html={html} />
+      </article>
+    </main>
+    <aside aria-label={title}><Toc lang={lang} headings={headings} max={2} /></aside>
+  </div>
+</Base>

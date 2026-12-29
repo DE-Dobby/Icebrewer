@@ -1,0 +1,37 @@
+---
+import Base from '../../../layouts/Base.astro';
+import DocsMenu from '../../../components/DocsMenu.astro';
+import Toc from '../../../components/Toc.astro';
+import { LANGS, REPOSITORY } from '../../../lib/paths.mjs';
+import { TEXT } from '../../../lib/text.mjs';
+import { pageNames, pageSource } from '../../../lib/docs.mjs';
+import { render } from '../../../lib/markdown.mjs';
+import { summary } from '../../../lib/summary.mjs';
+
+export function getStaticPaths() {
+  return LANGS.flatMap((lang) =>
+    pageNames.map((name) => ({ params: { lang: lang === 'en' ? undefined : lang, name }, props: { lang } })),
+  );
+}
+const { lang } = Astro.props;
+const { name } = Astro.params;
+const t = TEXT[lang];
+const source = pageSource(name, lang);
+const { html, headings, title } = render(source.text, { from: source.from, lang });
+---
+<Base lang={lang} page={`docs/${name}/`} title={title} description={summary(source.text, title)} section="docs" type="article">
+  <div class="lay">
+    <DocsMenu lang={lang} current={name} />
+    <main>
+      <details class="small"><summary>{t.menu}</summary><DocsMenu lang={lang} current={name} inline /></details>
+      <details class="small on-page"><summary>{t.onThisPage}</summary><Toc lang={lang} headings={headings} /></details>
+      <article class="prose" data-pagefind-body lang={source.translated ? undefined : 'en'}>
+        {!source.translated && <p class="meta" lang={lang}>{t.untranslated}</p>}
+        <h1>{title}</h1>
+        <Fragment set:html={html.replace(/<h1 [^>]*>[\s\S]*?<\/h1>\n/, '')} />
+      </article>
+      <p class="source mu"><a class="more" href={`${REPOSITORY}/blob/main/${source.from}`}>{t.edit}</a></p>
+    </main>
+    <aside><Toc lang={lang} headings={headings} /></aside>
+  </div>
+</Base>

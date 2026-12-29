@@ -1,0 +1,20 @@
+---
+import { TEXT } from '../lib/text.mjs';
+import { video } from '../lib/video.mjs';
+const { lang } = Astro.props;
+const t = TEXT[lang];
+const { poster, file, captions } = video(lang);
+---
+<div class="video shot">
+  {file ? (
+    <>
+      <video controls preload="none" poster={poster} width="1920" height="1080" playsinline>
+        <source src={file} type="video/mp4" />
+        {captions && <track kind="captions" src={captions} srclang={lang} label={t.captions} />}
+      </video>
+      <button type="button" class="play">{t.watch}</button>
+    </>
+  ) : (
+    <a class="zoom" href={poster}><img src={poster} alt={t.screen} width="2880" height="1800" /></a>
+  )}
+</div>

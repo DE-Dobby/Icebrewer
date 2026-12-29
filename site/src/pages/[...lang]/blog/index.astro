@@ -1,0 +1,22 @@
+---
+import Base from '../../../layouts/Base.astro';
+import { day, posts } from '../../../lib/blog.mjs';
+import { langPaths, url } from '../../../lib/paths.mjs';
+import { TEXT } from '../../../lib/text.mjs';
+
+export const getStaticPaths = langPaths;
+const { lang } = Astro.props;
+const t = TEXT[lang];
+const description = lang === 'ko' ? 'Icebrewer 소개와 따라 하기, 기능 설명 글이에요.' : 'An introduction to Icebrewer, walkthroughs and notes on its features.';
+---
+<Base lang={lang} page="blog/" title={t.blog} description={description} section="blog">
+  <main class="page list">
+    <h1>{t.blog}</h1>
+    <p class="meta"><a class="more" href={url(lang, 'blog/rss.xml')}>{t.rss}</a></p>
+    {posts(lang).map((p) => (
+      <a class="post-row" href={url(lang, `blog/${p.slug}/`)}>
+        <span class="mu">{p.tag}<br />{day(p.date, lang)}</span><b>{p.title}</b><span class="mu">{p.description}</span>
+      </a>
+    ))}
+  </main>
+</Base>

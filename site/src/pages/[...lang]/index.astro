@@ -1,0 +1,106 @@
+---
+import Base from '../../layouts/Base.astro';
+import Video from '../../components/Video.astro';
+import { BASE, asset, langPaths, url } from '../../lib/paths.mjs';
+import { TEXT } from '../../lib/text.mjs';
+import { posts } from '../../lib/blog.mjs';
+import { HOME } from '../../lib/home.mjs';
+
+export const getStaticPaths = langPaths;
+const { lang } = Astro.props;
+const t = TEXT[lang];
+const c = HOME[lang];
+const tail = lang === 'ko' ? '-ko' : '';
+const media = (name) => asset(`media/${name}${tail}.png`);
+const preview = asset(`img/preview${tail}.png`);
+
+const latest = posts(lang).slice(0, 3);
+---
+<Base lang={lang} page="" title={c.title} description={c.description} find={false}>
+  <main>
+    <div class="w hero">
+      <div>
+        <h1>{c.slogan.map((line) => <span>{line} </span>)}</h1>
+        <p>{c.lead}</p>
+        <div class="row">
+          <a class="bt p" href="#try">{c.try}</a>
+          <a class="bt" href="https://github.com/DE-Dobby/Icebrewer">GitHub</a>
+        </div>
+      </div>
+      <Video lang={lang} />
+    </div>
+
+    <div class="w story">
+      <div class="st">
+        <svg viewBox="0 0 64 64" width="64" aria-hidden="true"><circle cx="32" cy="32" r="29" fill="#f0e6e0" stroke="#d6c5ba" stroke-width="2"/><path d="M24 17h11l7 7v23H24z M35 17v7h7" fill="none" stroke="#6b3a22" stroke-width="3" stroke-linejoin="round"/></svg>
+        <h2>{c.brew.title}</h2>
+        <p>{c.brew.text}</p>
+        <div class="duo">
+          <pre tabindex="0" set:html={c.brew.yaml.replace(/^( *)(paid|enriched):$/gm, '$1<b>$2</b>:')} />
+          <a class="pic zoom" href={media('editor')}><img src={media('editor')} alt={c.brew.picture} width="2880" height="1800" loading="lazy" /></a>
+        </div>
+      </div>
+      <div class="st">
+        <svg viewBox="0 0 64 64" width="64" aria-hidden="true"><path d="M8 6h48q5 0 4 5L49 54q-1 4-5 4H20q-4 0-5-4L4 11q-1-5 4-5z" fill="#d9480f"/><path d="M20 19h24l-9 11v13l-6-4v-9z" fill="none" stroke="#fff" stroke-width="3.4" stroke-linejoin="round"/></svg>
+        <h2>{c.taste.title}</h2>
+        <p>{c.taste.text}</p>
+        <a class="shot crop preview zoom" href={preview}><img src={preview} alt={c.taste.picture} width="2880" height="1800" loading="lazy" /></a>
+      </div>
+      <div class="st">
+        <svg viewBox="0 0 64 64" width="64" aria-hidden="true"><rect x="6" y="6" width="52" height="52" rx="14" fill="#e4f1f7" stroke="#b5d5e4" stroke-width="2" transform="rotate(5 32 32)"/><path d="M19 20h26v24H19z M19 28h26 M19 36h26 M28 28v16" fill="none" stroke="#1f5f80" stroke-width="3"/></svg>
+        <h2>{c.pour.title}</h2>
+        <p>{c.pour.text}</p>
+        <a class="shot crop tables zoom" href={media('tables')}><img src={media('tables')} alt={c.pour.picture} width="2880" height="1940" loading="lazy" /></a>
+      </div>
+    </div>
+
+    <div class="after">
+      <div class="w" data-tabs>
+        <h2>{c.needs.title}</h2>
+        <div class="rows">
+          <div>
+            {c.needs.items.map((n, i) => (
+              <button type="button" aria-pressed={i === 0 ? 'true' : 'false'} data-picture={media(n.picture)} data-text={n.text}>{n.title}</button>
+            ))}
+            <p data-say aria-live="polite">{c.needs.items[0].text}</p>
+          </div>
+          <a class="shot zoom" href={media(c.needs.items[0].picture)}><img data-view src={media(c.needs.items[0].picture)} alt={c.needs.items[0].title} width="2880" height="1800" loading="lazy" /></a>
+        </div>
+      </div>
+    </div>
+
+    <div class="w try" id="try">
+      <div>
+        <h2>{c.start.title[0]}<br />{c.start.title[1]}</h2>
+        <p>{c.start.text}</p>
+        <a class="more" href={url(lang, 'docs/first-table/')}>{c.start.more}</a>
+      </div>
+      <pre class="term" tabindex="0"><Fragment set:html={c.start.commands.map(([note, line]) => `<i># ${note}</i>\n${line}`).join('\n')} /></pre>
+    </div>
+
+    <div class="w fit">
+      <h2>{c.fit.title}</h2>
+      <div class="two">
+        <div>
+          <h3>{c.fit.yes}</h3>
+          <ul>{c.fit.fits.map((line) => <li>{line}</li>)}</ul>
+          <p><a class="more" href={url(lang, c.fit.memory[1])}>{c.fit.memory[0]}</a></p>
+        </div>
+        <div>
+          <h3>{c.fit.no}</h3>
+          <ul>
+            {c.fit.not.map(([line, to]) => <li><a href={to.startsWith('https:') ? to : url(lang, to)}>{line}</a></li>)}
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="w bl">
+      <h2>{t.blog}</h2>
+      {latest.map((p) => (
+        <a class="post-row" href={url(lang, `blog/${p.slug}/`)}><span class="mu">{p.tag}</span><b>{p.title}</b><span class="mu">{p.description}</span></a>
+      ))}
+      <p style="margin-top:14px"><a class="more" href={url(lang, 'blog/')}>{t.allPosts}</a></p>
+    </div>
+  </main>
+</Base>

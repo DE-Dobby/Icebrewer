@@ -15,6 +15,7 @@ Job files and tables of 0.3.0 go on working.
 - Run several days, and try a failed run again when `retry` is set
 - Read only the changed rows of a database, and add new columns with `new_columns: add`
 - Table care: remove old snapshots and merge small files
+- A warning when only_new can lose rows or give wrong totals
 
 ### Before you update
 

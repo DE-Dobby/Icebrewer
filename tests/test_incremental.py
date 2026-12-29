@@ -890,7 +890,18 @@ def test_another_server_behind_the_same_name_is_refused(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "condition",
-    ["d < 'now'", "d < 'today'", "d < CAST('yesterday' AS date)", "d >= DATE 'Tomorrow '"],
+    [
+        "d < 'now'",
+        "d < 'today'",
+        "d < CAST('yesterday' AS date)",
+        "d >= DATE 'Tomorrow '",
+        "d < 'today 00:00'",
+        "d < '12:00 yesterday'",
+        "d < 'Tomorrow  allballs'",
+        "d < 'today 3 pm'",
+        "d < 'today 03:00 PM'",
+        "d < '3pm yesterday'",
+    ],
 )
 def test_a_value_which_moves_is_not_row_by_row(tmp_path, monkeypatch, condition):
     from icebrewer import incremental
@@ -898,6 +909,13 @@ def test_a_value_which_moves_is_not_row_by_row(tmp_path, monkeypatch, condition)
     for dialects in (("postgres",), ("postgres", "mysql")):
         with pytest.raises(ValueError, match="not row by row"):
             incremental.row_by_row("k", f"SELECT * FROM t WHERE {condition}", dialects)
+
+
+def test_a_text_with_such_a_word_in_it_is_row_by_row():
+    from icebrewer import incremental
+
+    sql = "SELECT * FROM t WHERE title = 'see you tomorrow' OR v = 'now or never'"
+    incremental.row_by_row("k", sql, ("postgres", "mysql"))
 
 
 def test_split_is_refused(tmp_path, monkeypatch):
