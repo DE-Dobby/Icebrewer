@@ -1,0 +1,210 @@
+/* The change history: where the canvas was, its records at the right. Few
+   colours: green came, red went, orange changed; all which stayed is pale.
+   The canvas stays as it is underneath, only out of sight. */
+.app .mid:has(>.hsHost){position:relative}
+.app .mid:has(>.hsHost)>:not(.hsHost){visibility:hidden}
+.hsHost{position:absolute;inset:0;z-index:30;background:var(--bg);color:var(--tx)}
+.hsHost.over{position:fixed}
+.hsPane{height:100%;display:grid;grid-template-columns:minmax(0,1fr) 320px;grid-template-rows:minmax(0,1fr)}
+.hsPane>main{overflow:auto;padding:16px 20px 40px}
+.hsPane>aside{display:flex;flex-direction:column;min-height:0;border-left:1px solid var(--ln);background:#fff}
+.hsPane>aside>header{display:flex;align-items:center;gap:8px;padding:12px 12px 8px}
+.hsPane>aside h2{flex:1;margin:0;font-size:15px}
+:is(.app,.hsHost) button.hsClose{border:0;background:none;padding:2px 8px;font-size:20px;line-height:1;color:var(--mu)}
+.hsList{flex:1;overflow:auto;padding:0 12px 12px}
+.hsPane h3{margin:0;font-size:15px}
+.hsPane h4{margin:0 0 6px;font-size:13.5px}
+.hsPane h5{margin:8px 0 4px;font-size:12.5px}
+.hsPane .bt[aria-pressed="true"],.hsAsk .bt[aria-pressed="true"],.app #railChanges[aria-pressed="true"]{background:var(--o1);box-shadow:inset 0 0 0 1px var(--o3);color:var(--od)}
+.hsSettings{max-width:900px;margin:0 auto}
+body:has(>.hsHost) .hsRefused{display:none}
+.hsRefused{position:fixed;z-index:40;left:50%;bottom:24px;transform:translateX(-50%);display:flex;gap:12px;align-items:center;max-width:calc(100vw - 48px);padding:12px 16px;border:1px solid var(--o3);border-radius:12px;background:var(--o1)}
+/* A narrow window has it in the menu only. */
+@media (max-width:1100px){.app #railChanges{display:none}}
+@media (max-width:860px){.hsPane{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) 40%}.hsPane>aside{border-left:0;border-top:1px solid var(--ln)}}
+
+/* The list of records. */
+.hsPane aside h4{margin:14px 4px 6px}
+.hsPane aside ul{list-style:none;margin:0;padding:0}
+.hsPane aside li{content-visibility:auto;contain-intrinsic-size:auto 64px}
+:is(.app,.hsHost) button.hsEntry{display:flex;gap:10px;align-items:flex-start;width:100%;margin:0 0 4px;padding:8px 10px;text-align:left;background:#fff;border:1px solid transparent;border-radius:10px}
+:is(.app,.hsHost) button.hsEntry:hover{background:var(--bg)}
+:is(.app,.hsHost) button.hsEntry.on{background:var(--o1);border-color:var(--o)}
+:is(.app,.hsHost) button.hsEntry.now{border:1px dashed var(--o3)}
+.hsText{flex:1;min-width:0;display:block}
+.hsSign{flex:none;display:inline-flex;width:30px;height:30px}
+.hsSign .station{width:30px;height:30px}
+.hsTitle{display:flex;gap:8px;align-items:baseline}
+.hsTitle b{flex:1;min-width:0;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
+.hsTitle time{font-size:12px;color:var(--mu)}
+.hsChips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;margin-top:3px}
+.hsValuesShort{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:1px 8px;margin-top:3px;font-size:12.5px}
+.hsValuesShort i{font-style:normal;color:var(--mu)}
+.hsValuesShort i.now{color:var(--od);font-weight:700}
+.hsValuesShort>span,.hsValuesShort>b{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
+.hsValuesShort>span{color:var(--mu)}
+.hsChips>span{border-radius:5px;padding:1px 7px;background:#f4f1ee}
+.hsChips>small{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--mu)}
+.hsChips>.added{background:var(--greens);color:var(--green)}
+.hsChips>.removed{background:var(--reds);color:var(--red)}
+.hsChips>.changed{background:var(--o1);color:var(--od)}
+.hsMore{text-align:center}
+
+/* One choice of the list. */
+.hsHead{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-bottom:12px}
+/* The title gives way first, so that the buttons stay on its line where the
+   letters of a system are a little wider. */
+.hsHeadTitle{flex:1 1 150px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.hsActions{margin-left:auto;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:6px}
+.hsActions>*{white-space:nowrap}
+/* Its look, with the arrow, is the one of every closed list (ui/base.css). */
+.hsHead select{width:auto;field-sizing:content;max-width:230px;margin:0}
+.hsHead .hsChips{margin:0}
+.hsFlow{background:#fff;border:1px solid var(--ln);border-radius:14px;padding:4px 14px}
+/* One scroll for both, so that a step stays right under itself. */
+.hsFlow section{padding:8px 0}
+.hsFlow section+section{border-top:1px solid var(--ln)}
+.hsFlow h4{position:sticky;left:0;width:max-content;margin:0}
+.hsFlow h4 small{margin-left:8px;font-weight:500;color:var(--mu)}
+.hsFlow section.before h4{color:var(--mu)}
+.hsFlow section.after h4{color:var(--od)}
+.hsScroll{overflow-x:auto;scrollbar-width:thin}
+.hsBoard{position:relative;margin:0 auto}
+.hsFlow.wide .hsScroll{box-shadow:inset -18px 0 14px -16px rgba(36,28,23,.45)}
+.hsFlow>p{margin:4px 0 6px;text-align:right;font-size:12px;color:var(--mu)}
+.hsBoard>div{position:relative;transform-origin:0 0}
+.hsBoard>div>svg{position:absolute;left:0;top:0;overflow:visible}
+.hsBoard>div>svg path{fill:none;stroke:var(--ln2);stroke-width:1.6;opacity:.75}
+.hsBoard>div>svg path.added{stroke:var(--green);stroke-width:2.5;opacity:1}
+.hsBoard>div>svg path.removed{stroke:var(--red);stroke-width:2.5;opacity:1}
+.hsGap{position:absolute;width:42px;height:42px;border:2px dashed var(--ln2);border-radius:50%}
+.hsBoard .hsBox,:is(.app,.hsHost) .hsBoard button.hsBox{position:absolute;width:132px;height:84px;display:flex;flex-direction:column;align-items:center;gap:1px;padding:0;border:0;background:none;text-align:center;line-height:1.3}
+.hsBoard .hsBox>.station{margin-top:4px;width:36px;height:36px}
+.hsBox b,.hsBox small{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.hsBox b{font-weight:600}
+.hsBox small{font-size:11.5px}
+.hsBox.same{opacity:.45}
+.hsBox.added{color:var(--green)}
+.hsBox.added .station{--fill:var(--green);--line:var(--green);--glyph:#fff}
+.hsBox.removed{color:var(--red)}
+.hsBox.removed .station{--fill:var(--red);--line:var(--red);--glyph:#fff}
+.hsBox.changed small{color:var(--od)}
+.hsBox.changed .station{--fill:var(--o);--line:var(--o);--glyph:#fff}
+:is(.app,.hsHost) .hsBoard button.hsBox:hover b{text-decoration:underline}
+
+/* Settings before and after, and lines. */
+.hsDetails article{margin-top:12px;background:#fff;border:1px solid var(--ln);border-radius:12px;padding:12px 14px}
+.hsDetails article h4 small{margin-left:8px;font-weight:600;color:var(--mu)}
+.hsDetails article.added h4 small{color:var(--green)}
+.hsDetails article.removed h4 small{color:var(--red)}
+.hsDetails article.changed h4 small{color:var(--od)}
+.hsDetails h4{overflow-wrap:anywhere}
+.hsSetting dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 12px;margin:0}
+.hsSetting dt{color:var(--mu)}
+.hsSetting dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.hsSetting dt:nth-of-type(2){color:var(--od);font-weight:700}
+.hsSetting dd:nth-of-type(2){font-weight:600}
+.hsLines{margin:4px 0;padding:8px 0;max-height:420px;overflow:auto;background:var(--bg);border-radius:8px;font:12px/1.55 var(--mono,ui-monospace,monospace)}
+.hsLines>span{display:block;white-space:pre;padding:0 10px;min-width:max-content}
+pre.hsLines:not(:has(span)){padding:8px 10px}
+.hsLines i{display:inline-block;width:14px;font-style:normal;user-select:none}
+.hsLines .added{background:var(--greens)}
+.hsLines .removed{background:var(--reds)}
+.hsLines .skip{color:var(--mu)}
+.hsOnly{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.hsFile summary,.hsJobFile summary{cursor:pointer;padding:4px 0}
+.hsFile summary code{overflow-wrap:anywhere}
+.hsFile summary span{margin-left:8px;font-size:12px}
+.hsFile summary .added{color:var(--green)}
+.hsFile summary .removed{color:var(--red)}
+.hsJobFile{margin-top:12px}
+
+/* Cards of the settings, notes and the restore question. */
+.hsCard{background:#fff;border:1px solid var(--ln);border-radius:14px;padding:16px 18px;margin-bottom:12px}
+.hsCard ul{margin:8px 0 0;padding-left:18px}
+.hsTwo{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.hsSwitch{display:flex;gap:12px;align-items:center;justify-content:space-between}
+.hsSwitch small,.hsChoice small{display:block;color:var(--mu);font-weight:500}
+:is(.app,.hsHost) input.hsToggle{appearance:none;flex:none;position:relative;width:42px;height:24px;margin:0;padding:0;border:0;border-radius:12px;background:var(--ln2);cursor:pointer}
+:is(.app,.hsHost) input.hsToggle::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s}
+:is(.app,.hsHost) input.hsToggle:checked{background:var(--o)}
+:is(.app,.hsHost) input.hsToggle:checked::after{left:21px}
+:is(.app,.hsHost) input.hsToggle:disabled{opacity:.6;cursor:default}
+.hsCard ul.hsIn,.hsCard ul.hsOut{list-style:none;padding:0}
+.hsIn li,.hsOut li{display:flex;gap:10px;padding:3px 0}
+.hsIn li::before{content:"✓";color:var(--green);font-weight:700}
+.hsOut li::before{content:"✕";color:var(--red);font-weight:700}
+.hsChoices{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.hsChoice{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1px solid var(--ln);border-radius:10px}
+.hsChoice.on{border-color:var(--o);background:var(--o1)}
+.hsChoice input,.hsConflict input,.hsCheck input{accent-color:var(--o)}
+.hsCardHead{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.hsBadge{background:var(--greens);color:var(--green);border-radius:999px;padding:2px 10px;font-size:12px;font-weight:700}
+.hsBadge::before{content:"● "}
+.hsTag{font-size:11.5px;background:#f4f1ee;border-radius:5px;padding:1px 7px;font-weight:600}
+.hsAddress,.hsRecord form{display:flex;gap:8px;margin:8px 0}
+.hsAddress input,.hsRecord input{flex:1;min-width:0;border:1px solid var(--ln2);border-radius:8px;padding:7px 10px}
+.hsAddress input{font-family:var(--mono,ui-monospace,monospace)}
+.hsSide{margin-top:12px;padding-top:12px;border-top:1px solid var(--ln)}
+.hsConflict{border:1px solid var(--o3);border-radius:10px;margin:0 0 10px;display:grid;grid-template-columns:1fr 1fr;gap:10px;min-width:0}
+.hsConflict legend{font-weight:700;overflow-wrap:anywhere}
+.hsConflict label{display:block;min-width:0;border:1px solid var(--ln);border-radius:8px;padding:8px}
+.hsConflict label.on{border-color:var(--o);background:var(--o1)}
+.hsConflict pre{margin:6px 0 0;max-height:220px;overflow:auto;font:12px/1.5 var(--mono,ui-monospace,monospace)}
+.hsRows{list-style:none;margin:6px 0;padding:0}
+.hsRows li{display:flex;gap:14px;align-items:center;padding:7px 0;border-bottom:1px solid var(--ln)}
+.hsRows li>b{flex:0 0 36%;min-width:0;overflow-wrap:anywhere}
+.hsRows li>span:not(.hsSign){flex:1;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.hsWarn,.hsNote,.hsError,.hsGood{border-radius:10px;padding:10px 12px;margin:8px 0;overflow-wrap:anywhere}
+.hsWarn{background:var(--o1);border:1px solid var(--o3)}
+.hsWarn p{margin:4px 0}
+.hsNote{background:#eef7fb}
+.hsError{background:var(--reds);color:var(--red)}
+.hsGood{background:var(--greens);color:var(--green)}
+.hsEmpty{margin:60px auto;max-width:520px;padding:0 20px;text-align:center}
+.app dialog.hsAsk{width:min(620px,calc(100vw - 32px));max-height:calc(100vh - 48px);overflow:auto;border:1px solid var(--ln);border-radius:16px;padding:22px 26px;color:var(--tx)}
+.hsAsk::backdrop{background:rgba(36,28,23,.35)}
+.hsAsk h3{margin:0 0 4px;font-size:18px}
+.hsAsk h4{margin:14px 0 0}
+.hsCheck{display:flex;gap:8px;align-items:center;font-weight:600}
+.hsButtons{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.hsData{display:flex;gap:12px;align-items:center;margin:8px 0;padding:10px 12px;border-radius:10px;background:#eef7fb}
+.hsData>span:nth-child(2){flex:1;min-width:0}
+.hsData small{display:block;color:var(--mu)}
+:is(.app,.hsHost) button.hsLink{border:0;background:none;padding:2px 0;color:var(--od);font-weight:700;text-align:right;overflow-wrap:anywhere}
+
+/* One step before and after. */
+.hsStepHead,.hsRowsBar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:12px}
+.hsStepHead>b{min-width:0;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+.hsSides{display:grid;grid-template-columns:minmax(0,1fr) 28px minmax(0,1fr);gap:6px;align-items:start}
+.hsArrow{align-self:center;text-align:center;color:var(--od);font-size:20px}
+.hsSideCard{min-width:0;background:#fff;border:1px solid var(--ln);border-radius:12px;overflow:hidden}
+.hsSideCard.after{border-color:var(--o3)}
+.hsSideCard>h4{display:flex;justify-content:space-between;gap:8px;margin:0;padding:10px 14px;border-bottom:1px solid var(--ln)}
+.hsSideCard.before>h4{color:var(--mu)}
+.hsSideCard.after>h4{color:var(--od)}
+.hsSideCard>h4 small{font-weight:500;color:var(--mu)}
+.hsSideCard>.hsWarn,.hsSideCard>.hsNote{margin:10px}
+.hsValues{display:flex;gap:12px;align-items:center;padding:10px 14px}
+.hsValues dl{flex:1;min-width:0;margin:0}
+.hsValues dt{font-size:12px;color:var(--mu)}
+.hsValues dd{margin:0 0 2px;font-weight:700;white-space:pre-wrap;overflow-wrap:anywhere;max-height:120px;overflow:auto}
+.hsVenn{flex:none;width:44px;height:28px;fill:none;stroke:var(--mu);stroke-width:1.4}
+.hsVenn .fill{fill:var(--ln2);stroke:none}
+.hsSideCard.after .hsVenn .fill{fill:var(--o)}
+.hsCount{flex:none;text-align:right;font-size:17px}
+.hsCount small{display:block;font-size:12.5px;color:var(--od)}
+.hsTable{overflow-x:auto;border-top:1px solid var(--ln)}
+.hsTable table{width:100%;border-collapse:collapse;font-size:12.5px}
+.hsTable th,.hsTable td{height:34px;padding:0 12px;border-bottom:1px solid var(--ln);text-align:left;white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.hsTable th{background:var(--bg)}
+.hsTable .num{text-align:right}
+.hsTable td.empty{color:var(--mu)}
+.hsTable tr.missing td{text-align:center;color:var(--mu);background:var(--bg)}
+.hsSideCard.after .hsTable tr.added td{background:var(--o1)}
+.hsSideCard.before .hsTable tr.removed td{background:var(--reds)}
+.hsSideCard.after .hsTable td.differs{background:var(--o1);color:var(--od);font-weight:700}
+.hsSideCard.before .hsTable td.differs{background:var(--bg);font-weight:700}
+.hsMatch{font-weight:600}
+@media (max-width:1100px){.hsSides{grid-template-columns:1fr}.hsArrow{display:none}}
+:is(.app, .hsHost) .hsFirst h3 { margin: 0 0 10px; }

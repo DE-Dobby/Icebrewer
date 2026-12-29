@@ -1,6 +1,7 @@
 """The preview and run history dialogs in a real browser."""
 
 import pytest
+from history_core import history, run_view
 
 from icebrewer import i18n
 from editor_core import preview
@@ -35,11 +36,9 @@ def run_now(page):
     page.locator("#go:enabled").wait_for()
 
 
-def history(page):
-    page.click("#more")
-    page.click("#logs")
-    page.locator("#logbody button").first.click()
-    page.locator("#logbody table").wait_for()
+def newest_run(page):
+    history(page)
+    run_view(page)
 
 
 def at_top_right(page, dialog, close):
@@ -81,19 +80,17 @@ def test_history_names_every_failed_step_and_opens_preview(
         with page.expect_response("**/run"):
             page.click("#go")
         page.locator("#repair").wait_for()
-        history(page)
-        banner = page.inner_text("#logbody .logFailed")
-        assert banner.startswith(t["failed"] + ": ")
+        newest_run(page)
+        banner = page.inner_text("#stoppedAt b")
+        assert banner.startswith(t["historyStoppedAt"].split("{")[0])
         assert len(banner.split(", ")) == 2
-        rows = page.locator("#logbody tr.failedRow")
+        rows = page.locator("#steps tr.failedRow")
         assert rows.count() == 2
         assert not rows.filter(has_text="qa.").count()
         status = rows.first.locator("td").nth(1)
-        assert status.evaluate("e=>getComputedStyle(e).color") == "rgb(176, 18, 63)"
-        at_top_right(page, "#log", "#closeLog")
-        page.locator("#logbody .examples button").first.click()
+        assert status.evaluate("e=>getComputedStyle(e).color") == "rgb(194, 26, 71)"
+        page.locator("#steps .examples a").first.click()
         page.locator("#report[open]").wait_for()
-        assert page.locator("#log[open]").count() == 0
 
 
 @LANGS
@@ -112,9 +109,9 @@ def test_history_preview_uses_that_runs_date(
     )
     with editor(tmp_path, browser, lang) as page:
         run(page, days[2])
-        history(page)
+        newest_run(page)
         with page.expect_request("**/flow") as asked:
-            page.locator("#logbody .examples button").first.click()
+            page.locator("#steps .examples a").first.click()
         assert asked.value.post_data_json["date"] == str(days[2])
         page.locator("#report[open]").wait_for()
 
@@ -169,3 +166,20 @@ def test_closing_the_preview_returns_focus_to_its_button(
         else:
             page.keyboard.press("Escape")
         page.locator("#verify:focus").wait_for()
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_arrow_from_the_filter_goes_to_what_it_found(
+    tmp_path, browser, lang  # noqa: F811
+):
+    project(tmp_path, APPEND, "id\n1\n")
+    (tmp_path / "zebra.csv").write_text("id\n1\n")
+    with editor(tmp_path, browser, lang) as page:
+        page.locator(".lb").first.click()
+        page.click("[data-t=file]")
+        page.click("#browseFiles")
+        page.locator(".chooserItem").first.wait_for()
+        page.fill("#chooser input", "zebra")
+        page.locator(".chooserItem", has_text="zebra").wait_for()
+        page.keyboard.press("ArrowDown")
+        assert "zebra" in page.evaluate("document.activeElement.textContent")

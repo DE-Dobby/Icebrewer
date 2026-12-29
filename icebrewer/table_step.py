@@ -14,6 +14,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from . import combine, memory
+from .i18n import strings
 
 TYPES = (
     "boolean",
@@ -177,6 +178,11 @@ def parse(target):
         step["skip"] = skip
     if "table" in target:
         step["table_options"] = check_options(target["table"])
+    if "new_columns" in target:
+        require(
+            target["new_columns"] in ("stop", "add"), strings("en")["newChoice"]
+        )
+        step["new_columns"] = str(target["new_columns"])
     return step
 
 
@@ -774,7 +780,16 @@ def shape(step, data, schema=None, *, failed=None):
     Also usable on its own as ``shape({"columns": {name: {from, type}}}, data)``.
     Preview passes ``failed`` to collect what a load would refuse for numbers
     and dates which the step did not ask to convert, and to compare them still.
+    A column which is new in a CSV with a named header does not go into a table
+    without it, unless the step names it. notes() says so.
     """
+    adds = step.get("new_columns") == "add"
+    if schema and not adds and (new := step.get("_new_columns")):
+        named = {*renames(step), *step.get("skip", ())}
+        held = {*schema.column_names, *named}
+        out = [c for c in data.column_names if c in new and c not in held]
+        step["_not_loaded"] = out
+        data = data.drop_columns(out)
     spec, skip = step.get("columns", {}), step.get("skip", [])
     fields = {f.name: f for f in schema.fields} if schema else {}
     mandatory = {name for name, field in fields.items() if field.required}
@@ -1207,11 +1222,15 @@ def notes(step, data, metadata, table=None):
     """
     found = []
     options = step.get("table_options")
+    if out := step.get("_not_loaded"):
+        found.append(dict(kind="newColumnsLeftOut", columns=out))
     if table is not None and differs(options, table):
         found.append(dict(kind="tableOptionsIgnored"))
     # An upsert refuses a missing column.
     if table is not None and step.get("mode") != "upsert":
         found.extend(missing_columns(step, data, table))
+    if table is not None and step.get("mode") == "overwrite" and not len(data):
+        found.extend(emptied(step, table))
     spec = metadata.spec()
     if spec.fields and len(data) > PARTITION_NOTE:
         count = partition_count(metadata.schema(), spec, table_types(metadata, data))
@@ -1228,6 +1247,46 @@ def missing_columns(step, data, table):
     known = {*data.column_names, *step.get("skip", ()), *step.get("_left_out", ())}
     columns = [f.name for f in table.schema().fields if f.name not in known]
     return [dict(kind="filledNull", columns=columns)] if columns else []
+
+
+def with_new_columns(table, data):
+    """The columns of a raw table and those of ``data`` which it lacks, with the
+    data as it goes in. An empty column has no type yet and is kept as text."""
+    held = table.schema().column_names
+    for i, field in enumerate(data.schema):
+        if field.name not in held and pa.types.is_null(field.type):
+            text = data.column(i).cast(pa.string())
+            data = data.set_column(i, field.with_type(pa.string()), text)
+    more = pa.schema([f for f in data.schema if f.name not in held])
+    if not len(more):
+        return None, data
+    update = table.transaction().update_schema()
+    return update.union_by_name(more)._apply(), data
+
+
+def emptied(step, table):
+    """A note on a table with rows which this load leaves without any."""
+    from .storage import stored_rows
+
+    snapshot = table.current_snapshot()
+    if not snapshot:
+        return []
+    held = stored_rows(snapshot)
+    if held is None:
+        try:
+            held = table.scan().count()
+        except ValueError:  # Delete files which cannot be read.
+            held = "?"
+    if not held:
+        return []
+    return [
+        dict(
+            kind="emptied",
+            table=step["table"],
+            rows=held,
+            snapshot=str(snapshot.snapshot_id),
+        )
+    ]
 
 
 def planned_metadata(options, schema):

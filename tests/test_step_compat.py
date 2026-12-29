@@ -78,6 +78,16 @@ serve:
 """,
 }
 
+# The one thing a run of an old job says in addition since: how many columns
+# each of its steps gave, which the run history shows.
+COLUMNS = {
+    "steps": dict(
+        orders=5, more=5, customers=3, both=5, kept=5, one=5, joined=7, summary=5,
+        verify=5, publish=5,
+    ),
+    "upsert": dict(orders=5, one=5, cast=3, totals=2, verify=3, publish=3, publish_2=2),
+}
+
 SCRIPT = r"""
 import json, sys
 from pathlib import Path
@@ -184,6 +194,9 @@ def test_old_jobs_are_unchanged(tmp_path, name):
     assert old.pop("package") == str((tmp_path / "base").resolve())
     assert new.pop("package") == str(ROOT.resolve())
     old, new = old[name], new[name]
+    for run in new["runs"]:
+        said = {k: step.pop("columns") for k, step in run["steps"].items()}
+        assert said == COLUMNS[name]
     for field in old:
         assert new[field] == old[field], field
     assert new.keys() == old.keys()

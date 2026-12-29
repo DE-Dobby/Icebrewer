@@ -6,7 +6,7 @@ import pytest
 
 from icebrewer import i18n
 from editor_core import (  # noqa: F401  (browser is a fixture)
-    add_step, browser, card, chosen, editor, kept, keys, open_step, page_job, saved, step, undo, view,
+    add_step, browser, card, chosen, editor, kept, keys, open_step, page_job, saved, step, undo, until, view,
 )
 
 
@@ -66,8 +66,10 @@ BARE_LINES = """() => [...document.querySelectorAll('#sv .eg')]
     const at = path.getPointAtLength(0).matrixTransform(path.getScreenCTM());
     return [...document.querySelectorAll('#cv .n')].find(card => {
       const box = card.getBoundingClientRect();
-      return Math.abs(at.x - box.x - box.width / 2) < 3
-        && Math.abs(at.y - box.bottom) < 3;
+      // The flow runs from left to right: a line leaves the right of its shape.
+      const z = box.width / 132;
+      return Math.abs(at.x - box.x - box.width / 2 - 24 * z) < 3
+        && Math.abs(at.y - box.y - 22 * z) < 3;
     })?.dataset.k;
   })"""
 
@@ -150,6 +152,20 @@ def test_calculation_row_and_its_missing_message(tmp_path, browser, lang):  # no
         remove = row.locator(".sfDel").bounding_box()
         assert picker["width"] > 60
         assert abs(picker["y"] - remove["y"]) < 8
+        # The function has room for its own words, and the result name the line below.
+        short = row.locator("select").evaluate(
+            """el => { const css = getComputedStyle(el), pen = document.createElement('canvas').getContext('2d');
+            pen.font = css.fontWeight + ' ' + css.fontSize + ' ' + css.fontFamily;
+            const around = ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'];
+            return pen.measureText(el.options[el.selectedIndex].text).width
+              + around.reduce((sum, side) => sum + parseFloat(css[side]), 0) - el.offsetWidth; }"""
+        )
+        assert short <= 0
+        assert row.locator("input").bounding_box()["y"] > picker["y"] + picker["height"]
+        row.locator("select").select_option("avg")
+        assert row.locator(".sfCombo>span").first.evaluate(
+            "el => el.scrollWidth <= el.clientWidth"
+        )
         page.click("#stepFinish")
         line = page.inner_text("#stepBar p")
         assert not re.search(r"(\S+): \1 ", line), line
@@ -211,6 +227,8 @@ def test_large_sql_editor_on_a_short_screen(tmp_path, browser):  # noqa: F811
         open_step(page, "q")
         page.get_by_role("button", name=i18n.strings("ko")["sqlStepBigger"]).click()
         page.set_viewport_size({"width": 640, "height": 360})
+        # The edges follow at the resize event. At this width the rail lies above.
+        page.wait_for_function("() => document.querySelector('.sqlBig').getBoundingClientRect().left === 0")
         columns = page.locator(".sqlBig .sqlColumns").bounding_box()
         main = page.locator(".sqlBig .sqlMain").bounding_box()
         assert columns["x"] + columns["width"] <= main["x"]
@@ -248,8 +266,9 @@ def test_source_is_titled_by_its_file_until_renamed(tmp_path, browser):  # noqa:
         name = page.locator("#cv .n.s b")
         for typed, title in [
             ("Sales_2026.csv", "Sales_2026"),
-            ("users.csv", "users"),
-            ("", "users"),
+            # Another source is called "users" already.
+            ("users.csv", "users 2"),
+            ("", "users 2"),
         ]:
             path.fill(typed)
             assert name.inner_text() == page.input_value("#nm") == title
@@ -296,6 +315,9 @@ def test_duplicate_keys_offer_the_step_that_removes_them(tmp_path, browser, lang
         added = step(page, chosen(page))
         assert [added["type"], added["key"]] == ["dedupe", "id"]
         assert page.input_value("#nm") == i18n.strings(lang)["dedupe"]
+        # It stands before the table at once, not beside the line.
+        page.locator("#applyInsertion").wait_for(state="hidden")
+        until(page, lambda: step(page, "publish")["inputs"] == [chosen(page)])
 
 
 def test_another_refusal_offers_no_deduplicate(tmp_path, browser):  # noqa: F811
@@ -389,3 +411,16 @@ def test_a_search_hit_without_a_distance_is_shown(tmp_path, browser):  # noqa: F
         # The place stands where the distance stood, and nothing says "null".
         assert page.locator("#hits b").inner_text() == "1"
         assert "null" not in page.locator("#hits").inner_text()
+
+
+def test_two_sources_are_not_given_one_name(tmp_path, browser):  # noqa: F811
+    project(tmp_path, "", "  qa.out: {from: orders, mode: overwrite}\n")
+    (tmp_path / "more").mkdir()
+    (tmp_path / "more/orders.csv").write_text("id\n1\n")
+    with editor(tmp_path, browser, "en") as page:
+        first = page.locator(".n[data-k=orders]").get_attribute("data-full")
+        add_step(page, "file")
+        page.fill('[data-c="0"]', "more/orders.csv")
+        page.locator('[data-c="0"]').press("Tab")
+        until(page, lambda: page.input_value("#nm").startswith("orders"))
+        assert first and page.input_value("#nm") == "orders 2"

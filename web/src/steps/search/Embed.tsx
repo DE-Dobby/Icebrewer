@@ -1,5 +1,7 @@
 // An embed step: the text column and the model. A table which already holds
 // vectors names its model, and what another one costs.
+import { reachesOut } from "../../core/server";
+import { untilUsed } from "../../core/store";
 import { useEffect, useState } from "react";
 import { ColumnsBelow, KnownLists } from "../../dialogs/assist/ColumnsBelow";
 import { fill, t, type Key } from "../../core/i18n";
@@ -27,6 +29,7 @@ function useHeld(step: string) {
     setHeld(null);
     (async () => {
       for (const [key, table] of JSON.parse(asked) as [string, string][]) {
+        if (state.looking && reachesOut("vector_table")) await untilUsed();
         const data = await readData(await request("vector_table", { table }));
         if (data.error) return;
         if (data.model) return current && setHeld({ ...data, key });

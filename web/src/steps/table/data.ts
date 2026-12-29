@@ -10,7 +10,7 @@ export type Detail = {
   rows?: number | null; updated?: string | number; format?: string;
 };
 export type DetailEntry = { data?: Detail; error?: string; promise?: Promise<void> };
-export type IncomingEntry = { data?: Incoming[]; error?: string; promise?: Promise<void>; old?: boolean };
+export type IncomingEntry = { data?: Incoming[]; error?: string; promise?: Promise<void>; old?: boolean; deferred?: boolean };
 export type Source = {
   /** A request which throws its sentence, also when the server is silent. */
   ask: <T>(route: string, body: unknown) => Promise<T>;
@@ -56,7 +56,7 @@ export function tableData(source: Source) {
         .ask<Catalog>("tables", {})
         .then((found) => void (current() && (catalog.data = found)))
         .catch((e) => {
-          if (!current()) return;
+          if (!current() || e.name === "NotAsked") return;
           catalog.error = e.message;
           catalog.data ??= prior;
         })
@@ -83,6 +83,7 @@ export function tableData(source: Source) {
         .ask<Detail>("table", { name })
         .then((found) => void (entry.data = found))
         .catch((e) => {
+          if (e.name === "NotAsked") return void details.delete(name);
           entry.error = e.message;
           entry.data = noTable(e.message) ? undefined : priors.get(name);
         })
@@ -112,9 +113,11 @@ export function tableData(source: Source) {
       incoming.set(signature, entry);
       if (incoming.size > 20) incoming.delete(incoming.keys().next().value!);
       entry.promise = source
-        .ask<{ columns?: Incoming[] }>("incoming", asked.body)
-        .then((found) => void (entry.data = found.columns || []))
+        .ask<{ columns?: Incoming[]; deferred?: boolean }>("incoming", asked.body)
+        // Code which did not run has given no columns, which says nothing of them.
+        .then((found) => void Object.assign(entry, { data: found.columns || [], deferred: found.deferred }))
         .catch((e) => {
+          if (e.name === "NotAsked") return void incoming.delete(signature);
           entry.data = undefined;
           entry.error = e.message;
         })

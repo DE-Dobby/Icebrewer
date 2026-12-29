@@ -107,7 +107,7 @@ function writeRules(s: any, n: Step) {
 function readTableSettings(s: any) {
   const copy = (value: unknown) => (value === undefined ? undefined : parseData<any>(JSON.stringify(value)));
   return { columns: copy(s.columns), skip: copy(s.skip), table_options: copy(s.table_options),
-    pendingColumns: copy(s.pendingColumns), byGroup: s.pendingGroup ?? !!s.replace_by };
+    pendingColumns: copy(s.pendingColumns), byGroup: s.pendingGroup ?? !!s.replace_by, newColumns: s.new_columns };
 }
 function writeTableSettings(s: any, n: Step, draft: boolean) {
   if (n.columns !== undefined) s.columns = n.columns;
@@ -125,6 +125,7 @@ function writeTableSettings(s: any, n: Step, draft: boolean) {
     }
   }
   if (n.pendingColumns) s.pendingColumns = n.pendingColumns;
+  if (n.newColumns !== undefined) s.new_columns = n.newColumns;
   // Drafts keep the group column while another load type is selected.
   if (draft && (n.byGroup || n.c[3][1])) s.pendingGroup = !!n.byGroup;
 }
@@ -188,7 +189,8 @@ export function serialize({ N, E }: Graph, draft = false): Record<string, any> {
         }
         if ((v === "" && f !== "group_by") || (!draft && n.t == "file" && i >= 2 && !csvPath(s.path))) return;
         if (f == "delimiter" && v == "\\t") v = "\t";
-        s[f] = f == "only_new" || f == "header" || f == "cite" ? String(v) == "true"
+        // The header is a list of names where they were chosen.
+        s[f] = Array.isArray(v) ? v : f == "only_new" || f == "header" || f == "cite" ? String(v) == "true"
           : Object.hasOwn(integerFields, f)
             ? /^\d+$/.test(v) ? literal(String(v).replace(/^0+(?=\d)/, "")) : { invalidNumber: v }
             : v;
@@ -223,10 +225,18 @@ export function serialize({ N, E }: Graph, draft = false): Record<string, any> {
         s.save_raw = n.raw;
         if (n.overwriteRaw != null) s.overwrite_raw = n.overwriteRaw;
       }
+      if (n.t === "py") {
+        if (n.settings !== undefined) s.settings = n.settings;
+        if (n.timeLimit !== undefined) s.time_limit = n.timeLimit;
+      }
       if (n.t == "chk") writeRules(s, n);
       if (n.t == "chk" && n.search) s.search = n.search;
       if (n.t == "load") writeTableSettings(s, n, draft);
       if (n.dateColumn && (draft || n.t === "db" || s.mode === "replace_date")) s.date_column = n.dateColumn;
+      if (n.t === "db" && n.incremental !== undefined) {
+        s.incremental = n.incremental;
+        if (n.overlap !== undefined) s.overlap = n.overlap;
+      }
       if (n.t == "cols") tidyWrite(s, n);
       return [key, s] as const;
     }),
@@ -270,13 +280,13 @@ export function openGraph(steps: Record<string, any>, otherNames: Record<string,
         ? columnText(s.unique)
         : kind == "file" && i == 1 ? (s.only_new ? "true" : "")
         : kind == "file" && i == 2 && s.delimiter === "\t" ? "\\t"
-        : kind == "file" && i == 4 && s.header != null ? String(s.header)
+        : kind == "file" && i == 4 && s.header != null ? (Array.isArray(s.header) ? s.header : String(s.header))
         : s[schema[kind][i + 1]]?.number ?? s[schema[kind][i + 1]]?.invalidNumber ?? s[schema[kind][i + 1]]) ?? (kind == "join" && i == 0 ? v : ""),
     ]);
     N[k] = {
       t: kind,
       c,
-      build: s.build, vacant: s.vacant, take: s.take, dateColumn: s.date_column,
+      build: s.build, vacant: s.vacant, take: s.take, dateColumn: s.date_column, incremental: s.incremental, overlap: kind === "db" ? s.overlap : undefined,
       groupMap, metricMap, keep: s.keep, removeMissing: s.remove_missing, parts: s.parts, unreadable: s.unreadable,
       mappedKey: s.pendingPairs ? s.mappedKey : !!pairs, listKey: Array.isArray(s.unique ?? s.key), pairs, types: s.types, read: s.read, raw: s.save_raw, overwriteRaw: s.overwrite_raw,
       n: s.name != null && s.name === otherNames[kind] ? text[1]
@@ -288,6 +298,7 @@ export function openGraph(steps: Record<string, any>, otherNames: Record<string,
       y: s.y,
       s: text[4],
       ...(kind === "load" ? readTableSettings(s) : {}),
+      ...(kind === "py" ? { settings: s.settings, timeLimit: s.time_limit } : {}),
     };
     if (kind === "cols") tidyRead(N[k], s);
     for (const input of s.inputs || []) {

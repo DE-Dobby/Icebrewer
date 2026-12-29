@@ -86,7 +86,9 @@ function keys(e: KeyboardEvent) {
   const at = items.indexOf(document.activeElement as HTMLButtonElement);
   if (e.key === "ArrowDown" && (at >= 0 || e.target === filter)) {
     e.preventDefault();
-    items[Math.min(at + 1, items.length - 1)]?.focus();
+    // From a filter to what it found, past the way up.
+    const found = at < 0 && view.filter ? list.querySelector<HTMLButtonElement>(".chooserItem:enabled") : null;
+    (found ?? items[Math.min(at + 1, items.length - 1)])?.focus();
   } else if (e.key === "ArrowUp" && at >= 0) {
     e.preventDefault();
     if (at) items[at - 1].focus();

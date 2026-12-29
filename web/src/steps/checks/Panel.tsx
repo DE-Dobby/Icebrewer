@@ -201,7 +201,7 @@ function ValueList({ ctx, line }: { ctx: Ctx; line: L.Line }) {
   const push = () => {
     const value = typed.current!.value;
     const held = L.argList(rule.arg).map(String);
-    if (value && !held.includes(value)) {
+    if (value.trim() && !held.includes(value)) {
       typed.current!.value = "";
       set([...held, value]);
     }

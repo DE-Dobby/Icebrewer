@@ -11,7 +11,8 @@ computer and no text is sent anywhere to make or search the table.
 ## Start in the editor
 
 **Make document search** is on the first screen of `icebrewer ui` while there
-is no job, and first under **Documents and search** in the step menu. Choose a
+is no job, and first under **Documents and search** in the list of transforms
+(**•••** in the bar below the graph). Choose a
 folder and a table name. The dialog counts the documents by type and the files
 it leaves out. Files in subfolders are not read. **Create** adds the steps: one
 which reads every document of the folder, Split at 500 characters with one

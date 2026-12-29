@@ -9,7 +9,7 @@ import pyarrow.compute as pc
 from datafusion import Expr, SessionContext, SessionConfig
 from datafusion import functions as f, lit
 
-from . import memory
+from . import datafusion_session, memory
 from .state import SettingsError
 
 
@@ -103,7 +103,7 @@ def too_big(column, source, calculation, t):
 def rows_of(children, guards):
     """The rows a plan node works on. Join keys name one of two children."""
     for child in children:
-        frame = memory.session().create_dataframe_from_logical_plan(child)
+        frame = datafusion_session.session().create_dataframe_from_logical_plan(child)
         for guard in guards:
             frame = frame.filter(guard)
         yield frame
@@ -117,7 +117,7 @@ def evaluate(children, guards, build):
                 query = build(frame)
             except Exception:
                 continue
-            return memory.collect(query)
+            return datafusion_session.collect(query)
     except memory.LimitExceeded:
         raise
     except Exception:
@@ -249,7 +249,7 @@ class Join:
         self.node, self.children = node, children
 
     def frames(self):
-        session = memory.session()
+        session = datafusion_session.session()
         return [session.create_dataframe_from_logical_plan(c) for c in self.children]
 
     def side(self, expr):

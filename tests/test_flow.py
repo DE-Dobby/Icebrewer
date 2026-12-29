@@ -113,7 +113,7 @@ def test_only_the_large_input_is_cut(tmp_path, monkeypatch):
     found = answer["results"]
     assert answer["scope"] == "head"
     assert found["members"] == dict(
-        state="ok", whole=True, rows=3, account=found["members"]["account"],
+        state="ok", whole=True, rows=3, columns=2, account=found["members"]["account"],
         views=dict(rows=3),
     )
     assert found["orders"]["taken"] == 3

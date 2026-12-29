@@ -1,4 +1,5 @@
 // The steps which differ from the job as saved.
+import { codeFiles } from "./code-files.ts";
 import { parseData } from "./values.ts";
 import { serialize, state } from "./store.ts";
 
@@ -15,5 +16,5 @@ export function changedSteps(): Set<string> | null {
     base = parseData(state.baseline);
   }
   const now = serialize(true);
-  return new Set(Object.keys({ ...base, ...now }).filter((k) => k !== "$run_date" && plain(now[k]) !== plain(base[k])));
+  return new Set(Object.keys({ ...base, ...now }).filter((k) => k !== "$run_date" && (plain(now[k]) !== plain(base[k]) || (now[k]?.type === "python" && codeFiles.unsaved(now[k].code)))));
 }

@@ -4,7 +4,7 @@ import { finishInsert } from "../core/insert";
 import { reach } from "../core/graph";
 import { editorRead } from "../core/server";
 import { page } from "../core/session";
-import { add, choose, edit, state } from "../core/store";
+import { add, choose, edit, state, use } from "../core/store";
 import { openSearch, putSearch } from "../steps/checks/state";
 
 // The list of the table's search check, and none where it has no such check.
@@ -36,7 +36,7 @@ export async function keptMake(load: string, file: string) {
     if (!state.N[key] || state.N[key].insert || state.sel !== key) return;
   }
   choose(key);
-  state.tab = "cfg";
+  use();
   openSearch(key);
   document.querySelector(`#cv [data-k="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }

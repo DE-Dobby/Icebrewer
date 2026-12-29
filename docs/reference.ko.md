@@ -40,7 +40,15 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
 명령 앞에 `icebrewer`를 붙여요. 대괄호는 선택 인수예요.
 `icebrewer --version`은 버전을, 명령 뒤의 `--help`는 도움말을 보여 줘요.
 `--root DIR`로 프로젝트 폴더를 정하고(기본값은 현재 폴더), `--lang en`이나 `--lang ko`로
-언어를 정하고, 데이터를 돌려주는 명령에는 `--json`을 써요. UI는 로컬 HTTP 서버를 띄워요.
+언어를 정하고, 데이터를 돌려주는 명령에는 `--json`을 써요. `run --json`에는 건수만 담고 샘플 행과 예시 값은 담지 않아서 로그에 남겨도 돼요. 다만 오류 문장에는 값이 나올 수 있어요. `verify --json`에는 샘플 행이 있어요. UI는 로컬 HTTP 서버를 띄워요.
+
+`list`, `logs`, `history`, `export`, `delete`, `rollback`과 `connections test`,
+`remove`는 프로젝트가 없는 폴더에서는 오류로 끝나고, 아무것도 만들지 않아요.
+
+`--root`를 주지 않았고, YAML 파일이 자체 `.icebrewer`가 있는 폴더나 그 아래에
+있는데 현재 폴더가 다르면 `run`, `verify`, `apply`, `ui`가 stderr에 경고해요.
+두 폴더와 붙여야 할 `--root`를 알려 드리고, 명령은 전처럼 현재 폴더를 써서
+계속돼요. cron 같은 타이머는 홈 폴더에서 시작하니 `--root`를 꼭 붙여 주세요.
 
 시스템이나 브라우저 언어와 상관없이 영어가 기본값이에요. 명령줄은 `--lang`을
 `ICEBREWER_LANG`보다 먼저 써요. 편집기와 작업 목록도 처음 방문할 때는 같은 순서예요.
@@ -51,7 +59,7 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
 | `init [--elt] [DIRECTORY]` | 가게 매출 예제를 만들어요. |
 | `lineage TARGET [COLUMN]` | 실행하지 않고 열의 출처를 추적해요. |
 | `notify test NAME` | 테스트 알림을 보내요. |
-| `run [--memory MEMORY] TARGET [--date DATE] [--transform-only] [--resume] [--parallel PARALLEL] [--run-id RUN_ID] [--only]` | 파일이나 등록한 작업을 실행해요. |
+| `run [--memory MEMORY] [TARGET] [--all] [--stop-on-failure] [--date DATE] [--transform-only] [--resume] [--from-start] [--parallel PARALLEL] [--run-id RUN_ID] [--only] [--retry RETRY] [--from FIRST] [--to LAST] [--again] [--wait WAIT] [--skip-if-waiting]` | 파일이나 등록한 작업을 실행해요. |
 | `verify [--memory MEMORY] TARGET [--date DATE] [--against AGAINST] [--key KEY] [--tolerance TOLERANCE] [--sample SAMPLE]` | 적재하지 않고 작업이나 파일을 미리 확인해요. |
 | `search TABLE QUERY [--limit LIMIT] [--snapshot SNAPSHOT]` | Iceberg 벡터 테이블을 검색해요. |
 | `eval TABLE QUESTIONS [--top TOP] [--snapshot SNAPSHOT] [--against AGAINST]` | 검색이 맞는 문서를 찾는지 재요. |
@@ -60,13 +68,17 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
 | `connections {list,add,test,remove} [NAME] [--stdin] [--yes]` | 연결을 조회, 추가, 테스트, 삭제해요. |
 | `test-connection NAME` | 이름을 지정한 데이터베이스 연결을 확인해요. |
 | `ui [--memory MEMORY] [FILE] [--publish-port PUBLISH_PORT] [--port PORT]` | 작업 목록을 열거나 YAML 파일을 편집해요. |
+| `memory [CHOICE] [--jobs JOBS]` | 모든 작업이 함께 쓸 메모리를 보거나 골라요. |
+| `python [{status,on,off}] [--interpreter {icebrewer,venv}]` | 이 프로젝트의 Python 코드를 이 컴퓨터에서 실행할지 보거나 정해요. |
 | `apply [--memory MEMORY] FILE [--name NAME] [--date DATE]` | YAML 파일을 등록하거나 적용한 버전을 갱신해요. |
-| `list` | 작업, 최근 결과, 바뀐 파일을 보여 줘요. |
+| `list` | 작업 목록과 최근 결과, 파일 변경 여부를 보여 줘요. 경로로 실행한 파일은 목록에 없고, .yaml을 뺀 파일 이름으로 logs를 실행하면 기록이 보여요. |
 | `logs JOB [RUN_ID]` | 지난 실행이나 한 실행의 단계를 보여 줘요. |
 | `delete JOB` | 테이블은 남기고 작업 등록을 해제해요. |
 | `history TABLE` | 게시한 스냅샷을 보여 줘요. |
 | `export [--memory MEMORY] TABLE FILE [--snapshot SNAPSHOT] [--overwrite] [--excel]` | 테이블 스냅샷을 파일로 내보내요. |
 | `rollback TABLE SNAPSHOT` | 게시한 스냅샷으로 되돌려요. |
+| `maintain [TABLE] [--all] [--yes] [--expire] [--compact] [--orphans] [--keep-days KEEP_DAYS] [--keep KEEP]` | 테이블 정리를 미리 보거나 해요: 오래된 스냅샷, 작은 파일, 쓰이지 않는 파일. |
+| `changes {status,list,show,compare,restore,record,mode,remote,check,send,receive} VALUES [--title TITLE] [--yes] [--choose CHOOSE]` | 작업의 변경 기록을 보고, 비교하고, 되돌리고, Git으로 나눠요. |
 
 - [연결](connections.ko.md)은 `list`를 뺀 모든 동작에 이름이 필요해요. 비밀 값은
   `add NAME --stdin`으로 넣고, 자동화에서 삭제할 때는 `remove NAME --yes`로 확인해요.
@@ -75,7 +87,16 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
   이전 버전은 `history`의 스냅샷 ID로 내보내요. `--overwrite`는 있는 파일을 바꾸고
   `--excel`은 CSV에 UTF-8 BOM을 붙여요.
 - `--memory`는 `auto`나 `8GB`, `512MB`, `1.5GiB`, `512MiB` 같은 양수 크기를 받아요.
-  `ICEBREWER_MEMORY`와 프로젝트에 저장한 [메모리 한도](guide.ko.md#메모리-한도)보다 우선해요.
+  이번 실행이 쓸 몫이에요. `ICEBREWER_MEMORY`와 프로젝트에 저장한
+  [한도](guide.ko.md#작업-하나나-프로젝트-하나의-한도)보다 우선해요.
+- `memory light`, `normal`, `much`나 `6GB` 같은 크기와 `--jobs 2`로
+  [이 컴퓨터의 작업이 함께 쓸 양](guide.ko.md#모든-작업이-함께-쓰는-메모리)을 골라요. 값을 빼면
+  지금 고른 값을 보여 줘요.
+- `run`은 [차례](guide.ko.md#차례-기다리기)가 올 때까지 기다려요. `--wait 30m`은 가장 오래
+  기다릴 시간이에요(`s`, `m`, `h`). `--wait 0`은 기다리지 않아요. 그 안에 시작하지 못하면
+  아무것도 바꾸지 않고 종료 코드 75로 끝나요. `--skip-if-waiting`은 같은 작업이 같은
+  기준일자와 같은 옵션으로 이미 기다리고 있으면 종료 코드 0으로 끝나요([세는 기준](guide.ko.md#스케줄러와-함께-쓰기)). `--json`을 쓰면 둘 다 `{"started": false}`와
+  이유를 출력해요.
 - `TARGET`은 `.yaml`이나 `.yml`로 끝나는 YAML 경로 또는 등록한 작업 ID예요. 상대 YAML
   경로는 `--root`를 써도 현재 폴더에서 시작해요. `icebrewer --root sub init` 뒤에 상위
   폴더에서는 `icebrewer --root sub run sub/shop_sales.yaml`로 실행해요.
@@ -87,12 +108,15 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
   8765예요. 빈 포트를 쓰려면 `--port 0`을 지정해요.
 - `apply`와 편집기의 **작업 저장**은 검사를 통과한 파일을 등록해요. 명령줄에서 YAML
   경로를 실행해도 등록은 바뀌지 않아요. 편집기의 실행은 작업 체인 전체가 성공해야
-  기존 등록을 바꿔요. `run --only`는 후속 작업을 건너뛰어요. 실행 ID는 같은 입력을
+  기존 등록을 바꿔요. `run --only`는 후속 작업을 건너뛰어요. `run --all`은 등록한 작업을 모두 실행하고, `run --all --resume`은 그 실행에서 끝내지 못한 것만 실행해요. [모든 작업 실행하기](guide.ko.md#모든-작업-실행하기)를 보세요. 실행 ID는 같은 입력을
   재시도할 때만 다시 쓰세요. 롤백에는 `history`의 스냅샷 ID를 써요.
   작업은 프로젝트 안의 경로로 구분해요. 같은 카탈로그를 쓰는 두 프로젝트에 이름이 같은
   작업 파일이 있으면 실행 ID를 서로 다르게 지정하세요. 예를 들어 앞에 프로젝트 이름을 붙여요.
 - `--date YYYY-MM-DD`는 그 명령에서 작업의 [기준일자](#기준일자)를 대신해요.
   `run_date`가 없는 작업은 거절해요.
+- `--from D1 --to D2`는 [기간의 날마다 실행해요](guide.ko.md#여러-날-실행하기). `--again`은
+  이미 성공한 날도 다시 실행해요. `--retry N`은 이번 실행을
+  [저절로 다시 시도할](guide.ko.md#저절로-다시-시도하기) 횟수예요.
 - `verify`는 검사에 실패하면 상태 1로 끝나요. `--sample`은 원본마다 읽는 행 수를
   제한해요. `--against`에는 기준 파일이나 등록한 ID를 적어요. `--key`는 쉼표로 구분한
   이름을 받아요. `--tolerance`는 [비교](guide.ko.md#적재-전-변경-사항-비교)의 float 절대 허용
@@ -102,8 +126,11 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
 
 ## YAML
 
-- 구역 `collect`, `transform`, `serve`, `version`, `name`, `after`, `notify`, `run_date`.
+[Python 단계](python.ko.md): `python: code/x.py`, `from`, `settings`, `time_limit`, `icebrewer python [status|on|off]`.
+
+- 구역 `collect`, `transform`, `serve`, `version`, `name`, `after`, `notify`, `run_date`, `retry`.
 - CSV 옵션 `delimiter`, `encoding`, `header`, `types`.
+- `header`에는 `true`, `false` 또는 [열 이름 목록](formats.ko.md#머리글-위에-제목이-있는-파일)을 써요.
 - 변환 `dedupe`, `embed`, `filter`, `group_by`, `join`, `split`, `sql`, `union`.
 - 적재 방식 `append`, `create`, `overwrite`, `upsert`, `replace_date`.
 - 검사 `unique`, `min_rows`, `not_null`, `values`, `range`, `exists_in`, `search`.
@@ -231,6 +258,46 @@ DataFusion은 `date_trunc`를 1677년부터 2262년까지만 다루는 나노초
 `check` 아래에 적어요. 준비한 결과가 통과해야 게시해요. 어느 행에도 값이 없는 열은 어떤
 타입으로 들어오든 테이블 열의 타입을 따라요. `required`와 키 검사는 그대로 해요. 새
 테이블은 그 타입을 알 수 없으니 `types`나 `columns`를 지정하거나 그 열을 빼 주세요.
+
+### 새 열
+
+기본값은 입력에 테이블에 없는 열이 있으면 적재를 멈추는 것이에요. 적재 대상에
+`new_columns: add`를 적으면 멈추지 않고 열을 추가해요.
+
+```yaml
+collect:
+  orders: orders.csv
+serve:
+  shop.orders:
+    from: orders
+    mode: append          # upsert, overwrite, replace_date도 돼요
+    new_columns: add      # stop(기본값) 또는 add
+```
+
+새 열과 행은 한 번의 커밋으로 게시해요. 그래서 검사에 걸리거나 중간에 멈춘
+실행은 둘 다 남기지 않아요. 전에 넣은 행은 새 열이 비어 있어요. `upsert`는
+입력에 없는 행이, `replace_date`는 다른 날짜의 행이 비어 있어요. 값이 하나도
+없는 열은 아직 타입을 알 수 없어서 값이 들어온 뒤에 추가해요. 값이 더 넓은
+타입이 필요하면 같은 설정으로 `int`를 `long`으로, `float`를 `double`로 넓혀요.
+그 밖의 타입은 바꾸지 않고, 열을 지우거나 이름을 바꾸지 않아요. struct나 list
+안의 새 필드는 추가하지 않아요.
+
+다음과 같으면 아무것도 바꾸지 않고 멈춰요.
+
+- 테이블의 열이 없어지고 새 열이 생긴 경우. 이름이 바뀐 것처럼 보여요.
+- 새 이름이 다른 이름과 대소문자나 앞뒤 공백만 다른 경우.
+- 숫자, 날짜, 참/거짓 열에 글자가 들어온 경우.
+
+열을 지우는 방법은 없고, **롤백해도 열은 없어지지 않아요.** 행만 예전으로
+돌아가고 열은 빈 채로 남아요. 헤더의 오타도 그대로 열이 되니 먼저 미리 보기로
+확인하세요. 미리 보기는 새 열의 이름과 타입, 비게 될 행 수를 알려 줘요. 열을
+추가한 실행은 [알림](notify.ko.md)에 경고로 나가고, `run --json`의
+`added_columns`에 열 이름이 담겨요.
+
+`save_raw` 테이블과, `only_new`나 파일 패턴으로 읽는 소스의 파일들은 그 소스를
+받는 모든 테이블이 `add`일 때 같은 선택을 따라요. 그러면 나중 파일에 새 열이
+있어도 돼요. `only_new`는 이미 적재한 파일에 있던 열이 없는 파일은 여전히
+거절해요.
 
 ### 열과 테이블 옵션
 

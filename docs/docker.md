@@ -37,19 +37,40 @@ or `docker stop` with the container name.
 
 Start with a **3 GiB container** for the examples and small local jobs.
 Docker's `--memory 3g` before the image gives Icebrewer an automatic
-budget of 2.1 GiB. Without a container limit on Docker Desktop or Colima,
-Auto uses 70% of the Linux VM's RAM. In the editor, **Memory limit** shows
-the detected total and automatic budget.
+budget of 2.1 GiB, which all jobs of the container share, one at a time.
+Without a container limit on Docker Desktop or Colima, the budget starts at
+25% of the Linux VM's RAM. `ib memory` and **Memory limit** in the editor show
+the detected total and change the choice.
+
+Every container has a line of its own. Containers which run jobs on one machine
+share it when they mount the same folder and set
+[`ICEBREWER_SHARED`](guide.md#waiting-for-a-turn) to it. Each then still has
+its own Docker limit.
 
 To set a lower process budget for a run, use `ib run shop_sales.yaml --memory 2GiB`.
 This CLI option takes precedence over `ICEBREWER_MEMORY`, then the saved
-project setting, then Auto. With Docker, pass `-e ICEBREWER_MEMORY=2GiB`
+project setting. With Docker, pass `-e ICEBREWER_MEMORY=2GiB`
 before the image. Values above the detected total are rejected.
 
 Icebrewer samples process memory. A large native allocation may cause a
 kernel kill before the next check. Leave headroom, especially for vectors
 and large joins. Check the peak in `ib logs shop_sales` and increase the
 container size if needed. See [memory limits](guide.md#memory-limit).
+
+## Change history
+
+The image holds Git, so saving keeps the [change history](changes.md) with any
+`--user`, also one without a name or a home folder. Records are made under the
+name Icebrewer, since the container has none of your Git settings, unless the
+repository itself names an author.
+
+A mounted project folder often belongs to another user than the one of the
+container. The image therefore tells Git to trust every repository it can read
+(`safe.directory`). Mount only projects you trust.
+
+The image has no SSH program and none of your sign-ins, so it cannot send to or
+receive from an SSH address. Run `icebrewer changes send` on your computer, or
+use Git there.
 
 ## Sharing a project
 
@@ -175,7 +196,11 @@ shop_sales = DockerOperator(
     command=["run", "shop_sales.yaml"],
     user="1000:1000",
     mem_limit="3g",
-    environment={"ICEBREWER_MEMORY": "2GiB"},
+    environment={
+        "ICEBREWER_MEMORY": "2GiB",
+        # For Python steps in the project, see operations.md
+        "ICEBREWER_PYTHON": "trust",
+    },
     working_dir=project,
     mount_tmp_dir=False,
     mounts=[Mount(source=project, target=project, type="bind")],

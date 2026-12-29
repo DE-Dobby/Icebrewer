@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from . import privacy, secret_store
 from .i18n import strings
-from .state import Changed, StoreError, digest, state_path
+from .state import Changed, StoreError, digest, state_path, unlocking
 
 _project = ContextVar("connection_root", default=None)
 DB = ("postgres", "mysql")
@@ -512,7 +512,7 @@ def handle(root, body, *, editor=False):
         opened = state_path(root, "connections.lock").open("a", encoding="utf-8")
     except OSError:
         raise message("connState") from None
-    with opened as lock:
+    with opened as lock, unlocking(lock):
         fcntl.flock(lock, fcntl.LOCK_EX)
         data = config(root)
         if editor and body.get("revision") != config_revision(data):
@@ -531,7 +531,7 @@ def handle(root, body, *, editor=False):
             if editor and body.get("revision") != config_revision(config(root)):
                 raise Changed("stateChanged")
             try:
-                atomic(path, json.dumps(data, ensure_ascii=False))
+                atomic(path, json.dumps(data, ensure_ascii=False), private=True)
             except OSError:
                 raise message("connState") from None
 
@@ -572,7 +572,7 @@ def handle(root, body, *, editor=False):
             try:
                 secret(root, existing, "delete")
             except ValueError:
-                atomic(path, json.dumps(before))
+                atomic(path, json.dumps(before), private=True)
                 raise
         elif action in ("add", "edit"):
             item = validate(body)
@@ -637,7 +637,7 @@ def handle(root, body, *, editor=False):
                 try:
                     secret(root, existing, "delete")
                 except ValueError:
-                    atomic(path, json.dumps(before))
+                    atomic(path, json.dumps(before), private=True)
                     secret(root, item, "delete")
                     raise
         else:
@@ -677,7 +677,7 @@ def command(root, args):
                     raise ValueError
                 password = sys.stdin.readline().rstrip("\r\n")
             except ValueError:
-                raise message("connAddress") from None
+                raise message("connTwoLines") from None
         else:
             if not sys.stdin.isatty():
                 raise message("connStdin")

@@ -1,14 +1,17 @@
 // What the jobs page holds, how it lists and what its controls do.
 import { readData, send } from "../api/client.ts";
+import { askPython, type Asked } from "../core/python-ask.ts";
 import type {
-  AppendRisk, ExampleReply, FilesReply, JobsReply, ListRow, RegisterReply, SuggestReply,
+  AppendRisk, ExampleReply, FilesReply, JobsReply, Line, ListRow, SuggestReply,
 } from "../api/types.ts";
 import { num } from "../core/values.ts";
 import { lang, t } from "../core/i18n.ts";
 import { rdPrevious, rdRuleOf } from "../core/runDate.ts";
 import { createStore } from "../core/pageStore.ts";
-import { rdAsk } from "../ui/RunDateDialog.tsx";
-import { groups, holds, models, order } from "./model.ts";
+import { more, rdAsk } from "./more.ts";
+import type * as ranges from "../ui/range.ts";
+import { repeatsAgreed } from "../ui/start.ts";
+import { groups, holds, models, order, part, section } from "./model.ts";
 import type { Filter, Model } from "./model.ts";
 
 export type Empty = "" | "noMatch" | "noJobs";
@@ -20,11 +23,16 @@ export const store = createStore({
   filter: "all" as Filter,
   unfolded: new Set<string>() as ReadonlySet<string>,
   menuKey: null as string | null,
-  busy: false,
+  /** The rows whose button was pressed and has no answer yet. */
+  busy: new Set<string>() as ReadonlySet<string>,
+  /** The entries of the line which were cancelled and have not left it yet. */
+  leaving: new Set<string>() as ReadonlySet<string>,
   empty: "" as Empty,
   draftSaved: false,
   versionHint: false,
   fileNote: "",
+  /** Said where a place is free and the first job still does not fit. */
+  room: "",
   error: "",
   draftWarning: "",
   skipped: "",
@@ -32,6 +40,16 @@ export const store = createStore({
   filename: "",
   openable: false,
   exampleBusy: false,
+  /** More than one job can run, also where the search shows one. */
+  several: false,
+  /** A run of all jobs which this page asked for is under way. */
+  night: false,
+  /** The runs of all jobs have started: nothing is said while a question is open. */
+  nightGoing: false,
+  /** The server says so, also of a run of all jobs which another page began. */
+  allGoing: false,
+  /** The run which the banner goes on with. */
+  resuming: "",
 });
 
 export const id = <T extends HTMLElement = HTMLElement>(name: string) => document.getElementById(name) as T;
@@ -44,22 +62,38 @@ export async function project<T extends { error?: string }>(action: string, body
 }
 
 let latestJobs: ListRow[] | null = null,
+  line: Line | null = null,
   fileData: FilesReply | null = null,
   everyFile: FilesReply | null = null,
   fileRequest = 0;
 let running = false,
-  acting: string | null = null,
   timer: ReturnType<typeof setTimeout> | undefined,
   poll: AbortController | null | undefined;
+// Those of them which start a job, in the order in which they were pressed.
+const starting = new Set<string>();
+let sent = Promise.resolve();
 let draftArchives: string[] = [];
 let actionError = "",
-  listError = "",
-  following: string | null = null;
+  listError = "";
+/** Why a job did not start or has failed, by the key of its row. One which runs
+ * already is said until that run is over. */
+const refused = new Map<string, { text: string; at: number; runs?: "asked" | "seen" }>();
+// A press takes away what was said longer ago than this. Several may be refused in a row.
+const SAID = 10_000;
+// The runs started here whose end is not known yet, and their jobs.
+const awaited = new Map<string, Model>();
+// The runs whose request got no answer, with their jobs. They may go on all the same.
+const unheard = new Map<string, string>();
+// The jobs whose Stop was taken, so that their end is said as the answer to it.
+const stopped = new Set<string>();
 // Why the last listing of the project files failed. It is asked again.
 let filesError = "";
 
+/** A First, Cancel or Stop is on its way. */
+let moving = false;
+
 export const serverHeard = {
-  asked: () => store.get().busy || store.get().exampleBusy,
+  asked: () => moving || !!store.get().busy.size || store.get().exampleBusy,
   clear: (sentence: string) => {
     if (actionError === sentence) {
       actionError = "";
@@ -74,6 +108,14 @@ export async function listFiles() {
     const query = id<HTMLInputElement>("jobSearch").value;
     const data = await project<FilesReply>("files", { query });
     if (request !== fileRequest) return;
+    // A run has registered a file whose job the list of jobs does not have yet.
+    // Its row stays meanwhile, and the keyboard focus on it.
+    for (const file of fileData?.files || []) {
+      const info = fileData!.fileInfo[file];
+      if (data.files.includes(file) || !inLine(info.job) || latestJobs?.some(j => j.id === info.job)) continue;
+      data.files.push(file);
+      data.fileInfo[file] = info;
+    }
     fileData = data;
     if (!query.trim()) everyFile = data;
     if (filesError && actionError === filesError) {
@@ -91,10 +133,32 @@ export async function listFiles() {
   paint();
 }
 
+/** Until then the rows stay where they are, so that the next press meets the
+ * job it is meant for. It is longer than a double click. */
+let still = 0;
+const STILL = 600;
+function holdStill() {
+  still = performance.now() + STILL;
+  setTimeout(paint, STILL + 10);
+}
+
+/** Whether somebody is about to press a button. The one of another job must not
+ * come under the pointer then. A pointer which was left there holds nothing. */
+let aimedAt = -Infinity;
+const AIM = 2000;
+let aimEnd: ReturnType<typeof setTimeout>;
+function aiming() {
+  const left = aimedAt + AIM - performance.now();
+  if (left <= 0 || !document.querySelector("#items tr[data-id] button:hover")) return false;
+  clearTimeout(aimEnd);
+  aimEnd = setTimeout(paint, left + 10);
+  return true;
+}
+
 /** A row must not move away from the pointer or the keyboard. */
 function heldRow() {
   const hover = matchMedia("(hover: hover)").matches && document.querySelector("#items tr:hover");
-  return hover || document.activeElement?.closest("#items tr") || acting || store.get().menuKey;
+  return hover || document.activeElement?.closest("#items tr") || store.get().busy.size || store.get().menuKey;
 }
 
 /** The control of a row which has the focus, so that it can have it again
@@ -112,41 +176,69 @@ function focusedControl() {
   };
 }
 
+/** The row of a key. That of a waiting run becomes the row of its job. */
+function rowNow(key: string) {
+  const row = rowOf(key);
+  if (row || !key.startsWith("line:")) return row;
+  const job = store.get().rows.find(m => m.entry?.id === key.slice(5));
+  return job ? rowOf(job.key) : null;
+}
+
+/** What has the focus in place of the button which started the job. */
+let lent: Element | null = null;
 function refocus(before: ReturnType<typeof focusedControl>) {
   // Safari keeps the focus on a button just hidden until later, then drops it.
   if (!before || (document.activeElement === before.active && !before.active.hidden)) return;
-  const cell = (rowOf(before.key)?.children[before.cell] ?? null) as HTMLElement | null;
+  const cell = (rowNow(before.key)?.children[before.cell] ?? null) as HTMLElement | null;
   if (!cell) return;
-  const target = before.name
-    ? cell.querySelector<HTMLElement>(`[data-f="${CSS.escape(before.name)}"]`)
-    : before.action
-      ? cell.querySelector<HTMLElement>(":scope > a:not([hidden]), :scope > .run:not([hidden])")
+  const started = before.action && !before.name || before.active === lent;
+  const target = started
+    ? cell.querySelector<HTMLElement>(":scope > a:not([hidden]), :scope > .run:not([hidden])")
+    : before.name
+      ? cell.querySelector<HTMLElement>(`[data-f="${CSS.escape(before.name)}"]`)
       : null;
-  target?.focus({ preventScroll: true });
+  const back = target ?? cell.querySelector<HTMLElement>(":scope > .more");
+  if (started) lent = back;
+  back?.focus({ preventScroll: true });
 }
 
 export function paint(force = false) {
   // Wait for both lists so rows never push each other down on load.
   if (!latestJobs || !fileData) return;
-  const all = models(latestJobs, fileData);
+  const all = models(latestJobs, fileData, line, starting);
   // The search narrows the rows, not the counts on the filters. The server
   // searches the files, so count the last list it sent without a search.
   const listing = everyFile || fileData,
-    whole = listing === fileData ? all : models(latestJobs, listing);
+    whole = listing === fileData ? all : models(latestJobs, listing, line, starting);
   const count = { all: whole.length + Math.max(0, listing.total - listing.files.length) } as Record<Filter, number>;
   for (const name of Object.keys(groups) as (keyof typeof groups)[]) count[name] = whole.filter(groups[name]).length;
+  if (force) still = 0;
+  const waits = performance.now() < still || (!force && aiming());
   let { filter, menuKey } = store.get();
-  if (filter !== "all" && !count[filter] && !heldRow()) filter = "all";
+  if (filter !== "all" && !count[filter] && !waits && !heldRow()) filter = "all";
   const query = id<HTMLInputElement>("jobSearch").value.trim().toLowerCase();
   const matches = (m: Model) => (filter === "all" || groups[filter](m)) && holds(m, query);
   const visible = all.filter(matches).sort(order);
   const byKey = new Map(all.map(m => [m.key, m]));
   let keys = visible.map(m => m.key);
-  if (!force && heldRow()) {
+  if (waits) {
+    const before = store.get().rows;
+    // An entry of the line which was cancelled is gone at once.
+    for (const m of before) if (m.kind === "line" && !byKey.has(m.key)) byKey.set(m.key, m);
+    const current = before.filter(m => byKey.has(m.key));
+    for (const m of current) byKey.get(m.key)!.part = part(m);
+    const shown = new Set(current.map(m => m.key));
+    for (const key of keys) if (!shown.has(key)) byKey.get(key)!.part = "rest";
+    keys = [...shown, ...keys.filter(key => !shown.has(key))];
+  } else if (!force && heldRow()) {
     const current = [...id("items").children]
       .map(row => (row as HTMLElement).dataset.id!)
       .filter(key => byKey.has(key));
+    // Among those which run, wait or do neither. A job which starts goes to its part.
     keys = [...current, ...keys.filter(key => !current.includes(key))];
+    const place = (key: string) => section(byKey.get(key)!);
+    const waiting = keys.filter(key => place(key) === "waiting").sort((a, b) => order(byKey.get(a)!, byKey.get(b)!));
+    keys = [...keys.filter(key => place(key) === "running"), ...waiting, ...keys.filter(key => place(key) === "rest")];
   }
   if (menuKey && !keys.includes(menuKey)) menuKey = null;
   const more = fileData.total > fileData.files.length;
@@ -157,7 +249,9 @@ export function paint(force = false) {
     filter,
     menuKey,
     empty: keys.length ? "" : all.length || query ? "noMatch" : "noJobs",
+    room: waits ? store.get().room : line?.room || "",
     draftSaved: all.some(m => m.kind === "job" && m.draft),
+    several: whole.filter(m => m.kind === "job").length > 1,
     fileNote: more
       ? t("projectFiles") +
         " · " +
@@ -182,47 +276,109 @@ export function alignTables() {
   });
 }
 
+const inLine = (job: string) => [...(line?.running || []), ...(line?.waiting || [])].some(e => e.job === job);
+const active = (j: ListRow) => !j.draft_only && (j.last?.status === "running" || inLine(j.id));
+
 function render(jobs: ListRow[]) {
   latestJobs = jobs;
+  for (const [run, job] of unheard)
+    if (inLine(job) || jobs.some(j => !j.draft_only && j.history?.some(h => h.run_id === run))) heardOf(run);
   store.set({ versionHint: jobs.some(j => !j.draft_only && j.changed) });
-  const active = (j: ListRow) => !j.draft_only && (j.waiting || j.last?.status === "running");
-  running = jobs.some(active);
-  if (following && !jobs.some(j => j.id === following && active(j))) {
-    following = null;
-    actionError = "";
+  running = jobs.some(active) || !!line?.running.length || !!line?.waiting.length;
+  // Where only the jobs after it still run, nothing else says why it did not start.
+  for (const [key, said] of refused) {
+    if (!said.runs) continue;
+    if (jobs.some(j => j.id === key && active(j))) said.runs = "seen";
+    else if (said.runs === "seen") refused.delete(key);
   }
   paint();
 }
 
 function showErrors() {
   // A stopped server fails the list and the action in the same words.
-  const message = [...new Set([actionError, listError])].filter(Boolean).join("\n");
+  const message = [...new Set([actionError, ...[...refused.values()].map(said => said.text), listError])].filter(Boolean).join("\n");
   store.set({ error: message });
+}
+
+function forget(pressed?: string) {
+  actionError = "";
+  for (const [key, said] of refused)
+    if (key === pressed || performance.now() - said.at > SAID) refused.delete(key);
+}
+
+function refuse(m: Model, message: string, runs?: "asked") {
+  refused.set(m.key, { text: m.name + " · " + message, at: performance.now(), runs });
 }
 
 interface Request {
   op: string;
   job?: unknown;
+  /** A file which is not registered, with what was registered as it was shown. */
+  file?: { filename: string; applied?: string };
   signal?: AbortSignal;
   revision?: string;
   date?: string | null;
+  run_id?: string;
 }
 
-async function request<T = JobsReply>({ op, job, signal, revision, date }: Request) {
+/** The server has the run after all, though its answer was lost. */
+function heardOf(run: string) {
+  if (unheard.delete(run) && !unheard.size && actionError === t("serverDown")) actionError = "";
+}
+
+/** What a reply says about the line and about the runs started here. */
+function heard(data: Pick<JobsReply, "line" | "ended" | "all_going">) {
+  if (data.all_going !== undefined && data.all_going !== store.get().allGoing) store.set({ allGoing: data.all_going });
+  if (data.line) {
+    line = data.line;
+    const waiting = new Set(line.waiting.map(e => e.id));
+    const leaving = [...store.get().leaving].filter(key => waiting.has(key));
+    if (leaving.length < store.get().leaving.size) store.set({ leaving: new Set(leaving) });
+  }
+  for (const [run, end] of Object.entries(data.ended || {})) {
+    const m = awaited.get(run);
+    if (!m) continue;
+    awaited.delete(run);
+    heardOf(run);
+    // It may have been a file, which is a job now or has failed.
+    void listFiles();
+    if (end.error) refuse(m, end.error);
+    const asked = stopped.delete(m.id);
+    const answer = end.cancelled || (asked && end.unloaded) ? t(asked ? "lineStoppedEarly" : "lineCancelled")
+      : asked && !end.error ? t("lineFinished") : "";
+    const said = answer ? m.name + " · " + answer : (end.skip_notes || []).join(" ");
+    if (said) store.set({ skipped: said });
+  }
+}
+
+/** Asks for something which runs code. Where Python is off the person is asked
+ * first, and null says that they left it off. */
+async function asking<T extends { error?: string }>(action: string, body: object = {}) {
+  const data = await project<T & { python_ask?: Asked }>(action, { ...body, ask_python: true });
+  if (!data.python_ask) return data as T;
+  return (await askPython(data.python_ask)) ? project<T>(action, body) : null;
+}
+
+async function request<T = JobsReply>({ op, job, file, signal, revision, date, run_id, asked }: Request & { asked?: boolean }): Promise<T> {
   const response = await send(
     op,
     {
-      job,
+      ...(file || { job }),
       revision,
       registered: op === "append-risk",
       date,
-      run_id: op === "start" ? crypto.randomUUID().replaceAll("-", "") : undefined,
+      ...(run_id ? { run_id, detach: true } : {}),
+      ...(op === "start" && !asked ? { ask_python: true } : {}),
+      ...(op === "list" && awaited.size ? { runs: [...awaited.keys()] } : {}),
     },
     signal,
   );
-  const data = await readData<JobsReply>(response);
+  const data = await readData<JobsReply & { python_ask?: Asked }>(response);
   if (data.error) throw Error(data.error);
-  if (op === "start") store.set({ skipped: (data.skip_notes || []).join(" ") });
+  if (data.python_ask)
+    return (await askPython(data.python_ask)) ? request<T>({ op, job, file, revision, date, run_id, asked: true }) : (undefined as T);
+  if (signal?.aborted) return data.jobs as T;
+  heard(data);
   if (data.draft_ignored) {
     if (data.draft_aside?.length) draftArchives = data.draft_aside.map(path => t("draftAside") + " " + path);
     const message = [...draftArchives, data.draft_ignored.length ? t("draftIgnored") : ""].join(" ").trim();
@@ -237,14 +393,20 @@ export function schedule(delay: number) {
   if (!document.hidden) timer = setTimeout(refresh, delay);
 }
 
+/** The runs in the line of jobs which only have a file here, as last seen. */
+let unregistered = "";
+
 async function refresh() {
   const controller = (poll = new AbortController());
   try {
     const jobs = await request<ListRow[]>({ op: "list", signal: controller.signal });
     if (controller.signal.aborted) return;
     // A file run outside the editor has its own progress to follow.
-    if (filesError || (fileData && Object.values(fileData.fileInfo).some(f => f.last?.status === "running")))
+    const known = new Set(jobs.map(j => j.id));
+    const runs = (line?.running || []).filter(e => e.job && !known.has(e.job)).map(e => e.id).join();
+    if (filesError || runs !== unregistered || (fileData && Object.values(fileData.fileInfo).some(f => f.last?.status === "running" || inLine(f.job))))
       listFiles();
+    unregistered = runs;
     render(jobs);
     listError = "";
   } catch (e) {
@@ -253,80 +415,119 @@ async function refresh() {
   }
   showErrors();
   poll = null;
-  schedule(store.get().busy || running ? 1000 : 4000);
+  // A run of all jobs takes seconds to reach its first row, and may be short.
+  schedule(store.get().busy.size || running || store.get().night ? 1000 : 4000);
 }
 
 async function act(op: string, m: Model) {
-  if (store.get().busy || (op === "delete" && !confirm(t("confirm")))) return;
+  if (store.get().busy.has(m.key) || (op === "delete" && !confirm(t("confirm")))) return;
+  if (op === "range") {
+    try {
+      return await (await more()).lookRange(m.id, m.name, true);
+    } catch (e) {
+      actionError = (e as Error).message;
+      return showErrors();
+    }
+  }
   // Disabling the pressed button drops the keyboard focus, so note it first.
   const from = document.activeElement?.matches(".actions :focus-visible")
     ? (document.activeElement as HTMLElement)
     : null;
   // A job with a run date says which day it is about to run.
   const rule = m.job?.run_date ?? m.info?.run_date;
-  let date: string | null | undefined;
+  let date: string | null | undefined, several: ranges.Chosen | null = null;
   // Starting over offers the failed run's date first.
   const again = op === "restart" ? m.last?.run_date : undefined;
   if (op === "restart") op = m.kind === "file" ? "run-file" : "start";
   if (rule && (op === "start" || op === "run-file")) {
-    date = await rdAsk({
-      title: t("rdRunTitle", { job: m.name }),
-      job: m.file || rule.file,
-      rule: rdRuleOf(rule),
-      modes: rule.modes,
-      date: again,
-      lookup: day => rdPrevious(m.kind === "file" ? { filename: m.file } : m.id, day),
-    });
-    if (!date || store.get().busy) return;
+    let chosen: Awaited<ReturnType<typeof rdAsk>>;
+    try {
+      chosen = await rdAsk({
+        choice: m.kind === "file" ? { filename: m.file } : m.id,
+        title: t("rdRunTitle", { job: m.name }),
+        job: m.file || rule.file,
+        rule: rdRuleOf(rule),
+        modes: rule.modes,
+        date: again,
+        lookup: day => rdPrevious(m.kind === "file" ? { filename: m.file } : m.id, day),
+      });
+    } catch (e) {
+      // The dialog is a part of its own, which may not have come.
+      actionError = (e as Error).message;
+      return showErrors();
+    }
+    if (!chosen || store.get().busy.has(m.key)) return;
+    if (typeof chosen === "string") date = chosen;
+    else several = chosen;
   }
-  acting = m.key;
-  following = null;
-  let job = m.id,
-    revision = m.revision;
-  store.set({ busy: true });
+  const { info, id: job } = m;
+  const file = op === "register" || op === "run-file" ? { filename: m.file, applied: info!.applied } : undefined;
+  const revision = file ? info!.revision : m.revision;
+  if (op === "run-file") op = "start";
+  // Several may be pressed one after the other: they start in that order.
+  const before = sent;
+  let answered = () => {};
+  sent = new Promise(resolve => (answered = resolve));
+  forget(m.key);
+  for (const run of unheard.keys()) awaited.delete(run);
+  unheard.clear();
+  showErrors();
+  store.set({ busy: new Set(store.get().busy).add(m.key) });
+  if (op !== "delete") store.set({ skipped: "" });
+  if (op === "start") {
+    starting.add(m.key);
+    addEventListener("beforeunload", askToStay);
+  }
+  holdStill();
+  paint();
   schedule(100);
   try {
-    if (op === "register" || op === "run-file") {
-      const { file, info } = m;
-      const done = await project<RegisterReply>("register", {
-        filename: file,
-        revision: info!.revision,
-        applied: info!.applied,
-      });
-      [job, revision] = [done.job, done.revision];
-      const relisted = listFiles();
-      if (op === "register") {
-        actionError = "";
-        await relisted;
-        return;
-      }
-      op = "start";
+    if (several) {
+      // A range is of a registered job.
+      const id = file
+        ? (await project<{ job: string; error?: string }>("register", { ...file, revision })).job
+        : job;
+      await (await more()).startRange(id, m.name, several);
+      if (file) void listFiles();
+      actionError = listError = "";
+      return;
     }
-    if (op === "start") {
-      const check = () => request<AppendRisk>({ op: "append-risk", job, revision, date });
-      let risk = await check(),
-        changed = false;
-      while (changed || risk.repeated_appends.length) {
-        const tables = risk.repeated_appends.map(table => `${table} (${risk.repeated_files[table].join(", ")})`);
-        const warning = tables.length ? t("sameContent", { tables: tables.join(", ") }) : "";
-        if (!confirm((changed ? t("inputChanged") + " " : "") + warning)) return;
-        const current = await check();
-        if (current.input_revision === risk.input_revision) break;
-        risk = current;
-        changed = true;
-      }
+    if (op === "start" && !(await repeatsAgreed(() => request<AppendRisk>({ op: "append-risk", job, file, revision, date })))) return;
+    await before;
+    const run_id = op === "delete" ? undefined : crypto.randomUUID().replaceAll("-", "");
+    if (run_id) awaited.set(run_id, m);
+    stopped.delete(m.id);
+    let jobs;
+    try {
+      jobs = await request<ListRow[]>({ op, job, file, revision, date, run_id });
+    } catch (e) {
+      if (run_id && e instanceof TypeError) unheard.set(run_id, job);
+      else if (run_id) awaited.delete(run_id);
+      throw e;
     }
-    const jobs = await request<ListRow[]>({ op, job, revision, date });
     schedule(0);
+    // Python was left off: nothing was started.
+    if (!jobs) {
+      awaited.delete(run_id!);
+      return;
+    }
     render(jobs);
     if (op === "delete") listFiles();
-    actionError = listError = "";
+    listError = "";
   } catch (e) {
-    actionError = (e as Error).message;
-    if (op === "start" && actionError === t("jobRunning")) following = job;
+    const { message } = e as Error;
+    // A server which does not answer is not about this job.
+    if (e instanceof TypeError) actionError = message;
+    else refuse(m, message, op === "start" && message === t("jobRunning") ? "asked" : undefined);
   } finally {
-    acting = null;
-    store.set({ busy: false });
+    answered();
+    // The reply already says where the job is.
+    starting.delete(m.key);
+    if (!starting.size) removeEventListener("beforeunload", askToStay);
+    const busy = new Set(store.get().busy);
+    busy.delete(m.key);
+    store.set({ busy });
+    paint();
     schedule(0);
     showErrors();
     if (from && document.activeElement === document.body) {
@@ -334,9 +535,104 @@ async function act(op: string, m: Model) {
       const back = [from, ...(cell?.querySelectorAll<HTMLElement>(".primary, .run, .more") || [])].find(
         e => e.isConnected && !e.hidden && !(e as HTMLButtonElement).disabled,
       );
+      lent = back ?? null;
       back?.focus({ preventScroll: true });
     }
   }
+}
+
+const later = () => new Promise(next => setTimeout(next, 1500));
+
+/** Run every registered job, parents first, as the command "run --all" does. */
+export async function runAll() {
+  if (store.get().night || store.get().allGoing || !confirm(t("runAllConfirm"))) return;
+  forget();
+  showErrors();
+  store.set({ night: true, skipped: "" });
+  schedule(0);
+  try {
+    const run_id = (await asking<{ run_id: string; error?: string }>("run_all"))?.run_id;
+    store.set({ nightGoing: !!run_id });
+    schedule(0);
+    while (run_id) {
+      await later();
+      const found = await project<{ night: { running: boolean } | null; refused?: Record<string, string>; error?: string }>("night", { run_id });
+      if (found.refused) {
+        const said = Object.entries(found.refused).map(([job, why]) => job + " · " + why);
+        if (said.length) actionError = said.join("\n");
+      }
+      if (!found.night?.running && (found.night || found.refused)) break;
+    }
+  } catch (e) {
+    actionError = (e as Error).message;
+  }
+  store.set({ night: false, nightGoing: false });
+  showErrors();
+  schedule(0);
+}
+
+/** Go on with the failed run of the job which holds others back. */
+export async function resume(m: Model) {
+  const body = { job: m.id, run_id: m.last!.run_id };
+  if (store.get().resuming) return;
+  forget(m.key);
+  showErrors();
+  store.set({ resuming: body.run_id });
+  try {
+    type Reply = { going: boolean; refused?: Record<string, string>; error?: string };
+    let found = await asking<Reply>("resume_run", body);
+    schedule(0);
+    while (found?.going) {
+      await later();
+      found = await project<Reply>("history_run", body);
+    }
+    for (const why of Object.values(found?.refused ?? {})) refuse(m, why);
+  } catch (e) {
+    actionError = (e as Error).message;
+  }
+  store.set({ resuming: "" });
+  showErrors();
+  schedule(0);
+}
+
+/** "first", "cancel" or "stop" of an entry of the line. */
+async function move(op: string, key: string) {
+  moving = true;
+  holdStill();
+  const leave = (on: boolean) => {
+    const leaving = new Set(store.get().leaving);
+    if (on) leaving.add(key);
+    else leaving.delete(key);
+    store.set({ leaving });
+  };
+  const pressed = document.activeElement as HTMLElement | null;
+  const of = [...(line?.running || []), ...(line?.waiting || [])].find(e => e.id === key);
+  if (op === "cancel") {
+    // A button which is off cannot keep the keyboard focus.
+    const more = pressed?.matches("#items [data-line]:focus-visible")
+      ? pressed.closest("td")!.querySelector<HTMLElement>(".more:not(.none)")
+      : null;
+    leave(true);
+    if (more) {
+      lent = more;
+      more.focus({ preventScroll: true });
+    }
+  }
+  try {
+    heard(await project<JobsReply>("line", { op, id: key }));
+    if (op === "stop" && of?.job) stopped.add(of.job);
+    forget();
+  } catch (e) {
+    actionError = (e as Error).message;
+    if (op === "cancel") {
+      leave(false);
+      if (lent && document.activeElement === lent) pressed?.focus({ preventScroll: true });
+    }
+  }
+  moving = false;
+  if (latestJobs) render(latestJobs);
+  showErrors();
+  schedule(0);
 }
 
 export function closeActions(restore = false) {
@@ -371,6 +667,7 @@ export function press(button: HTMLButtonElement) {
     return;
   }
   closeActions(true);
+  if (button.dataset.line) return void move(button.dataset.line, m!.entry!.id);
   if (button.dataset.op) act(button.dataset.op, m!);
 }
 
@@ -480,10 +777,40 @@ export async function startExample(button: HTMLButtonElement) {
   }
 }
 
+/** Reloading, going back or closing the tab cannot wait as a link does. */
+function askToStay(e: BeforeUnloadEvent) {
+  e.preventDefault();
+  e.returnValue = true;
+}
+
+/** A run which was pressed is lost where the page is left before the server has it. */
+let headed = "";
+async function leave(e: MouseEvent) {
+  const link = (e.target as Element).closest<HTMLAnchorElement>("a[href]");
+  if (!link || !starting.size || link.target || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  const waits = !!headed;
+  headed = link.href;
+  if (waits) return;
+  const from = performance.now();
+  while (starting.size) await new Promise(next => setTimeout(next, 30));
+  const to = headed;
+  headed = "";
+  // Why it did not start is said here.
+  if (!actionError && ![...refused.values()].some(said => said.at >= from)) location.href = to;
+}
+
 /** What the page listens to and asks for once it is on screen. */
 export function start() {
   const release = () => setTimeout(paint, 0);
+  let spot = "";
+  document.addEventListener("pointermove", e => {
+    // Browsers also send one where only the page moved.
+    if (spot !== (spot = e.clientX + "," + e.clientY)) aimedAt = performance.now();
+  });
   document.addEventListener("click", e => {
+    aimedAt = -Infinity;
+    void leave(e);
     if (!(e.target as Element).closest(".actions")) closeActions();
   });
   document.addEventListener("keydown", e => {

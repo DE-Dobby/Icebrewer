@@ -1,3 +1,4 @@
+import json
 import signal
 import subprocess
 import sys
@@ -49,6 +50,62 @@ def test_resume(tmp_path, monkeypatch):
     assert len(jobs.logs(tmp_path, "daily")) == 1
     for name in ("db.one", "db.two"):
         assert storage.catalog(tmp_path).load_table(name).scan().count() == 2
+
+
+READ = [
+    ("a.csv", b"id;name\n1;tea\n", "", ", delimiter: ';'"),
+    ("a.csv", b"id,name\n1,\x80\n", ", encoding: latin-1", ", encoding: cp1252"),
+    ("a.csv", b"id,name\n1,1.10\n", "", ", types: {name: text}"),
+    ("a.md", b"# A\n\nfirst\n\n# B\n\nsecond\n", "", ", parts: {a.md: {parts: [{heading: B}]}}"),
+]
+
+
+def stopped_after_raw(root, name, data, more):
+    """A run which saved its raw copy and then failed a check, and its job."""
+    (root / name).write_bytes(data)
+    path = root / "daily.yaml"
+
+    def use(more, least=1):
+        path.write_text(
+            f"collect:\n  src: {{path: {name}, save_raw: raw.src{more}}}\n"
+            f"serve:\n  db.one: {{from: src, mode: append, check: {{min_rows: {least}}}}}\n"
+        )
+
+    use(more, 9)
+    with pytest.raises(ValueError, match="at least"):
+        jobs.run(root, path)
+    assert jobs.logs(root, "daily")[0]["resume"]["available"]
+    return path, use
+
+
+@pytest.mark.parametrize("name, data, old, new", READ)
+def test_a_run_does_not_go_on_from_a_raw_copy_read_another_way(
+    tmp_path, name, data, old, new
+):
+    path, use = stopped_after_raw(tmp_path, name, data, old)
+    use(new)
+    with pytest.raises(ValueError, match="source_changed"):
+        jobs.run(tmp_path, path, resume=True)
+    assert not storage.catalog(tmp_path).table_exists("db.one")
+    use(old)
+    assert jobs.run(tmp_path, path, resume=True)["status"] == "success"
+
+
+@pytest.mark.parametrize("change", ["written out", "earlier version"])
+def test_a_raw_copy_which_may_be_read_the_same_way_goes_on(tmp_path, change):
+    name, data, old, new = READ[0]
+    path, use = stopped_after_raw(tmp_path, name, data, old)
+    if change == "written out":
+        use(", delimiter: ',', encoding: UTF8, header: true")
+    else:
+        # Its record does not say how the file was read.
+        with jobs.database(tmp_path) as db:
+            sources = json.loads(db.execute("SELECT sources FROM runs").fetchone()[0])
+            for receipt in sources[resume.KEY]["receipts"]:
+                del receipt["request"]["reading"]
+            db.execute("UPDATE runs SET sources=?", (json.dumps(sources),))
+        use(new)
+    assert jobs.run(tmp_path, path, resume=True)["status"] == "success"
 
 
 @pytest.mark.parametrize(

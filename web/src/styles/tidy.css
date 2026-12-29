@@ -1,6 +1,6 @@
 #tidy{margin-top:10px;gap:10px}
 .tidyHead,.tidyRow{display:grid;grid-template-columns:18px minmax(0,.75fr) minmax(0,1.25fr) 28px;gap:4px 6px;align-items:center;padding:0 0 0 7px}
-.tidyHead{color:var(--mu);font-size:12px;font-weight:600}
+.tidyHead{color:var(--mu);font-size:13.5px;font-weight:600}
 .tidyList{max-height:max(220px,46vh);overflow:auto;overscroll-behavior:contain;display:grid;gap:4px;align-content:start;min-width:0}
 #tidy .tidyName{padding-inline:6px}
 #tidy .tidyType{padding-inline:4px 0}
@@ -13,7 +13,7 @@
 .tidyRow.left :is(.tidyName,.tidyType){color:var(--mu);background:#faf8f6}
 .tidyRow button{border:0;background:none;color:var(--od);padding:3px 0;border-radius:7px}
 .tidyRow button[disabled]{visibility:hidden}
-.tidySub{grid-column:2/5;display:flex;flex-wrap:wrap;gap:2px 6px;align-items:center;min-height:24px;min-width:0;font-size:12px;color:var(--mu)}
+.tidySub{grid-column:2/5;display:flex;flex-wrap:wrap;gap:2px 6px;align-items:center;min-height:24px;min-width:0;font-size:13.5px;color:var(--mu)}
 .tidySub>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tidySub>span.flag{flex:none;color:var(--od);font-weight:600}
 .tidySub>span.wrong{white-space:normal;overflow-wrap:anywhere;color:var(--od);font-weight:600}
@@ -23,7 +23,7 @@
 #tidyDlg[open]{display:flex}
 .tidyTop{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--ln);flex:none}
 .tidyTop strong{font-size:15px}
-.tidyTop .bt{border-radius:999px}
+.tidyTop .bt{border-radius:8px}
 #tidyDlg .tidyBody{padding:10px 16px 14px;display:flex;flex-direction:column;gap:8px;min-height:0;overflow:hidden}
 #tidyDlg .tidyList{max-height:none;min-height:0;flex:1}
 #tidyDlg :is(.tidyHead,.tidyRow){grid-template-columns:18px minmax(0,1.3fr) 170px minmax(0,1fr) 28px;column-gap:10px}
@@ -33,20 +33,20 @@
 #tidyDlg .tidyRow>.tidyType{grid-column:3}
 #tidyDlg .tidyRow>.tidySub{grid-column:4}
 #tidyDlg .tidyRow>button{grid-column:5}
-/* English type names need a line of their own beside the panel. */
-html[lang=en] #tidy>.tidyHead>span:nth-child(3){display:none}
-html[lang=en] #tidy>.tidyHead>span:nth-child(2),html[lang=en] #tidy>.tidyList>.tidyRow>:is(.tidyName,.tidyType){grid-column:2/4}
-html[lang=en] #tidy>.tidyList>.tidyRow>button{grid-column:4;grid-row:1}
+/* Beside the panel the name and the type each take a line of their own: neither is cut, however wide the font is. */
+#tidy>.tidyHead>span:nth-child(3){display:none}
+#tidy>.tidyHead>span:nth-child(2),#tidy>.tidyList>.tidyRow>:is(.tidyName,.tidyType){grid-column:2/4}
+#tidy>.tidyList>.tidyRow>button{grid-column:4;grid-row:1}
 html[lang=en] #tidyDlg :is(.tidyHead,.tidyRow){grid-template-columns:18px minmax(0,1fr) 220px minmax(0,1fr) 28px}
 .tidyAdded{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:2px 6px;align-items:center;border:1px solid var(--ln);border-left:3px solid var(--o);border-radius:8px;padding:6px 8px}
 .tidyAdded b{min-width:0;overflow-wrap:anywhere}
-.tidyAdded code{grid-column:1/4;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;color:var(--mu);font-size:12px}
+.tidyAdded code{grid-column:1/4;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;color:var(--mu);font-size:13.5px}
 .tidyAdded button{border:0;background:none;color:var(--od);padding:2px 5px}
 .tidyForm{border-color:var(--o);background:var(--o1)}
-.tidyForm label:not(.sfOption){display:grid;gap:3px;margin:0;color:var(--mu);font-size:12px;min-width:0}
-#tidy textarea{width:100%;min-width:0;min-height:64px;margin:0;border:1px solid #d9d2cd;border-radius:8px;background:#fff;padding:6px 9px;font:12.5px/1.6 var(--font-mono,ui-monospace,monospace)}
+.tidyForm label:not(.sfOption){display:grid;gap:3px;margin:0;color:var(--mu);font-size:13.5px;min-width:0}
+#tidy textarea{width:100%;min-width:0;min-height:64px;margin:0;border:1px solid var(--ln2);border-radius:8px;background:#fff;padding:6px 9px;font:13.5px/1.6 var(--font-mono,ui-monospace,monospace)}
 .tidyButtons{display:flex;gap:8px;flex-wrap:wrap}
-.tidyPreview{min-height:132px;max-height:190px;overflow:auto;background:#fff;border:1px solid var(--ln);border-radius:8px;padding:5px 8px;font-size:12px;overflow-wrap:anywhere}
+.tidyPreview{min-height:132px;max-height:190px;overflow:auto;background:#fff;border:1px solid var(--ln);border-radius:8px;padding:5px 8px;font-size:13.5px;overflow-wrap:anywhere}
 .tidyPreview table{border-collapse:collapse;width:100%}
 .tidyPreview :is(th,td){text-align:left;padding:2px 8px 2px 0;border-bottom:1px solid var(--ln);white-space:nowrap;max-width:16em;overflow:hidden;text-overflow:ellipsis;font-weight:400}
 .tidyPreview th{color:var(--mu);font-weight:600}
@@ -54,5 +54,5 @@ html[lang=en] #tidyDlg :is(.tidyHead,.tidyRow){grid-template-columns:18px minmax
 .tidyWaiting{color:var(--mu)}
 #tidyEffect{min-height:64px;margin-top:10px;padding:9px 12px;border-radius:9px;background:#faf8f6;color:var(--mu);overflow-wrap:anywhere}
 #tidyEffect.done{background:#edf6f0}
-#tidyEffect b{display:block;color:#1f7a46}
-#tidyEffect small{display:block;font-size:12px}
+#tidyEffect b{display:block;color:var(--green)}
+#tidyEffect small{display:block;font-size:13.5px}

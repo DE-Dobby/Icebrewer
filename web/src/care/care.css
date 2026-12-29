@@ -1,0 +1,140 @@
+    /* The tables on the left, and beside them all of them or the chosen one. */
+    main { max-width: none; margin: 0; padding: 0; }
+    .tablesLayout { display: grid; grid-template-columns: 228px minmax(0, 1fr); min-height: 100vh; }
+    .tree { position: sticky; top: 0; align-self: start; height: 100vh; overflow: auto; padding: 12px; background: #fff; border-right: 1px solid var(--ln); }
+    .tree input { width: 100%; }
+    .tree h2 { font-size: 13px; margin: 14px 8px 4px; color: var(--mu); overflow-wrap: anywhere; }
+    .tree ul { list-style: none; margin: 0; padding: 0; }
+    .tree a { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 16px; border-radius: 8px; }
+    .tree .glyph { flex: none; width: 16px; height: 16px; color: var(--mu); }
+    .tree h2 .glyph { margin-right: 6px; vertical-align: -3px; }
+    .tree a span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tree a.all { margin-top: 10px; padding-left: 8px; font-weight: 600; }
+    .tree a:hover { background: var(--bg); }
+    .tree a[aria-current=page] { background: var(--o1); font-weight: 600; }
+    .tree i { flex: none; margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+    .pane { min-width: 0; padding: 16px 24px 40px; }
+
+    .quiet { color: var(--mu); }
+    .warn { color: var(--od); }
+    p:empty { display: none; }
+    h2 { font-size: 15px; margin: 0; }
+    .sp { flex: 1; }
+    .mark { font-weight: 600; display: flex; align-items: center; gap: 8px; color: var(--mu); }
+    .mark i { flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--mu); }
+    .mark.need, .mark.running { color: var(--od); }
+    .mark.need i, .mark.running i { background: var(--o); }
+    .mark.ok { color: var(--green); } .mark.ok i { background: var(--green); }
+    .mark.failed { color: var(--red); } .mark.failed i { background: var(--red); }
+    .mark.skip i { background: white; border: 1.5px solid #8f8580; }
+    .mark.todo i { background: white; border: 1.5px dashed #8f8580; }
+
+    /* All tables. */
+    .tableList col.cState { width: 118px; } col.cName { width: 20%; } col.cSize { width: 78px; }
+    .tableList col.cSnapshots { width: 98px; } col.cFiles { width: 120px; } .tableList col.cLast { width: 100px; }
+    .tableList col.cOpen { width: 104px; }
+    .tableList tbody :is(th, td) { height: 56px; }
+    tbody tr.now { background: #fffaf6; }
+    /* A name's link fills its own cell and no more. */
+    .tableList tbody th { position: relative; }
+    tbody td { font-variant-numeric: tabular-nums; }
+    td.actions { text-align: right; white-space: nowrap; padding-inline: 4px; }
+    .actions .primary, .actions button { display: inline-block; padding: 5px 13px; font-weight: 600;
+      border: 1px solid var(--ln2); border-radius: 8px; line-height: 20px; }
+    .actions .primary:hover:not(:disabled) { color: var(--od); border-color: #c9bdb6; }
+    .tableList td.actions { padding-right: 16px; }
+    td.files { word-break: keep-all; }
+    @media (min-width: 1400px) { col.cFiles { width: 172px; } }
+    .loadFailed { display: block; color: var(--red); font-weight: 600; font-size: 12.5px; }
+    tr.empty td { padding: 0; border: 0; color: var(--mu); text-align: center; }
+
+    /* One table. */
+    .tableHead { margin: -16px -24px 16px; background: #fff; border-bottom: 1px solid var(--ln); }
+    .tableHead .name { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 24px 6px; }
+    .tableHead h1 { font-size: 20px; margin: 0; }
+    .tableHead p { margin: 0; }
+    /* A long name takes two lines, then is cut off, before it pushes the buttons to a second line. */
+    .tableHead :is(h1, p) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+    .tableHead .title { flex: 100 1 120px; min-width: 0; display: flex; align-items: center; gap: 12px; }
+    .tableHead .title > div { min-width: 0; }
+    .tableHead .title > .chip { flex: none; }
+    .grp::before { content: ","; }
+    .tableHead .count { text-align: right; margin-right: 4px; }
+    .tableHead .count b { display: block; font-size: 20px; }
+    .tableHead .count span { font-size: 13px; color: var(--mu); }
+    .tableHead .count span.up { color: var(--green); font-weight: 700; }
+    .tabs { display: flex; gap: 22px; padding: 0 24px; flex-wrap: wrap; }
+    .tabs a { padding: 7px 0; font-weight: 600; color: var(--mu); border-bottom: 2px solid transparent; }
+    .tabs a[aria-current=page] { color: var(--tx); border-color: var(--o); }
+
+    .overview { display: flex; flex-direction: column; gap: 12px; }
+    .pairCards { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 440px); gap: 12px; align-items: stretch; }
+    .cardHead { display: flex; align-items: center; gap: 10px; padding: 8px 16px; min-height: 40px; flex-wrap: wrap; }
+    .cardHead a { font-weight: 600; font-size: 13px; color: var(--od); }
+    .inside { margin: 0; padding: 8px 16px; }
+    .made .flowDraw { padding: 0 8px 6px; --shape: 34px; }
+    .made .flowDraw li b { margin-top: 1px; }
+
+    .snapshots table, .dataCard table, .care table { table-layout: auto; }
+    .snapshots thead th, .dataCard thead th { position: static; padding-block: 4px; border-radius: 0; }
+    .snapshots :is(th, td), .dataCard :is(th, td) { padding: 3px 10px; height: 29px; }
+    .snapshots :is(th, td):first-child, .dataCard :is(th, td):first-child { padding-left: 16px; }
+    .snapshots td { white-space: nowrap; }
+    .snapshots td.end { text-align: right; padding-right: 16px; }
+    .back { border: 0; background: none; padding: 0 4px; font-weight: 600; color: var(--mu); }
+    .back:hover:not(:disabled) { color: var(--od); text-decoration: underline; }
+    .dataCard .scroll { overflow: auto; border-top: 1px solid var(--ln); border-radius: 0 0 14px 14px; }
+    .dataCard table { width: max-content; min-width: 100%; }
+    .dataCard th small { font-weight: 400; line-height: 15px; }
+    .dataCard td { white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+    .dataCard th { white-space: nowrap; }
+    th.num, td.num { text-align: right; }
+
+    /* Care, short beside the snapshots. */
+    .care.short col.cState { width: 92px; }
+    .care.short col.cOpen { width: 100px; }
+    .care.short .cardHead { border-bottom: 1px solid var(--ln); }
+    .care.short #summary { flex-basis: 100%; order: 3; font-size: 12.5px; }
+    .care.short .steps :is(th, td) { height: auto; padding: 7px 8px; line-height: 1.35; }
+    .care.short .steps td:first-child { padding-left: 16px; }
+    .care.short .steps .mark { font-size: 0; gap: 0; }
+    .care.short .steps .mark i { width: 20px; height: 20px; }
+    .care.short col.cState { width: 44px; }
+    .care.short th span { display: block; font-weight: 400; font-size: 13px; }
+    .care.short th span.title { font-weight: 600; font-size: 14px; margin: 0; }
+    .care.short table.compare :is(th, td) { height: auto; padding: 6px 16px; }
+    /* Care, in full on its own tab. */
+    .care:not(.short) > .cardHead { padding-inline: 0; }
+    .care:not(.short) > .inside { padding-inline: 0; }
+    col.cState { width: 140px; } col.cAction { width: 24%; } col.cPreview { width: 29%; }
+    .care:not(.short) table.steps, .care:not(.short) table.compare, .care table.past { table-layout: fixed; }
+    col.cItem { width: 25%; } col.cValue { width: 17%; }
+    col.cTime { width: 17%; } col.cDid { width: 30%; }
+    .care section h2, .care > section > h2 { margin: 24px 0 6px; }
+
+    @container (max-width: 919px) {
+      .wrap table, .wrap tbody, .wrap tr { display: block; }
+      .wrap colgroup, .wrap thead { display: none; }
+      .wrap tbody tr { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 10px 12px; border-bottom: 1px solid var(--ln); }
+      .wrap tbody th, .wrap tbody td { display: block; height: auto; padding: 2px 4px; border: 0; }
+      .wrap td.actions { margin-left: auto; }
+    }
+    @media (max-width: 1100px) {
+      .tablesLayout { grid-template-columns: 190px minmax(0, 1fr); }
+      .pairCards { grid-template-columns: minmax(0, 1fr); }
+    }
+
+    .loadNow { position: relative; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+    .loadChoice { position: absolute; top: 100%; right: 0; z-index: 30; margin: 4px 0 0; padding: 6px; list-style: none; min-width: 220px; }
+    .loadChoice li { padding: 2px 6px; }
+    .loadChoice button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 7px 6px; border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; }
+    .loadChoice button:hover { background: var(--o1); }
+    .loadSaid { font-size: 13px; color: var(--mu); overflow-wrap: anywhere; max-width: 420px; }
+    .loadSaid.bad { color: var(--red); }
+    .loadSaid a { margin-left: 8px; text-decoration: underline; }
+    .trace { margin-bottom: 14px; }
+    .trace label { display: flex; align-items: center; gap: 10px; font-weight: 600; flex-wrap: wrap; }
+    .trace select { max-width: 100%; }
+    .trace .origin { display: block; margin: 12px 0 0; font-size: 16px; overflow-wrap: anywhere; }
+    .trace code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+    th .traced { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--ln2); }

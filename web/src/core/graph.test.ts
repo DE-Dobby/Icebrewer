@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { beforeEach } from "node:test";
-import { inputsOf, placesFor, unwired } from "./graph.ts";
+import { arrange, inputsOf, placesFor, unwired } from "./graph.ts";
 import { useStrings } from "./i18n.ts";
 import { addAfter, choosePlace, placesOf } from "./places.ts";
 import { link, remove, resetHistory, selectLine, serialize, state, undoEdit } from "./store.ts";
@@ -141,4 +141,16 @@ test("a new step goes between where one place is meant, and asks where several a
   assert.deepEqual(lines(), ["orders a", "users b", "orders " + key]);
   choosePlace(key, "free");
   assert.deepEqual(lines(), ["orders a", "users b"]);
+});
+
+test("arranging keeps a chain in one straight row, the tables behind the last step", () => {
+  graph("orders paid", "users joined", "paid joined", "joined a", "items b");
+  arrange(state, 600);
+  // Rows are the model's x, since the canvas shows the model turned.
+  const row = (k: string) => state.N[k].x, column = (k: string) => state.N[k].y;
+  assert.equal(row("paid"), row("orders"));
+  assert.equal(row("a"), row("joined"));
+  assert.equal(column("a"), column("b"));
+  assert.ok(column("a") > column("joined") && column("joined") > column("paid"));
+  assert.notEqual(row("orders"), row("users"));
 });

@@ -108,6 +108,19 @@ def whole_rows(data, delimiter):
         start = closing + 1
 
 
+def finished(data, header, delimiter):
+    """The finished rows at the start of a CSV file. Quotes in the lines above a
+    named header need not be paired. Nothing while that header is still to come."""
+    start = 0
+    if isinstance(header, list):
+        found, _ = formats.seek_header(data, header, delimiter)
+        if not found and len(formats.NEWLINE.findall(data)) < formats.HEADER_LINES:
+            return b""
+        _, start, _ = found or formats.find_header(data, header, delimiter)
+    end = whole_rows(data[start:], delimiter)
+    return data[: start + end] if end else b""
+
+
 def like_before(table, like):
     """The types which a past run found in the whole file, where they fit."""
     for i, field in enumerate(table.schema):
@@ -190,7 +203,7 @@ def parse(path, rows, like=None, *, block=BLOCK, **options):
             if delimited:
                 data = text.encode()
                 if wanted:
-                    data = data[: whole_rows(data, delimiter)]
+                    data = finished(data, options.get("header"), delimiter)
                 table = csv_rows(data, like, **options) if data or not wanted else None
             else:
                 found = json_rows(text) if wanted else text
@@ -213,34 +226,66 @@ def parse(path, rows, like=None, *, block=BLOCK, **options):
             wanted = size * 2
 
 
-def read(step, root, rows, like=None, record=None):
+def top(path, step):
+    """The first lines of a CSV file as UTF-8, and its delimiter."""
+    kind, codec = formats.extensions(path)
+    delimiter = step.get("delimiter") or ("\t" if kind == ".tsv" else ",")
+    parts, size, lines = [], 0, 0
+    with opened(path) as file:
+        for text in texts(file, codec, step.get("encoding", "utf-8"), 64 * 1024):
+            data = text.encode()
+            # Where two parts meet, the end of one line may be cut in two.
+            if parts and parts[-1].endswith(b"\r") and data.startswith(b"\n"):
+                lines -= 1
+            parts.append(data)
+            size += len(data)
+            lines += len(formats.NEWLINE.findall(data))
+            if lines > formats.HEADER_LINES:
+                break
+            if size >= LONGEST:
+                raise ValueError(TOO_LONG)
+    return b"".join(parts), delimiter
+
+
+def read(step, root, rows, like=None, record=None, only_new=False):
     """The first rows of a file step: of its first files by name, until enough.
 
     Files which were loaded before are not left out, since telling them apart
-    would take reading all of them."""
+    would take reading all of them. Only those from before the header changed are."""
     with files.of_project(root):
+        settings = formats.options(step)
         pattern = files.pattern_for(root, step["path"])
         paths = files.matches(pattern, root)
         first, count, known = [], 0, {}
         for path in paths:
+            if only_new and files.lacks_names(path, step):
+                continue
             first.append(path)
             if formats.extensions(path)[0] in formats.DOCUMENTS:
                 break
             try:
-                known[path] = table = parse(path, rows, like, **formats.options(step))
+                known[path] = table = parse(path, rows, like, **settings)
             except (ValueError, OSError):
                 break  # Read once more below, where the error names its file.
             count += len(table)
             if count >= rows:
                 break
 
+        first = first or paths[:1]
+
         def reader(path, limit=None, **options):
-            if options == formats.options(step) and path in known:
+            if options == settings and path in known:
                 table = known[path]
             else:
                 table = parse(path, rows, like, **options)
             return table if limit is None else table.slice(0, limit)
 
+        types = step.get("types")
+        if types and files.listed(step) and len(first) < len(paths):
+            # A column may be in one of the files which are not read here.
+            found = {c for table in known.values() for c in table.column_names}
+            types = {k: v for k, v in types.items() if k in found}
+            step = dict(step, types=types)
         return files._read(
             step, root, reader, rows, record, False, pattern, first
         )

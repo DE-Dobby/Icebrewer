@@ -7,8 +7,9 @@ import sys
 from pathlib import Path
 
 import pytest
+from history_core import history, run_view
 from editor_core import (  # noqa: F401  (browser is a fixture)
-    browser, command, editor, open_step, preview,
+    browser, command, editor, open_step, preview, ran,
 )
 
 from icebrewer import files, i18n, jobs
@@ -49,16 +50,17 @@ def test_blocked_table_keeps_its_snapshots(tmp_path, browser, lang):  # noqa: F8
         (tmp_path / "orders.csv").write_text("id\n1\n1\n")
         page.click("#go")
         page.locator(".n.failed[data-k=verify]").wait_for()
+        ran(page)
         for reload in (False, True):
             if reload:
                 page.reload()
             page.locator(".n[data-k=publish]").click()
             page.locator("#ins .sn").wait_for()
             assert page.locator("#ins .sn").count() == 1
-        command(page, "#more", "logs")
-        page.locator("dialog[open]").wait_for()
-        history = page.locator("dialog[open]").inner_text()
-        assert f"{t['rowsUpdated']} 0" in history
+        history(page)
+        # The run before the failed one, which wrote the table.
+        run_view(page, 1)
+        assert f"{t['rowsUpdated']} 0" in page.inner_text("main")
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -67,7 +69,6 @@ def test_run_view_replaces_open_step_settings(tmp_path, browser, lang):  # noqa:
     (tmp_path / "orders.csv").write_text("id\n1\n2\n")
     with editor(tmp_path, browser, lang, SLOW) as page:
         page.locator(".n[data-k=kept]").click()
-        page.locator("#ins [data-b=cfg]").click()
         page.locator("#ins.framed").wait_for()
         (tmp_path / "pause").touch()
         try:
@@ -78,6 +79,39 @@ def test_run_view_replaces_open_step_settings(tmp_path, browser, lang):  # noqa:
             (tmp_path / "release").touch()
         page.locator(".n.ok[data-k=publish]").wait_for()
         assert page.locator("#ins").is_visible()
+
+
+def test_a_file_keeps_its_row_until_the_job_is_listed(tmp_path, browser):  # noqa: F811
+    """While a run registers a file, the files no longer have it and the jobs not yet."""
+    (tmp_path / "orders.yaml").write_text(JOB)
+    (tmp_path / "second.yaml").write_text(JOB.replace("qa.out", "qa.second"))
+    (tmp_path / "orders.csv").write_text("id\n1\n2\n")
+
+    def in_line(route):
+        data = route.fetch().json()
+        entry = {"id": "run-1", "job": "second", "name": "second", "stoppable": False}
+        data["line"]["running"] = [entry]
+        route.fulfill(json=data)
+
+    def registered(route):
+        data = route.fetch().json()
+        data["files"].remove("second.yaml")
+        del data["fileInfo"]["second.yaml"]
+        route.fulfill(json=data)
+
+    with editor(tmp_path, browser, "en") as page:
+        page.click('a[href="/jobs"]')
+        row = page.locator('#items tr[data-file="second.yaml"]')
+        row.locator(".run").focus()
+        page.route("**/files", registered)
+        with page.expect_response(lambda r: r.url.endswith("/files")):
+            page.route("**/list", in_line)
+        page.locator("#items tr[data-state=running]").wait_for()
+        assert page.locator("#items tr[data-id]").count() == 2
+        page.wait_for_function(
+            "() => document.activeElement.closest('#items tr')?.dataset.file === 'second.yaml'",
+            timeout=2000,
+        )
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -156,10 +190,10 @@ serve:
         page.click("#go")
         page.click("#confirmRestart")
         page.locator(".n.failed[data-k=verify]").wait_for()
+        ran(page)
         page.locator(".n[data-k=verify]").click()
         said = page.inner_text("#ins")
         assert "1, 2, 3" + t["andMore"].format(n=2) in said and "[1" not in said
-        page.locator("#ins [data-b=cfg]").click()
         page.locator(".checksStatus").filter(has_text=t["checksClash"]).wait_for()
         assert t["checksAllPass"] not in page.inner_text("#ins")
 
@@ -209,6 +243,7 @@ def test_resume_and_start_over_keep_focus_after_failing_again(tmp_path, browser)
     with editor(tmp_path, browser, "en") as page:
         page.click("#go")
         page.locator(".n.failed[data-k=verify]").wait_for()
+        ran(page)
         for button in ("#resumeRun", "#restartRun"):
             page.focus(button)
             with page.expect_response("**/run"):
@@ -281,6 +316,7 @@ def test_a_blocked_step_says_why_on_its_settings_too(tmp_path, browser):  # noqa
         # The example's file is not there, so the run fails at it.
         page.click("#go")
         page.locator("#cv .n.failed").first.wait_for()
+        ran(page)
         open_step(page, "paid")
         name = page.locator("#cv .n[data-k='orders'] b").inner_text()
         words = i18n.strings("en")["blockedByStep"].replace("{step}", name)
@@ -295,7 +331,7 @@ def test_focus_returns_after_a_run_in_another_tab(tmp_path, browser, lang):  # n
     (tmp_path / "orders.csv").write_text("id\n1\n2\n")
     with editor(tmp_path, browser, lang) as page:
         open_step(page, "kept")
-        tab = page.locator('#ins [data-b="cfg"]')
+        tab = page.locator("#del")
         tab.focus()
         (tmp_path / "pause").touch()
         run = subprocess.Popen(
@@ -312,3 +348,80 @@ def test_focus_returns_after_a_run_in_another_tab(tmp_path, browser, lang):  # n
             assert run.wait(60) == 0
         tab.wait_for()
         expect(tab).to_be_focused()
+
+
+# Hold a run between its turn and its first record while a file "pause" exists.
+STARTING = """
+from icebrewer import entry
+from pathlib import Path
+import time
+original = entry.wait
+def held(*a, **kw):
+    original(*a, **kw)
+    for _ in range(600):
+        if not Path("pause").exists() or Path("release").exists():
+            break
+        time.sleep(.05)
+entry.wait = held
+"""
+
+
+def test_a_second_tab_on_a_starting_run_says_running_and_can_stop_it(tmp_path, browser):  # noqa: F811
+    t = i18n.strings("en")
+    (tmp_path / "orders.yaml").write_text(JOB)
+    (tmp_path / "orders.csv").write_text("id\n1\n2\n")
+    with editor(tmp_path, browser, "en", STARTING) as page:
+        page.click("#go")
+        page.locator(".n.ok[data-k=publish]").wait_for()
+        ran(page)
+        (tmp_path / "orders.csv").write_text("id\n1\n2\n3\n")
+        (tmp_path / "pause").touch()
+        try:
+            page.click("#go")
+            other = page.context.new_page()
+            other.goto(page.url)
+            other.locator("#line.runs").wait_for()
+            other.wait_for_function(
+                "said => document.getElementById('st').textContent === said",
+                arg=t["running"],
+            )
+            other.locator("#lineStop").click()
+        finally:
+            (tmp_path / "release").touch()
+        other.locator("#line").wait_for(state="hidden")
+        ran(page)
+        # Stopped before it loaded anything.
+        assert len(jobs.logs(tmp_path, "orders")) == 1
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_finished_run_has_one_word_before_and_after_a_reload(tmp_path, browser, lang):  # noqa: F811
+    word = i18n.strings(lang)["success"]
+    (tmp_path / "orders.yaml").write_text(JOB)
+    (tmp_path / "orders.csv").write_text("id\n1\n2\n")
+    with editor(tmp_path, browser, lang) as page:
+        page.click("#go")
+        page.locator(".n.ok[data-k=publish]").wait_for()
+        ran(page)
+        assert page.inner_text("#st") == word
+        page.reload()
+        page.locator(".n.ok[data-k=publish]").wait_for()
+        assert page.inner_text("#st") == word
+
+
+def test_a_job_opens_with_nothing_chosen_and_says_how_the_last_run_went(tmp_path, browser):  # noqa: F811
+    (tmp_path / "orders.yaml").write_text(JOB)
+    (tmp_path / "orders.csv").write_text("id\n1\n2\n")
+    with editor(tmp_path, browser, "en") as page:
+        assert page.locator("#lastRun").count() == 0
+        page.click("#go")
+        page.locator(".n.ok[data-k=publish]").wait_for()
+        ran(page)
+        page.reload()
+        page.locator(".n.ok[data-k=publish]").wait_for()
+        assert page.locator(".n.s").count() == 0
+        assert page.locator(".resPane.shut").is_visible()
+        assert page.locator(".setPane").count() == 0
+        page.locator("#lastRun", has_text="steps").wait_for()
+        said = page.inner_text("#lastRun")
+        assert re.fullmatch(r"Last run succeeded · today \d\d:\d\d · 4 steps", said), said

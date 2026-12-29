@@ -31,7 +31,7 @@
 .c-kind,.c-size,.c-time{color:var(--mu);font-size:12px}
 .c-size,.c-time{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .c-go{color:var(--od);font-size:20px;line-height:1;text-align:right}
-.chooserDivider{margin:4px 8px;border:0;border-top:1px solid #e3dedb}
+.chooserDivider{margin:4px 8px;border:0;border-top:1px solid var(--ln2)}
 #chooserNote{flex:none;margin:0;padding:6px 16px;color:var(--od);background:var(--o1)}
 #chooserNote:empty{display:none}
 #chooserNote.spoken{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%)}

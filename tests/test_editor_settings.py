@@ -107,7 +107,6 @@ def test_a_real_read_error_keeps_its_message_and_retry(tmp_path, browser):  # no
     with editor(tmp_path, browser, "ko") as page:
         (tmp_path / "in.csv").unlink()
         page.locator(".n[data-k=qa_out], .n[data-k='qa.out'], .n.sv, .n").last.click()
-        page.click('[data-b="cfg"]')
         page.locator('#tsStatus [data-retry="incoming"]').wait_for()
         assert not page.locator(".sfWait").count()
 
@@ -124,7 +123,6 @@ def test_column_type_names_can_be_read(tmp_path, browser, lang):  # noqa: F811
         for width, height in SIZES:
             page.set_viewport_size({"width": width, "height": height})
             page.locator(".n[data-k=tidy]").click()
-            page.click('[data-b="cfg"]')
             page.locator("#tidy select.tidyType").wait_for()
             text, room, name = page.evaluate(
                 """() => {

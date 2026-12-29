@@ -7,7 +7,7 @@ from contextlib import suppress
 
 from . import jobs, pipeline
 from .i18n import strings
-from .state import digest, nfc
+from .state import job_id, nfc
 
 
 def available(root, value):
@@ -28,12 +28,6 @@ def available(root, value):
         ):
             return path.name
     raise ValueError(strings("en")["badJobName"])
-
-
-def job_id(path):
-    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", path.stem):
-        return path.stem
-    return "job_" + digest(nfc(path.name).encode())[:16]
 
 
 def candidate(root, filename):
@@ -167,3 +161,65 @@ def suggestions(root, prefix="", *, limit=100, seconds=0.1):
         except OSError:
             continue
     return dict(paths=sorted(paths), truncated=False)
+
+
+# A folder of the drawer comes in parts, and a search looks no further than this.
+PART, SCAN, SEARCH = 100, 20000, 1.0
+
+
+def folder_listing(base, folder="", query="", offset=0):
+    """One folder under ``base``, or what under it holds ``query``.
+
+    Hidden names, which the state folder has too, and links are left out, so
+    nothing outside ``base`` can be reached.
+    """
+    import time
+
+    result = dict(folder="", entries=[], total=0, truncated=False, problem="")
+    parts = [p for p in folder.split("/") if p]
+    target = base
+    for part in parts:
+        target = target / part
+        if part.startswith(".") or "\\" in part or target.is_symlink():
+            return dict(result, problem="missing")
+    asked = nfc(query.strip()).casefold()
+    deadline = time.monotonic() + SEARCH
+    found, queue, inspected = [], [target], 0
+    while queue and not result["truncated"]:
+        current = queue.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    inspected += 1
+                    if inspected > SCAN or (asked and time.monotonic() >= deadline):
+                        result["truncated"] = True
+                        break
+                    if entry.name.startswith(".") or entry.is_symlink():
+                        continue
+                    name = os.path.relpath(entry.path, base).replace(os.sep, "/")
+                    directory = entry.is_dir(follow_symlinks=False)
+                    if directory and asked:
+                        queue.append(entry.path)
+                        continue
+                    if not directory and not (
+                        entry.is_file(follow_symlinks=False) and readable(entry.name)
+                    ):
+                        continue
+                    shown = nfc(name if asked else entry.name)
+                    if asked and asked not in shown.casefold():
+                        continue
+                    found.append((not directory, shown.casefold(), shown, name))
+        except OSError:
+            # A folder which cannot be read says so only when it was asked for.
+            if current == target:
+                missing = not os.path.isdir(current)
+                return dict(result, problem="missing" if missing else "denied")
+    found.sort()
+    offset = max(0, int(offset))
+    result["total"] = len(found)
+    result["folder"] = "/".join(parts)
+    result["entries"] = [
+        dict(name=shown, dir=not file, path=literal(composed(base, name)) if file else name)
+        for file, _, shown, name in found[offset : offset + PART]
+    ]
+    return result

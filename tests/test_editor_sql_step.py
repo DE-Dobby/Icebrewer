@@ -31,7 +31,6 @@ def project(tmp_path, query="SELECT * FROM orders", header=HEADER, rows=None):
 
 def settings(page):
     page.locator(".n[data-k=paid]").click()
-    page.click('[data-b="cfg"]')
     page.locator(".sqlStep .sqlChips button").nth(1).wait_for()
     return page.locator('textarea[data-c="0"]')
 
@@ -87,7 +86,7 @@ def test_completion_by_keyboard_and_mouse(tmp_path, browser):  # noqa: F811
         assert drafts.step("paid")["query"] == 'SELECT "region name"'
         assert not options(page)
         area.press_sequentially(", cou")
-        assert options(page)[0] == "count"
+        assert options(page)[0] == "count( )"
         area.press("Tab")
         assert drafts.step("paid")["query"].endswith("count(*)")
         area.press_sequentially(", su")
@@ -211,7 +210,9 @@ def test_large_view_keeps_text_undo_and_actions(tmp_path, browser):  # noqa: F81
         handle = area.element_handle()
         page.click('[data-f="sqlStep:size"]')
         big = page.locator(".sqlStep.sqlBig")
-        assert big.get_attribute("aria-modal") == "true"
+        assert big.get_attribute("role") == "dialog"
+        # The top bar and the rail stay in use, so it does not claim to be alone.
+        assert big.get_attribute("aria-modal") is None
         assert handle.evaluate("e=>e.isConnected && e===document.activeElement")
         area.press_sequentially(" AS one FROM orders")
         page.locator(".sqlList button").nth(199).wait_for(state="attached")

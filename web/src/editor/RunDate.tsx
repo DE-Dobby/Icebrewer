@@ -5,15 +5,21 @@ import { createPortal } from "react-dom";
 import { fill, t } from "../core/i18n";
 import { runDate as run, shifted } from "../core/run";
 import * as rd from "../core/runDateRules";
-import { jobPath, page } from "../core/session";
+import { canSave, jobPath, page, save, scheduleProgress } from "../core/session";
 import { edit, redraw, state } from "../core/store";
 import type { RunDate } from "../core/types";
 import { restored, noteTurnedOn } from "./frame";
 import { useEditor } from "./useEditor";
+import { RangeAgain, RangeLast, RangeLink } from "../ui/RangeViews";
+import * as range from "../ui/range";
 
 /** A number of days which is out of range stays in the box and is not applied. */
 const bad: { value: { text: string; rule: string } | null } = { value: null };
 const agoValue = (text: string) => (/^\d+$/.test(text) && Number(text) <= 366 ? Number(text) : null);
+// The red bar which refused it goes as soon as the number is right.
+const settled = () => {
+  if (state.alert === t("rdAgoRange")) state.alert = "";
+};
 const unfinished = () => !!bad.value && bad.value.rule === JSON.stringify(state.runDate);
 
 /** One click from a step: the caller records the change with its own edit. */
@@ -42,10 +48,14 @@ function openPanel() {
 export function RunDateChip() {
   const s = useEditor();
   const on = s.runDate;
+  // While several days run, their ends stand here.
+  const found = range.view.use().range;
+  const days = found?.status === "running" ? range.dayText(found.first, found.last) + " ~ " + range.dayText(found.last, found.first) : "";
   return (
     <button type="button" id="rdChip" aria-haspopup="dialog" hidden={!s.baseline} className={on ? "on" : "off"}
       title={on ? on.timezone + " · " + t("rdNow") + " " + shifted(on) : ""} disabled={!!s.liveRun || s.localRun || s.busy} onClick={openPanel}>
-      {on ? t("rdName") + ": " + rd.ruleWords(on) : t("rdUse")}
+      {!on ? t("rdUse") : days ? t("rdName") + ": " + days
+        : `${t("rdName")} ${rd.short(shifted(on))} (${on.days_ago! > 1 ? "D-" + on.days_ago : t(on.days_ago ? "rdYesterday" : "rdToday")})`}
     </button>
   );
 }
@@ -63,7 +73,12 @@ export function RunDatePanel() {
     dialog.showModal();
     const box = document.getElementById("rdChip")!.getBoundingClientRect();
     dialog.style.left = Math.max(8, Math.min(box.left, innerWidth - dialog.offsetWidth - 8)) + "px";
-    dialog.style.top = Math.max(8, Math.min(box.bottom + 6, innerHeight - dialog.offsetHeight - 8)) + "px";
+    // The settings grow when the run date is switched on, so the side nearer the chip is the one held:
+    // a chip low in the window keeps the bottom of the panel above it, and the panel grows upward.
+    const above = box.top > innerHeight / 2;
+    dialog.style.top = above ? "auto" : box.bottom + 6 + "px";
+    dialog.style.bottom = above ? innerHeight - box.top + 6 + "px" : "auto";
+    dialog.style.maxHeight = (above ? box.top : innerHeight - box.bottom) - 14 + "px";
     document.getElementById("rdOn")!.focus();
   });
   // A chosen "days ago" stays chosen while its number passes 0 or 1.
@@ -117,6 +132,7 @@ export function RunDatePanel() {
         <select id="rdKind" value={panel.kind} onChange={(e) => {
           const kind = e.currentTarget.value;
           bad.value = null;
+          settled();
           setTyped(null);
           panel.kind = kind;
           panel.ago = kind === "n";
@@ -133,6 +149,7 @@ export function RunDatePanel() {
               const value = e.currentTarget.value;
               bad.value = agoValue(value) === null ? { text: value, rule: JSON.stringify(state.runDate) } : null;
               setTyped(value);
+              if (!bad.value) settled();
               redraw();
             }} />
           {t("rdDaysBefore")}
@@ -157,6 +174,22 @@ run.ask = (opener) =>
     question.open = { date: date || shifted(state.runDate!), opener: document.activeElement as HTMLElement, done };
     redraw();
   });
+/** A range runs from the saved file, so what is on the screen is saved first. */
+async function runRange(chosen: range.Chosen) {
+  const unsaved = () => canSave() || !!(state.job as any)?.fresh;
+  if (unsaved()) {
+    await save();
+    // What was refused has been said, and nothing is run.
+    if (unsaved()) return;
+  }
+  try {
+    await range.start(state.job, state.title, chosen);
+    scheduleProgress(0);
+  } catch (error: any) {
+    state.alert = error.message || t("actionError");
+    redraw();
+  }
+}
 const shellWord = (word: string) => (/^[\w./:-]+$/.test(word) ? word : "'" + word.replaceAll("'", "'\\''") + "'");
 
 export function RunDateQuestion() {
@@ -173,6 +206,7 @@ export function RunDateQuestion() {
   }
   useEffect(() => {
     if (q && !ref.current!.open) {
+      range.openForm(state.job);
       ref.current!.returnValue = "";
       ref.current!.showModal();
       document.getElementById("rdRunDate")!.focus();
@@ -192,6 +226,10 @@ export function RunDateQuestion() {
       clearTimeout(again);
     };
   }, [q, date]);
+  useEffect(() => range.setFirst(date), [date]);
+  const asks = range.form.use();
+  // A file which was never saved has nothing to read, and a transform loads no days.
+  const several = !(s.job as any)?.fresh && q?.opener?.id !== "transformOnly";
   const job = jobPath();
   // A file outside the project has no path this page could name.
   const file = job && !job.startsWith("external/") ? job : "";
@@ -202,16 +240,22 @@ export function RunDateQuestion() {
       if (!open) return;
       question.open = null;
       open.opener?.focus?.({ preventScroll: true });
-      open.done(ref.current!.returnValue === "run" && date ? date : null);
+      const confirmed = ref.current!.returnValue === "run" && !!date;
+      const chosen = confirmed && asks.on ? range.chosen() : null;
+      open.done(confirmed && !asks.on ? date : null);
+      if (chosen) runRange(chosen);
     }}>
       <form method="dialog">
         <h3 id="rdRunTitle">{q ? fill(t("rdRunTitle"), { job: (s.job as any)?.filename || s.title }) : ""}</h3>
-        <label htmlFor="rdRunDate">{t("rdName")}</label>
+        <label htmlFor="rdRunDate">{asks.on ? t("rgFirst") : t("rdName")}</label>
         <div className="rdField"><input id="rdRunDate" type="date" min="0001-01-01" max="9999-12-31" required value={date} onChange={(e) => setDate(e.currentTarget.value)} /><span className="rdDay" id="rdRunDay">{rd.weekday(date)}</span></div>
-        <small className="rdSmall" id="rdRunDefault">{s.runDate ? t("rdDefault") + " " + rd.ruleWords(s.runDate) : ""}</small>
-        <p className="rdNote" id="rdRunNote" role="status">{note}</p>
-        <details hidden={!file}><summary>{t("rdCommandLine")}</summary><code id="rdRunCommand">{"icebrewer run " + shellWord(file) + " --date " + date}</code></details>
-        <div className="rdButtons"><button type="button" id="rdRunCancel" onClick={() => ref.current!.close()}>{t("connCancel")}</button><button className="rdGo" value="run">{t("run")}</button></div>
+        <RangeLast />
+        <small className="rdSmall" id="rdRunDefault">{asks.on ? t("rgHint") : s.runDate ? t("rdDefault") + " " + rd.ruleWords(s.runDate) : ""}</small>
+        {several && <RangeLink day={() => date} />}
+        <p className="rdNote" id="rdRunNote" role="status">{asks.on ? range.formNote(asks) : note}</p>
+        <RangeAgain />
+        <details hidden={!file}><summary>{t("rdCommandLine")}</summary><code id="rdRunCommand">{"icebrewer run " + shellWord(file) + (asks.on ? " --from " + date + " --to " + asks.last + (asks.again ? " --again" : "") : " --date " + date)}</code></details>
+        <div className="rdButtons"><button type="button" id="rdRunCancel" onClick={() => ref.current!.close()}>{t("connCancel")}</button><button className="rdGo" value="run" disabled={!range.goReady(asks)}>{asks.on ? range.goText(asks) : t("run")}</button></div>
       </form>
     </dialog>,
     document.body,

@@ -2,7 +2,7 @@
 // model which writes YAML and drafts stays the same word for word.
 export type Kind =
   | "file" | "db" | "ice" | "split" | "embed" | "filt" | "cols" | "union"
-  | "join" | "agg" | "dd" | "sql" | "chk" | "load";
+  | "join" | "agg" | "dd" | "sql" | "py" | "chk" | "load";
 
 /** A number which JavaScript cannot hold, or text which is not one, as the server writes it. */
 export type Literal = { number: string } | { invalidNumber: string } | { invalidQuote: string };
@@ -40,6 +40,10 @@ export interface Step {
   table_options?: Record<string, any>;
   pendingColumns?: any;
   byGroup?: boolean;
+  /** What a Python step passes to the parameters of its function with a default. */
+  settings?: Record<string, unknown>;
+  /** Seconds a Python step may run, where the job says. */
+  timeLimit?: number;
   /** Rows being edited, unfinished ones included. Kept in drafts, never in YAML. */
   build?: any;
   take?: any;
@@ -47,6 +51,11 @@ export interface Step {
   metricMap?: [string, any][];
   keep?: any;
   dateColumn?: string;
+  /** The column by which a database step reads only changed rows. */
+  incremental?: string;
+  overlap?: string | number;
+  /** What a table does when its source gains a column: "stop" (the default) or "add". */
+  newColumns?: string;
   autoTitle?: string;
   removeMissing?: any;
   unreadable?: string;

@@ -1,25 +1,37 @@
 // How a run ended: the words for it, whether it can be resumed, and what a
 // reply of the server puts on the cards. A port of parts of studio.html and index.html.
+import { codeFiles } from "./code-files.ts";
 import { t } from "./i18n.ts";
 import { incomplete } from "./checks.ts";
 import { nameMap, num } from "./values.ts";
 import { dirty, graphKey, serialize, state } from "./store.ts";
 import { stepStale } from "./server.ts";
 
+/** A row of a sample as the values of its cells. */
+export const rowValues = (row: any) =>
+  Object.entries(row).map(([key, v]) => (typeof v == "object" ? JSON.stringify(key == "vector" && Array.isArray(v) ? `[${v.length}]` : v) : v));
+
 export function statusText(status: string): string {
   const text: Record<string, () => string> = {
     success: () => t("success"), done: () => t("success"), partial: () => t("partialRun"), blocked: () => t("blockedStep"),
     failed: () => t("failed"), running: () => t("running"), interrupted: () => t("interrupted"), skipped: () => t("skipped"),
-    waiting: () => t("waiting"), no_new_files: () => t("noNewFiles"), unchanged: () => t("sameRows"), already_loaded: () => t("already_loaded"),
+    stopped: () => t("runStopped"),
+    waiting: () => t("waiting"), not_run: () => t("not_run"), no_new_files: () => t("noNewFiles"), unchanged: () => t("sameRows"), already_loaded: () => t("already_loaded"),
   };
   return text[status]?.() ?? "";
 }
+/** A run which somebody stopped did not fail, whatever it is kept as. */
+export const runText = (run: any) => (run.stopped ? t("runStopped") : statusText(run.status));
+/** What is said of it: the tables which it had loaded before. */
+export const stoppedSaid = (run: any): string =>
+  run.stopped_loaded?.length ? t("runStoppedAfter").replace("{tables}", () => run.stopped_loaded.join(", ")) : t("runStoppedNone");
 export const rowLabel = (n: unknown) => (n === 1 ? t("row") : t("rows"));
 export const numRows = (n: number) => num(n) + rowLabel(n);
 // A final check also validates the whole staged table. Its graph output remains
 // the incoming batch, including in previously saved runs.
 export const stepRows = (r: any) => (r?.lineage?.length ? r.rows : r?.account?.output ?? r?.rows);
 export function phaseLabel(step: any): string {
+  if (step.stopped) return t("runStopped");
   if (step.outcome === "no_new_files") return statusText("no_new_files");
   // Only a resumed run skips a step as done. A stopped one never reached it.
   if (step.status === "skipped") return step.outcome === "already_loaded" ? t("stepAlreadyDone") : t("notStarted");
@@ -40,9 +52,14 @@ export function resumeReason(resume: any) {
     timezone_changed: () => t("resumeTimezone"), upstream_changed: () => t("resumeUpstream"), kept_data_missing: () => t("resumeMissing"),
     expired: () => t("resumeExpired"), not_kept: () => t("resumeSize"),
   };
+  // The sentence about a changed source says itself that the run cannot be resumed.
+  if (resume.reason === "source_changed") return t("resumeSource");
   return t("cannotResume") + " " + (reasons[resume.reason]?.() || "");
 }
-export const canResume = () => state.outcome?.resume?.available === true && !!state.outcome.run_id && !state.review;
+/** Whether Resume may be pressed. Code which is typed and not saved does not
+ * stand in the way: a press writes it first. */
+export const resumeOffered = () => state.outcome?.resume?.available === true && !!state.outcome.run_id && !state.review;
+export const canResume = () => resumeOffered() && !codeFiles.dirty();
 
 export function inputsFor(key: string) {
   const all = serialize(), seen = new Set<string>();
@@ -77,7 +94,7 @@ export function netRows(r: any, mode: string) {
   if (a.inserted != null && a.deleted != null) return a.inserted - a.deleted;
   if (mode === "append") return Object.values(a.inputs || {})[0];
 }
-function rememberOutcome(d: any) {
+export function rememberOutcome(d: any) {
   const latest = d.runs?.[0];
   state.lastFailure = null;
   const key = Object.keys(state.N).find((k) => d.results?.[k]?.status === "failed" || d.results?.[k]?.error);
@@ -116,8 +133,7 @@ export function applyResults(d: any, op: string, finished = op === "run") {
     n.record = result;
     n.sn = sn;
     n.cur = sn?.findIndex((x: any) => x.current);
-    n.v = result?.preview?.map((row: any) =>
-      Object.entries(row).map(([key, v]) => (typeof v == "object" ? JSON.stringify(key == "vector" && Array.isArray(v) ? `[${v.length}]` : v) : v)));
+    n.v = result?.preview?.map(rowValues);
     n.h = Object.keys(result?.preview?.[0] || {});
     n.r = stepRows(result) == null ? "" : rowCount(stepRows(result));
     n.error = result?.error && result.error;

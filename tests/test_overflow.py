@@ -158,7 +158,7 @@ def test_a_memory_limit_in_the_row_check_is_not_swallowed(monkeypatch):
     def refuse(frame):
         raise memory.LimitExceeded("Memory limit")
 
-    monkeypatch.setattr(safe_sql.memory, "collect", refuse)
+    monkeypatch.setattr(safe_sql.datafusion_session, "collect", refuse)
     with pytest.raises(memory.LimitExceeded):
         run(tidy("x + y"), table("int64", x=[BIG], y=[1]))
 

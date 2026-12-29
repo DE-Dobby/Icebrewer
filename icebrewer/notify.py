@@ -13,10 +13,12 @@ from urllib.parse import urlsplit
 
 from .i18n import language
 from .i18n import strings as translations
+from .i18n import translate_error
 
 _selected = ContextVar("notify_language", default=None)
 SLACK = ("hooks.slack.com", "hooks.slack-gov.com")
 TIMEOUT = 10  # Seconds per delivery, including any retry.
+QUIET = ("filledNull", "widenedColumns", "emptyColumns")  # Not worth a message.
 
 
 def selected():
@@ -60,6 +62,12 @@ def validate(config):
         raise ValueError(translations("en")["notifyConfig"])
 
 
+def gained_text(strings, gained):
+    return strings["notifyNewColumns"].format(
+        table=gained["table"], columns=", ".join(gained["columns"])
+    )
+
+
 def payload(host, summary):
     if host not in SLACK:
         return summary
@@ -85,10 +93,25 @@ def payload(host, summary):
         if reason.startswith("Expected at least "):
             reason = "Expected at least"
         reason_key = "notifyReason" + reason.title().replace(" ", "")
-        fields["reason"] = strings.get(reason_key, fields["reason"])
+        if summary.get("only_new_columns"):
+            fields["reason"] = strings["addedColumns"]
+        elif said := strings.get(reason_key):
+            fields["reason"] = said
+        elif summary["result"] == "failure" and reason not in (
+            "Step failed",
+            "Job failed",
+        ):
+            fields["reason"] = translate_error(reason, language(_selected.get()))
         text = strings["notifySummary"].format(**fields)
         if "run_date" in fields:
             text += " · " + strings["notifyRunDate"].format(date=fields["run_date"])
+        for key, said in (("failed", "notifyFailedJobs"), ("not_run", "notifyNotRun")):
+            if summary.get(key):
+                text += "\n" + strings[said].format(jobs=", ".join(summary[key]))
+        for gone in summary.get("emptied", ()):
+            text += "\n" + strings["emptied"].format(**gone)
+        for gained in summary.get("added_columns", ()):
+            text += "\n" + gained_text(strings, gained)
     return {
         "blocks": [
             {
@@ -213,9 +236,23 @@ class Chain:
         self.jobs = []
         self.current = None
         self.published = []
+        self.emptied = []  # Tables which this chain left without rows.
+        self.gained = []  # Columns which tables of this chain took from a source.
+        self.troubled = False  # A warning other than that.
         self.dates = {}
         # What each job passes to those which wait for it, with a rule or not.
         self.handed = {}
+        self.days = {}  # The dates which a run of all jobs decided at its start.
+        self.night = False  # A run of all jobs.
+        self.failed = []  # Jobs which failed, the first first.
+        self.held = {}  # Jobs held back, with the failed job at the root.
+        self.listeners = {}  # The hooks of a night, with what each wants.
+
+    def listen(self, doc, name):
+        """A night tells every hook which one of its jobs names."""
+        if config := doc.get("notify"):
+            self.listeners.setdefault(config["to"], set()).update(config["on"])
+            self.config = self.config or config
 
     def record(self, name, doc, steps, date=None):
         if date:
@@ -225,18 +262,31 @@ class Chain:
             (k for k, step in steps.items() if step["status"] == "failed"), None
         )
         # A column filled with NULL is said in the report only, so that a job
-        # which relies on it notifies as before.
+        # which relies on it notifies as before. So are a widened column and
+        # one which waits for its first value.
         warning = next(
             (
                 k
                 for k, value in steps.items()
                 if any(
-                    w["kind"] != "filledNull"
+                    w["kind"] not in QUIET
                     for w in value["account"].get("warnings", ())
                 )
             ),
             None,
         )
+        self.emptied.extend(
+            {f: w[f] for f in ("table", "rows", "snapshot")}
+            for value in steps.values()
+            for w in value["account"].get("warnings", ())
+            if w["kind"] == "emptied"
+        )
+        for value in steps.values():
+            for w in value["account"].get("warnings", ()):
+                if w["kind"] == "addedColumns":
+                    self.gained.append({f: w[f] for f in ("table", "columns")})
+                elif w["kind"] not in QUIET:
+                    self.troubled = True
         location = doc.get("locations", {}).get(failed, failed)
         if location:
             # The line in the file is no part of the step's name.
@@ -253,12 +303,27 @@ class Chain:
         with suppress(Exception):  # Never replace a completed run result.
             warning = next((job for job in self.jobs if job[3]), None)
             event = "failure" if not success else "warning" if warning else "success"
-            if event not in self.config["on"]:
-                return
-            name, failed, reason, step = (
-                self.jobs[-1] if not success else warning or self.jobs[0]
+            listeners = (
+                self.listeners
+                if self.night
+                else {self.config["to"]: self.config["on"]}
             )
-            if not success and self.current and self.current != name:
+            listeners = [to for to, on in listeners.items() if event in on]
+            if not listeners:
+                return
+            if not success and self.failed:
+                first = self.failed[0]
+                name, failed, reason, step = next(
+                    (job for job in self.jobs if job[0] == first),
+                    (first, None, None, None),
+                )
+            else:
+                name, failed, reason, step = (
+                    (self.jobs[-1] if not success else warning or self.jobs[0])
+                    if self.jobs
+                    else (self.current or "all", None, None, None)
+                )
+            if not success and not self.failed and self.current and self.current != name:
                 # A downstream lock can fail before its history row exists.
                 name, failed, reason = self.current, None, None
             summary = {
@@ -272,14 +337,38 @@ class Chain:
                 "tables_changed": bool(self.published),
                 "duration_seconds": round(time.monotonic() - self.start, 3),
             }
+            if self.emptied:
+                summary["emptied"] = self.emptied
+                if success:
+                    said = translations("en")["emptied"]
+                    summary["reason"] = " ".join(
+                        said.format(**w) for w in self.emptied
+                    )
+            if self.gained:
+                summary["added_columns"] = self.gained
+                if success and not self.troubled:
+                    summary["only_new_columns"] = True
+                    said = translations("en")
+                    summary["reason"] = " ".join(
+                        gained_text(said, gained) for gained in self.gained
+                    )
             if date := self.dates.get(name):
                 summary["run_date"] = date
-            if len(self.jobs) > 1 or name != self.jobs[0][0]:
-                summary["root_job"] = label(self.jobs[0][0])
-            reason = deliver(self.config["to"], summary)
-            if not reason:
-                return
-            with suppress(Exception):  # A broken log handler must not mask the run.
-                logging.getLogger(__name__).warning(
-                    "%s %s", message("notifyFailed"), describe(reason, messages())
-                )
+            if not self.night and self.jobs:
+                if len(self.jobs) > 1 or name != self.jobs[0][0]:
+                    summary["root_job"] = label(self.jobs[0][0])
+            # One message for all of it. A single failure which holds nothing
+            # back is said as before.
+            if not success and (self.night or self.held or len(self.failed) > 1):
+                summary["failed"] = [label(k) for k in self.failed]
+                summary["not_run"] = [label(k) for k in self.held]
+            for to in listeners:
+                reason = deliver(to, summary)
+                if not reason:
+                    continue
+                with suppress(Exception):  # A broken log handler must not mask the run.
+                    logging.getLogger(__name__).warning(
+                        "%s %s",
+                        message("notifyFailed"),
+                        describe(reason, messages()),
+                    )

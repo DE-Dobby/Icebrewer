@@ -2,19 +2,22 @@
 
 import json
 import math
+import os
 import re
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from io import StringIO
-from tempfile import NamedTemporaryFile
 
 from ruamel.yaml import YAML, YAMLError
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.composer import Composer
 from ruamel.yaml.constructor import DuplicateKeyError, RoundTripConstructor
+from ruamel.yaml.error import CommentMark
 from ruamel.yaml.representer import RoundTripRepresenter
 from ruamel.yaml.scalarstring import LiteralScalarString
+from ruamel.yaml.tokens import CommentToken
 
-from .state import state_path, utf8_text
+from .state import keep_as, state_path, utf8_text, writable
 from . import (
     chosen,
     combine,
@@ -23,6 +26,7 @@ from . import (
     evaluation,
     formats,
     notify,
+    retry as retries,
     run_date,
     s3,
     step_keys,
@@ -33,9 +37,19 @@ from . import (
 from .integrity import RULES, Written, written
 
 BANDS = ("collect", "transform", "serve")
-SECTIONS = (*BANDS, "version", "name", "after", "notify", "run_date")
+SECTIONS = (*BANDS, "version", "name", "after", "notify", "run_date", "retry")
 MODES = ("append", "create", "overwrite", "upsert", "replace_date")
-KINDS = {"split", "embed", "filter", "dedupe", "join", "union", "sql", "group_by"}
+KINDS = {
+    "split",
+    "embed",
+    "filter",
+    "dedupe",
+    "join",
+    "union",
+    "sql",
+    "group_by",
+    "python",
+}
 # A tidy step is named by its columns.
 TIDY = "columns"
 
@@ -179,7 +193,18 @@ def source(s):
     if isinstance(s, str):
         s = {"path": s}
     if "connection" in s:
-        fields(s, ["connection", "table", "query", "row_limit", "date_column"])
+        fields(
+            s,
+            [
+                "connection",
+                "table",
+                "query",
+                "row_limit",
+                "date_column",
+                "incremental",
+                "overlap",
+            ],
+        )
         database.validate(s)
         return dict(
             type="database", **{k: v for k, v in s.items() if k != "title"}, **title(s)
@@ -225,9 +250,14 @@ def transform(s, editor):
     # skip alone is a tidy step too: it only leaves columns out.
     if not kinds and "skip" in s:
         kinds = {TIDY}
+    others = {"from", "title", "by", "how", "keep", "missing", "metrics", "take"}
+    others |= {"settings", "time_limit"}
+    if not kinds and (extra := [k for k in s if k not in others]):
+        # A misspelled key is named, rather than the list of every kind.
+        fields(s, [*others, *extra[1:]])
     require(
         len(kinds) == 1,
-        "Expected exactly one of filter, dedupe, join, union, sql, group_by, split, embed",
+        "Expected exactly one of filter, dedupe, join, union, sql, group_by, split, embed, python",
     )
     k = kinds.pop()
     args = title(s)
@@ -276,6 +306,8 @@ def transform(s, editor):
         if "take" in s:
             args["take"] = step_keys.parse_take(s["take"], key)
         return dict(type=k, inputs=inputs(s[k]), key=key, how=how, **args)
+    if k == "python":
+        return python_transform(s, args)
     extra = {"group_by": ["metrics"], "dedupe": ["keep"]}.get(k, [])
     fields(s, [k, "from", *extra])
     args["inputs"] = inputs(s["from"])
@@ -303,6 +335,38 @@ def transform(s, editor):
     return dict(type=k, **args)
 
 
+def plain(value, name):
+    """A setting of a Python step as a value which JSON and a digest can hold."""
+    for kind in (bool, int, float, str):
+        if isinstance(value, kind):
+            return kind(value)
+    # ruamel keeps true and false which carry an anchor as a kind of int.
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value.isoformat()
+    require(value is None, f"settings.{name}: expected text, a number or a date")
+
+
+def python_transform(s, args):
+    fields(s, ["python", "from", "settings", "time_limit"])
+    args["inputs"] = inputs(s["from"])
+    out = dict(type="python", code=string(s["python"], "python"), **args)
+    settings = s.get("settings")
+    require(
+        settings is None or isinstance(settings, dict),
+        "settings must be names and values",
+    )
+    if settings:
+        out["settings"] = {str(k): plain(v, k) for k, v in settings.items()}
+    if "time_limit" in s:
+        limit = s["time_limit"]
+        require(
+            type(limit) is int and 1 <= limit <= 86400,
+            "time_limit is a whole number of seconds from 1 to 86400",
+        )
+        out["time_limit"] = int(limit)
+    return out
+
+
 def compile_graph(raw, editor=False):
     steps = {}
     locations = {}
@@ -318,6 +382,7 @@ def compile_graph(raw, editor=False):
         notify.validate(raw["notify"])
 
     rule = run_date.parse(raw["run_date"]) if "run_date" in raw else None
+    again = retries.parse(raw["retry"]) if "retry" in raw else None
 
     def fresh(base):
         key = base
@@ -381,20 +446,24 @@ def compile_graph(raw, editor=False):
                         "skip",
                         "table",
                         "date_column",
+                        "new_columns",
                     ],
                 )
                 dep = s["from"]
                 require(
+                    "mode" in s,
+                    "Add mode: append, create, overwrite, upsert or replace_date",
+                )
+                require(
                     s["mode"] in MODES,
-                    "Expected append, create, overwrite, upsert or replace_date",
+                    f"Unknown mode {s['mode']}. "
+                    "Use append, create, overwrite, upsert or replace_date",
                 )
                 if "check" in s:
                     check = s["check"]
-                    require(
-                        isinstance(check, dict) and set(check).intersection(RULES),
-                        "Expected at least one rule",
-                    )
+                    require(isinstance(check, dict), "Expected at least one rule")
                     fields(check, RULES)
+                    require(set(check).intersection(RULES), "Expected at least one rule")
                     ck = fresh("verify")
                     steps[ck] = dict(type="check", inputs=[dep], **title(check))
                     for field in RULES:
@@ -405,7 +474,20 @@ def compile_graph(raw, editor=False):
                             isinstance(check["exists_in"], dict),
                             "Expected exists_in mapping",
                         )
-                        for ref in check["exists_in"].values():
+                        for column, ref in check["exists_in"].items():
+                            # A list, or plain names with commas between. A
+                            # column's own name may hold a comma and more.
+                            require(
+                                not isinstance(column, (list, tuple))
+                                and not (
+                                    isinstance(column, str)
+                                    and re.fullmatch(
+                                        r"\s*\w+(\s*,\s*\w+)+\s*", column
+                                    )
+                                ),
+                                "exists_in takes one column for each reference, "
+                                "not several together",
+                            )
                             require(
                                 isinstance(ref, str) and ref.count(".") == 2,
                                 "Expected namespace.table.column",
@@ -482,6 +564,7 @@ def compile_graph(raw, editor=False):
         "after": list(after),
         "notify": raw.get("notify"),
         "run_date": rule,
+        "retry": again,
     }
 
 
@@ -535,6 +618,8 @@ def encode(steps, raw):
         data["after"] = raw["after"]
     if "run_date" in raw:
         data["run_date"] = raw["run_date"]
+    if "retry" in raw:
+        data["retry"] = raw["retry"]
     for b in BANDS:
         data[b] = CommentedMap()
     used = set()
@@ -560,7 +645,15 @@ def encode(steps, raw):
             if field in s:
                 m[field] = s[field]
         if t == "database":
-            for field in ("connection", "table", "query", "row_limit", "date_column"):
+            for field in (
+                "connection",
+                "table",
+                "query",
+                "row_limit",
+                "date_column",
+                "incremental",
+                "overlap",
+            ):
                 if field in s:
                     m[field] = (
                         LiteralScalarString(s[field])
@@ -573,6 +666,8 @@ def encode(steps, raw):
             if t == "file":
                 m["path"] = s.get("path", "")
                 m.update(formats.options(s))
+                if isinstance(m.get("header"), list):
+                    m["header"] = sequence(m["header"])
                 if s.get("parts"):
                     m["parts"] = s["parts"]
                 if "only_new" in s:
@@ -616,6 +711,8 @@ def encode(steps, raw):
                     )
             if "remove_missing" in s:
                 m["remove_missing"] = s["remove_missing"]
+            if "new_columns" in s:
+                m["new_columns"] = s["new_columns"]
             for field, key_name in (
                 ("columns", "columns"),
                 ("skip", "skip"),
@@ -696,6 +793,15 @@ def encode(steps, raw):
                     m["dedupe"] = sequence(by) if isinstance(by, list) else by
                     if s.get("keep"):
                         m["keep"] = yaml_value(s["keep"])
+                elif t == "python":
+                    m["python"] = s.get("code", "")
+                    for field in ("settings", "time_limit"):
+                        if s.get(field) not in (None, {}):
+                            m[field] = (
+                                CommentedMap(s[field])
+                                if isinstance(s[field], dict)
+                                else s[field]
+                            )
                 elif t == "tidy":
                     # A step written with skip alone stays written that way.
                     if s.get("columns") or not s.get("skip") or "columns" in old:
@@ -707,7 +813,7 @@ def encode(steps, raw):
             data["transform"][key] = m
     for k, s in steps.items():
         if s["type"] == "check":
-            require(k in used, f"serve.{k}: connect the check directly to one target")
+            require(k in used, f"serve.{k}: Connect the check directly to one target")
     return data
 
 
@@ -747,6 +853,47 @@ def merge(old, new):
             merge(old[key], v)
         elif key not in old or not same_value(old[key], v):
             old[key] = v
+
+
+def last_line(node):
+    """Where the file keeps what follows the last line of a mapping or a list."""
+    found = None
+    while isinstance(node, (CommentedMap, CommentedSeq)) and node:
+        if node.fa.flow_style():
+            break
+        mapping = isinstance(node, CommentedMap)
+        key = next(reversed(node)) if mapping else len(node) - 1
+        found, node = (node, key, 2 if mapping else 0), node[key]
+    return found
+
+
+def take_after(node):
+    """The blank lines and comments below a step, which are taken from it."""
+    if not (at := last_line(node)):
+        return ""
+    container, key, slot = at
+    held = container.ca.items.get(key)
+    if not held or not held[slot]:
+        return ""
+    # The first line is what stands behind the value.
+    first, end, after = held[slot].value.partition("\n")
+    if after:
+        if first:
+            held[slot].value = first + end
+        else:
+            held[slot] = None
+    return after
+
+
+def put_after(node, after):
+    if not (at := last_line(node)):
+        return
+    container, key, slot = at
+    held = container.ca.items.setdefault(key, [None, None, None, None])
+    if held[slot]:
+        held[slot].value = held[slot].value.rstrip("\n") + "\n" + after
+    else:
+        held[slot] = CommentToken("\n" + after, CommentMark(0), None)
 
 
 def ordered(document):
@@ -852,7 +999,9 @@ def render(text, steps, rule=KEEP):
     new = encode(steps, raw)
     if rule is not KEEP:
         set_rule(new, rule)
-        order = [k for k in ("version", "name", "notify", "after", "run_date")]
+        order = [
+            k for k in ("version", "name", "notify", "after", "run_date", "retry")
+        ]
         for k in [*(x for x in order if x in new), *BANDS]:
             new.move_to_end(k)
     for band in BANDS:
@@ -860,8 +1009,18 @@ def render(text, steps, rule=KEEP):
             del new[band]
     if same_document(raw, new):
         return text
+    # What stands below a step stays below it, also when it gets a line more.
+    below = []
+    for band in BANDS:
+        for name, step in (raw.get(band) or {}).items():
+            now = (new.get(band) or {}).get(name)
+            if isinstance(step, CommentedMap) and now is not None:
+                if not same_value(step, now) and (after := take_after(step)):
+                    below.append((step, after))
     merge(raw, new)
     reorder(raw, new)
+    for step, after in below:
+        put_after(step, after)
     # Keep a user's existing whitespace on ordinary edits. Add separators
     # for newly inserted steps or sections only.
     prior = parse(text)
@@ -878,18 +1037,30 @@ def render(text, steps, rule=KEEP):
     return scalar_edits(text, result)
 
 
-def atomic(path, text, *, before_replace=None):
-    f = NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8")
-    fpath = path.parent / f.name
+def atomic(path, text, *, before_replace=None, private=False):
+    """Replace a text file whole. ``private`` is for a file of settings or state:
+    a new one is for its owner alone, not as the umask has it."""
+    target, held = writable(path)
+    part = target.parent / f".write-{os.urandom(8).hex()}"
+    # A new file gets what the user's umask gives any file of theirs. One which
+    # is private, or takes the place of another, is not readable on the way.
+    first = 0o600 if private or held else 0o666
+    f = open(
+        part,
+        "x",
+        encoding="utf-8",
+        opener=lambda name, flags: os.open(name, flags, first),
+    )
     try:
         # A full disk fails the write. Nothing may stay behind then either.
         with f:
             f.write(text)
+        keep_as(part, held)
         if before_replace:
             before_replace()
-        fpath.replace(path)
+        part.replace(target)
     finally:
-        fpath.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
 
 
 def layout_file(path):
@@ -905,6 +1076,7 @@ def positions(path, steps, save=False):
             json.dumps(
                 {k: [s["x"], s["y"]] for k, s in steps.items() if "x" in s and "y" in s}
             ),
+            private=True,
         )
     elif file.exists():
         for k, (x, y) in json.loads(file.read_text(encoding="utf-8")).items():

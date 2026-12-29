@@ -29,7 +29,6 @@ def test_server_down(tmp_path, browser, lang):  # noqa: F811
         page.wait_for_function("() => !document.querySelector('#alert').textContent")
 
         page.locator('.n[data-k="orders"]').click()
-        page.click('#ins [data-b="cfg"]')
         page.locator("#nm").fill("sales")
         page.route("**/*", lambda route: route.abort())
         page.click("#save")
@@ -44,6 +43,8 @@ def test_server_down(tmp_path, browser, lang):  # noqa: F811
             page.click("#save")
         alert.filter(has_text=t["serverDown"]).wait_for()
         page.locator("#save:enabled").wait_for()
+        # No run failed, so nothing by the title says so.
+        assert page.inner_text("#st") != t["failed"]
         with page.expect_response("**/revision") as read:
             refocus(page)
         read.value.finished()

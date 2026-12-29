@@ -2,7 +2,7 @@
 
 [English](connections.md)
 
-**작업 목록**에서 **설정**을 열거나 편집기 톱니바퀴에서 **연결**을 누르세요. 데이터베이스 단계에서는 **연결 추가…**를
+왼쪽 메뉴의 **연결**을 열거나 편집기 톱니바퀴에서 **연결**을 누르세요. 데이터베이스 단계에서는 **연결 추가…**를
 선택하세요. `postgresql://reader@localhost/shop`, `mysql://reader@localhost/shop`,
 `s3://orders`, `https://catalog.example/api` 같은 주소를 붙여넣으세요.
 추천 이름을 확인하고 빈칸을 채운 뒤 **테스트하고 저장**을 누르세요.

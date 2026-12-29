@@ -1,8 +1,8 @@
 // What the connections page holds and what its controls do (connection-form.html
 // does the same for the editor: a fix goes into both).
 import { readPlain, send } from "../api/client.ts";
-import type { Connection, ConnectionKind, ConnectionsReply, ParallelReply, MemoryReply } from "../api/types.ts";
-import { num } from "../core/values.ts";
+import type { Connection, ConnectionKind, ConnectionsReply, ParallelReply, Budget } from "../api/types.ts";
+import { num, sharedSize } from "../core/values.ts";
 import { lang, t } from "../core/i18n.ts";
 import { createStore } from "../core/pageStore.ts";
 import { database, fieldState, fieldsFor, keys, parseAddress } from "./model.ts";
@@ -337,9 +337,9 @@ export const memoryLabel = createStore({ text: "" });
 let limitAsked = 0;
 export async function showMemoryLimit() {
   const mine = ++limitAsked;
-  let d: MemoryReply;
+  let d: Budget;
   try {
-    d = await readPlain<MemoryReply>(await send("memory", {}));
+    d = await readPlain<Budget>(await send("budget", {}));
   } catch (e) {
     if (mine !== limitAsked) return;
     // The button is named meanwhile, and a lost request is asked again.
@@ -350,10 +350,17 @@ export async function showMemoryLimit() {
   // An older answer may come last.
   if (mine !== limitAsked) return;
   memoryLabel.set({
-    text: d.limit_bytes
-      ? num(d.limit_bytes / 1e9, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " GB"
-      : t("memoryPanel"),
+    text: d.memory ? t("memEach", { memory: sharedSize(d.memory), jobs: num(d.at_once) }) : t("memoryPanel"),
   });
+}
+
+export function serverHeard(sentence: string) {
+  const { notice, feedback, said, data } = store.get();
+  if (feedback === sentence) store.set({ feedback: "" });
+  if (notice === sentence) {
+    store.set({ notice: "" });
+    api({}).then(show).catch(e => store.set({ notice: e.message }));
+  } else if (data && Object.values(said).some(s => s.text === sentence)) show(data);
 }
 
 /** What the page asks for once it is on screen. */

@@ -1,6 +1,5 @@
 """A table column which is not in the input is filled with NULL, and said."""
 
-from datetime import date
 
 import pytest
 
@@ -31,7 +30,7 @@ def warnings(result, key="publish"):
 )
 def test_run_and_preview_say_it(tmp_path, serve):
     doc = graph(tmp_path, serve)
-    day = date.today().isoformat()
+    day = run_date.today(dict(days_ago=0, timezone="UTC")).isoformat()
     bound = run_date.bound(*((doc["run_date"], day) if doc["run_date"] else (None,)))
     write(tmp_path, f"d,id,amount\n{day},1,10\n")
     with bound:

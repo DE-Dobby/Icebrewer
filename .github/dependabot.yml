@@ -15,6 +15,11 @@ updates:
     groups:
       web:
         patterns: ["*"]
+    ignore:
+      # The types follow the Node major of web/.nvmrc. Raise both together.
+      - dependency-name: "@types/node"
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: docker
     directory: /
@@ -47,10 +52,10 @@ updates:
           - version-update:semver-minor
           - version-update:semver-patch
       # 1.0 removes calls which vectors.py uses: encode, no_truncation and
-      # no_padding on Tokenizer.
+      # no_padding on Tokenizer. By version: ignoring major updates alone still
+      # let "<2" be proposed.
       - dependency-name: tokenizers
-        update-types:
-          - version-update:semver-major
+        versions: [">=1"]
       - dependency-name: datafusion
         update-types:
           - version-update:semver-major

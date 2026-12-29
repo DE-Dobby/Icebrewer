@@ -8,6 +8,7 @@ import json
 from html import escape
 
 import pytest
+from history_core import history, run_view
 
 from icebrewer import i18n
 from editor_core import open_step
@@ -132,7 +133,6 @@ def test_table_checks_and_run(tmp_path, browser, lang):  # noqa: F811
     project(tmp_path)
     with editor(tmp_path, browser, lang) as page:
         page.locator("#cv .n[data-k^=verify]").click()
-        page.click('#ins [data-b="cfg"]')
         page.locator(".checksRule").first.wait_for()
         page.locator('.checksRule[data-kind="values"] .checksHead button').first.click()
         page.locator(".checksValues label").filter(has_text=VALUE).wait_for()
@@ -163,10 +163,8 @@ def test_table_checks_and_run(tmp_path, browser, lang):  # noqa: F811
         open_step(page, "filtered", "main")
         page.locator("#ins table").wait_for()
         harmless(page, COLUMN, VALUE)
-        page.click("#more")
-        page.click("#logs")
-        page.locator("#logbody button").first.click()
-        page.locator("#logbody table").wait_for()
+        history(page)
+        run_view(page)
         harmless(page, TITLE)
 
 

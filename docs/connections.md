@@ -2,7 +2,7 @@
 
 [Korean](connections.ko.md)
 
-Open **Settings** from **Jobs**, choose the gear and **Connections** in the editor, or choose **Add connection…** in a
+Open **Connections** on the left bar, choose the gear and **Connections** in the editor, or choose **Add connection…** in a
 database step. Paste an address such as `postgresql://reader@localhost/shop`,
 `mysql://reader@localhost/shop`, `s3://orders` or `https://catalog.example/api`.
 Check the suggested name, fill in missing fields and choose **Test and save**.

@@ -2,7 +2,6 @@ import { useEffect, useRef } from "react";
 import type { Connection } from "../api/types.ts";
 import { t } from "../core/i18n.ts";
 import { openMemory } from "../dialogs/memory/Memory.tsx";
-import "../styles/preferences.css";
 import { Part } from "../ui/Part.tsx";
 import { database } from "./model.ts";
 import type { FieldKey } from "./model.ts";
@@ -82,7 +81,7 @@ function Field({ name, label, type }: { name: FieldKey; label: string; type?: st
         min={type ? 1 : undefined}
         max={type ? 65535 : undefined}
         autoComplete={name === "user" || name === "endpoint" ? "off" : undefined}
-        required={field?.required}
+        required={field?.required && !field.hidden}
       />
     </label>
   );
@@ -225,8 +224,7 @@ export function Page() {
   return (
     <>
       <div id="notice" role="status">{state.notice}</div>
-      <h1 className="outside">{t("jobSettings")}</h1>
-      <b className="outside">{t("connectionsTab")}</b>
+      <h1 className="outside">{t("connectionsTab")}</h1>
       <div id="items"><Part><Rows catalogs={false} /></Part></div>
       <button className="primary" id="open" hidden={state.open} onClick={() => page.openForm()}>
         {"+ " + t("connAdd")}

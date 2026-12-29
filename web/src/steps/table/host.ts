@@ -12,9 +12,12 @@ import { nameMap, num, typeName } from "../../core/values";
 import { StepFailure } from "../../ui/StepParts";
 import { tableData } from "./data";
 import type { TableStep } from "./model";
+import { reachesOut } from "../../core/server";
+import { untilUsed } from "../../core/store";
 
 async function ask<T>(route: string, body: unknown): Promise<T> {
   let data: any;
+  if (state.looking && reachesOut(route)) await untilUsed();
   try {
     data = await readData(await request(route, body, { signal: AbortSignal.timeout(30000) }));
   } catch {
@@ -61,7 +64,7 @@ export const host = {
     state.pick = null;
     n.repair = false;
   },
-  select: (key: string) => selectStep(key, state.tab === "cfg"),
+  select: (key: string) => selectStep(key),
   /** Drawn at once, so that the caller can put the focus on what it shows. */
   draw: () => flushSync(redraw),
   /** A change of a step's settings: undo, draft and redraw. */

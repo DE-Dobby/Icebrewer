@@ -639,7 +639,6 @@ def test_the_editor_saves_a_job_with_the_rule(tmp_path, browser, lang):  # noqa:
         errors = []
         page.on("pageerror", lambda error: errors.append(error))
         page.locator(".n[data-k^=verify]").click()
-        page.click('[data-b="cfg"]')
         page.locator(".checks").wait_for()
         assert t["checksNone"] not in page.inner_text(".checks")
         assert page.locator("#save").is_disabled()

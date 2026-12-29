@@ -369,7 +369,7 @@ def test_integer_decimal(tmp_path):
             "Column id mixes text and numbers. Quote text such as '1' or use an explicit CAST",
             "숫자",
         ),
-        ("Null key in incoming column id (None). Supply a value for every key", "키"),
+        ("Null key in incoming column id. Supply a value for every key", "키"),
         ("Empty CSV header at column 2. Give the column a name", "이름"),
         ("CSV header only. Add rows or set types: for id", "행"),
         (

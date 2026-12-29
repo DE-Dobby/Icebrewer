@@ -12,7 +12,6 @@ from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
 def value(page):
     card(page, "step").click()
-    page.click('#ins [data-b="cfg"]')
     return page.locator('[data-f="0:a"]')
 
 

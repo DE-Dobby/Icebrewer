@@ -36,13 +36,17 @@ ib lineage shop_sales.yaml
 ## 메모리
 
 예제와 소규모 작업에는 **3 GiB 컨테이너**로 시작하세요. 이미지 이름 앞에
-Docker 옵션 `--memory 3g`를 지정하면 Icebrewer의 자동 한도는 2.1 GiB예요.
-Docker Desktop이나 Colima에서 컨테이너 한도를 지정하지 않으면 Linux
-가상 머신 메모리의 70%를 사용해요. 편집기의 **메모리 한도**에서 감지한
-전체 용량과 자동 한도를 확인할 수 있어요.
+Docker 옵션 `--memory 3g`를 지정하면 컨테이너의 모든 작업이 2.1 GiB를 나눠 쓰고
+하나씩 돌아요. Docker Desktop이나 Colima에서 컨테이너 한도를 지정하지 않으면
+Linux 가상 머신 메모리의 25%로 시작해요. `ib memory`나 편집기의 **메모리 한도**에서
+감지한 전체 용량을 보고 바꿀 수 있어요.
+
+컨테이너마다 줄이 따로 있어요. 한 컴퓨터의 컨테이너들이 줄을 함께 쓰려면 같은 폴더를
+마운트하고 [`ICEBREWER_SHARED`](guide.ko.md#차례-기다리기)로 지정하세요. Docker 한도는
+그때도 컨테이너마다 따로예요.
 
 한 번만 더 낮게 설정하려면 `ib run shop_sales.yaml --memory 2GiB`를 사용하세요.
-CLI 옵션, `ICEBREWER_MEMORY`, 프로젝트에 저장한 값, 자동 설정 순으로
+CLI 옵션, `ICEBREWER_MEMORY`, 프로젝트에 저장한 값 순으로
 우선해요. Docker 환경 변수는 이미지 이름 앞에 `-e ICEBREWER_MEMORY=2GiB`로
 전달하세요. 감지한 전체 용량을 초과하는 값은 거부돼요.
 
@@ -50,6 +54,20 @@ Icebrewer는 프로세스 메모리를 주기적으로 측정해요. 네이티�
 한 번에 많은 메모리를 할당하면 다음 검사 전에 커널이 종료할 수 있어요.
 벡터나 큰 조인 작업에는 여유를 두세요. `ib logs shop_sales`에서 최대 사용량을
 확인하고 필요하면 컨테이너 크기를 늘리세요. [가이드](guide.ko.md)를 참고하세요.
+
+## 변경 기록
+
+이미지에 Git이 들어 있어서 어떤 `--user`로 실행해도, 이름이나 홈 폴더가 없는
+사용자여도 저장하면 [변경 기록](changes.ko.md)이 남아요. 컨테이너에는 내 Git
+설정이 없어서, 저장소에 작성자가 정해져 있지 않으면 Icebrewer라는 이름으로
+기록해요.
+
+마운트한 프로젝트 폴더는 컨테이너 사용자가 아닌 다른 사용자의 것일 때가 많아요.
+그래서 이미지는 읽을 수 있는 모든 저장소를 믿도록 Git에 설정해 두었어요
+(`safe.directory`). 믿을 수 있는 프로젝트만 마운트하세요.
+
+이미지에는 SSH 프로그램도 내 로그인 정보도 없어서 SSH 주소로는 보내거나 받을 수
+없어요. 내 컴퓨터에서 `icebrewer changes send`를 실행하거나 Git을 쓰세요.
 
 ## 프로젝트 공유
 
@@ -175,7 +193,11 @@ shop_sales = DockerOperator(
     command=["run", "shop_sales.yaml"],
     user="1000:1000",
     mem_limit="3g",
-    environment={"ICEBREWER_MEMORY": "2GiB"},
+    environment={
+        "ICEBREWER_MEMORY": "2GiB",
+        # 프로젝트에 Python 단계가 있을 때. operations.ko.md 참고
+        "ICEBREWER_PYTHON": "trust",
+    },
     working_dir=project,
     mount_tmp_dir=False,
     mounts=[Mount(source=project, target=project, type="bind")],

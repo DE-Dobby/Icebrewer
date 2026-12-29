@@ -6,8 +6,8 @@
 
 Independent steps can run together. Use `icebrewer run daily --parallel 1` to run one step at a time.
 The command line overrides the saved editor setting. The default `auto` uses the smallest of four,
-the logical CPU count and the memory limit in whole GiB, with a minimum of one.
-All steps share one process memory budget. Joins and unions wait for every input.
+the logical CPU count and the memory of the job in whole GiB, with a minimum of one.
+All steps share the memory of their job. Joins and unions wait for every input.
 The engine releases each input after its last consumer, reduces concurrency as memory runs low
 and retries steps that hit the limit during parallel execution one at a time.
 Native allocations can still exceed the limit between samples.

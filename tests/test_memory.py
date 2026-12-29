@@ -4,7 +4,7 @@ from contextlib import nullcontext
 import pyarrow as pa
 import pytest
 
-from icebrewer import cli, engine, jobs, memory, server, storage
+from icebrewer import budget, cli, engine, jobs, memory, server, storage
 
 
 @pytest.mark.parametrize(
@@ -14,11 +14,17 @@ from icebrewer import cli, engine, jobs, memory, server, storage
         ("0.5 GiB", 2**29),
         ("2mib", 2**21),
         ("5MB", 5 * 10**6),
-        ("auto", 1400000000),
     ],
 )
 def test_parse(text, size):
     assert memory.parse(text, 2 * 10**9) == size
+
+
+def test_automatic_limit_is_what_all_jobs_share():
+    total = memory.total_memory()
+    assert memory.parse("auto", total) == budget.current()["memory"]
+    # The machine may have less now than when it was chosen.
+    assert memory.parse("auto", 10**6) == 10**6
 
 
 @pytest.mark.parametrize(
@@ -158,6 +164,8 @@ def test_overrun(tmp_path, monkeypatch, stage):
         return current
 
     monkeypatch.setattr(memory.Meter, "sample", overrun)
+    # A limit given for the run, which cannot take more of what jobs share.
+    monkeypatch.setenv("ICEBREWER_MEMORY", "4GB")
     with pytest.raises(ValueError, match="Memory limit") as error:
         jobs.run(tmp_path, path, "later", parallel=1)
     assert jobs.logs(tmp_path, "orders", "later")["status"] == (

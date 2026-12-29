@@ -29,7 +29,6 @@ def test_run_date_of_the_step_goes(tmp_path, browser):
         path = page.locator("#ins [data-c='0']")
         path.fill("orders_{run_date}.csv")
         page.click('#ins [data-b="main"]')
-        page.click('#ins [data-b="cfg"]')
         page.click("#ins [data-f='rdUse']")
         assert page_job(page)["run_date"]
         path.fill("")

@@ -46,7 +46,7 @@
       "metrics": "quantity: CAST(sum(quantity) AS BIGINT)\namount: CAST(sum(quantity * unit_price) AS BIGINT)",
       "name": "Sales by category",
       "type": "aggregate",
-      "x": 676,
+      "x": 800,
       "y": 496
      },
      "members": {
@@ -84,7 +84,7 @@
       ],
       "name": "Paid orders",
       "type": "filter",
-      "x": 800,
+      "x": 552,
       "y": 136
      },
      "products": {
@@ -103,7 +103,7 @@
       "mode": "upsert",
       "table": "demo.order_lines",
       "type": "load",
-      "x": 924,
+      "x": 1048,
       "y": 612
      },
      "publish_2": {
@@ -113,7 +113,7 @@
       "mode": "overwrite",
       "table": "demo.sales",
       "type": "load",
-      "x": 676,
+      "x": 800,
       "y": 612
      },
      "verify": {
@@ -124,7 +124,7 @@
       "name": "Check order IDs",
       "type": "check",
       "unique": "order_id",
-      "x": 924,
+      "x": 1048,
       "y": 496
      },
      "with_members": {
@@ -136,11 +136,11 @@
       "key": "member_id",
       "name": "Add member grade",
       "type": "join",
-      "x": 800,
+      "x": 552,
       "y": 256
      }
     },
-    "tab": "cfg"
+    "tab": "main"
    },
    "token": "…"
   },
@@ -161,7 +161,7 @@
      "metrics": "quantity: CAST(sum(quantity) AS BIGINT)\namount: CAST(sum(quantity * unit_price) AS BIGINT)",
      "name": "Sales by category",
      "type": "aggregate",
-     "x": 676,
+     "x": 800,
      "y": 496
     },
     "members": {
@@ -199,7 +199,7 @@
      ],
      "name": "Paid orders",
      "type": "filter",
-     "x": 800,
+     "x": 552,
      "y": 136
     },
     "products": {
@@ -218,7 +218,7 @@
      "mode": "upsert",
      "table": "demo.order_lines",
      "type": "load",
-     "x": 924,
+     "x": 1048,
      "y": 612
     },
     "publish_2": {
@@ -228,7 +228,7 @@
      "mode": "overwrite",
      "table": "demo.sales",
      "type": "load",
-     "x": 676,
+     "x": 800,
      "y": 612
     },
     "verify": {
@@ -239,7 +239,7 @@
      "name": "Check order IDs",
      "type": "check",
      "unique": "order_id",
-     "x": 924,
+     "x": 1048,
      "y": 496
     },
     "with_members": {
@@ -251,7 +251,7 @@
      "key": "member_id",
      "name": "Add member grade",
      "type": "join",
-     "x": 800,
+     "x": 552,
      "y": 256
     }
    },

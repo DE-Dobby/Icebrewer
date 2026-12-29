@@ -1,15 +1,23 @@
-// The two places of the canvas inside .vb: Cards draws #emptySteps, #vw, #lbs
-// and .zm, Icons draws the search and #overview.
+// The two places of the canvas inside .vb: Cards draws #emptySteps, #vw, the
+// step bar (#lbs), the zoom and the small map; Icons draws the search and #overview.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { fill, t } from "../core/i18n.ts";
+import { closeWide } from "../core/code-files.ts";
 import { Card, type CardHandlers } from "./Card.tsx";
+import { rowChange, type Counts } from "../core/rowChange.ts";
+import { stepRows } from "../core/outcome.ts";
+import { graphKey } from "../core/store.ts";
+import { flow } from "../flow/state.ts";
 import { cardDetail, cardView, station, stepReady, type Band } from "./cards.ts";
-import { curve, dragSpot, graphY, H, B1, W, lineWidth, nearInput, positionRows, route, toolSpot, viewY, type Spot } from "./layout.ts";
+import { B1, CY, EDGE, NW, curve, dragSpot, fromView, lineWidth, nearInput, positionRows, route, toView, toolSpot, type Spot } from "./layout.ts";
+import { Dock } from "./Dock.tsx";
+import { FilesButton } from "./FilesButton.tsx";
+import { MiniMap } from "./MiniMap.tsx";
 import { cardMark, edgeMark, markClasses } from "./lineage.ts";
 import { Line, LineTools, type LineHandlers } from "./Line.tsx";
 import type { CanvasActions, CanvasModel } from "./model.ts";
-import { addLabel, BAND_NAMES, Finder, Strips } from "./Overview.tsx";
+import { Finder, Strips } from "./Overview.tsx";
 import { findSteps, isLarge, overview } from "./overview.ts";
 import { Station } from "./Station.tsx";
 import type { View } from "./view.ts";
@@ -22,13 +30,16 @@ interface Props {
 
 const BANDS: Band[] = ["co", "tr", "sv"];
 
-/** Where the steps lie as they are seen: collect and serve in their fixed rows. */
+/** Where the steps lie: as the job keeps them, and as they are seen. */
 function spotsOf(model: CanvasModel) {
-  const spots: (Spot & { key: string })[] = Object.keys(model.steps).map((key) => {
+  const kept = Object.keys(model.steps).map((key) => {
     const s = model.steps[key];
     return { key, x: s.x, y: s.y, band: model.bandOf(s.t) };
   });
-  return { spots, b2: positionRows(spots), spotOf: new Map(spots.map((s) => [s.key, s])) };
+  // Collect and serve keep their rows, which are the outer columns here.
+  positionRows(kept);
+  const spots: (Spot & { key: string })[] = kept.map((s) => ({ ...s, ...toView(s) }));
+  return { kept, spots, spotOf: new Map(spots.map((s) => [s.key, s])) };
 }
 
 const linked = (model: CanvasModel) => {
@@ -63,8 +74,7 @@ export function Cards({ model, actions, view }: Props) {
   useSyncExternalStore(view.subscribe, view.read);
   const vw = useRef<HTMLDivElement>(null),
     sz = useRef<HTMLDivElement>(null),
-    cv = useRef<HTMLDivElement>(null),
-    lbs = useRef<HTMLDivElement>(null);
+    cv = useRef<HTMLDivElement>(null);
   const latest = useRef({ model, actions });
   latest.current = { model, actions };
   const [trail, setTrail] = useState<string>();
@@ -74,18 +84,19 @@ export function Cards({ model, actions, view }: Props) {
   const executing = !!model.live || model.localRun;
   const keys = Object.keys(model.steps);
 
-  const { spots, b2, spotOf } = spotsOf(model);
+  const { kept, spots, spotOf } = spotsOf(model);
+  const keptRef = useRef(kept);
+  keptRef.current = kept;
   view.spots = spots;
-  view.b2 = b2;
   view.live = executing;
   view.selectedSpot = model.selected ? (spotOf.get(model.selected) ?? null) : null;
 
   // The card handlers, one object for the life of the canvas.
-  const drag = useRef<{ key: string; moved: boolean; out: boolean; start: { x: number; y: number }; grip: { x: number; y: number }; el: HTMLElement } | null>(null);
+  const drag = useRef<{ key: string; moved: boolean; out: boolean; press: { x: number; y: number }; grip: { x: number; y: number }; el: HTMLElement } | null>(null);
   /** The card under the pointer, or the one whose input dot is close by. */
   const cardAt = (e: { clientX: number; clientY: number }) =>
     document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>(".n")?.dataset.k ??
-    nearInput(view.point(e), (view.spots as (Spot & { key: string })[]).filter((s) => latest.current.model.takesInput(latest.current.model.steps[s.key].t)), view.rowScale, 16 / view.z)?.key;
+    nearInput(view.point(e), (view.spots as (Spot & { key: string })[]).filter((s) => latest.current.model.takesInput(latest.current.model.steps[s.key].t)), 16 / view.z)?.key;
   const handlers = useMemo<CardHandlers>(
     () => ({
       onClick: (key) => {
@@ -121,8 +132,8 @@ export function Cards({ model, actions, view }: Props) {
           key,
           moved: false,
           out: (e.target as Element).classList.contains("out"),
-          start: p,
-          grip: { x: p.x - spot.x, y: p.y - viewY(spot.y, view.rowScale) },
+          press: { x: e.clientX, y: e.clientY },
+          grip: { x: p.x - spot.x, y: p.y - spot.y },
           el: e.currentTarget,
         };
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -138,20 +149,21 @@ export function Cards({ model, actions, view }: Props) {
         }
         const { model, actions } = latest.current;
         const p = view.point(e);
-        if (Math.hypot(p.x - d.start.x, p.y - d.start.y) > 6) {
-          d.moved = true;
-          if (!d.out) view.autoFit = false;
-        }
+        // A hand which only presses moves a few points of the screen, whatever the zoom: that is no
+        // drag. More from the plus, which is small and pressed rather than aimed at.
+        if (!d.moved && Math.hypot(e.clientX - d.press.x, e.clientY - d.press.y) <= (d.out ? 10 : 4)) return;
+        if (d.out) d.moved = true;
         const spot = view.spots.find((s) => (s as Spot & { key: string }).key === d.key)!;
         if (d.out)
           return flushSync(() => {
             const to = d.moved ? cardAt(e) : undefined;
             setAim(to !== d.key && to && model.takesInput(model.steps[to].t) ? to : undefined);
-            setTrail(curve(spot.x + W / 2, viewY(spot.y, view.rowScale) + H, p.x, p.y));
+            setTrail(curve(spot.x + NW / 2 + EDGE, spot.y + CY, p.x, p.y));
           });
         view.elements!.vw.style.overflowX = "auto";
+        view.autoFit = false;
         d.moved = true;
-        const to = dragSpot(model.bandOf(model.steps[d.key].t), p, d.grip, view.size(), view.rowScale);
+        const to = dragSpot(model.bandOf(model.steps[d.key].t), p, d.grip, view.size());
         flushSync(() => actions.move(d.key, to.x, to.y));
       },
       onPointerUp: (e) => {
@@ -171,7 +183,8 @@ export function Cards({ model, actions, view }: Props) {
           else {
             const p = view.point(e);
             flushSync(actions.redraw);
-            return actions.next(d.key, e.clientX, e.clientY, d.el, [p.x - W / 2, Math.max(B1 + 16, graphY(p.y, view.rowScale))]);
+            const at = fromView({ x: p.x - NW / 2, y: p.y - CY });
+            return actions.next(d.key, e.clientX, e.clientY, d.el, [at.x, Math.max(B1 + 16, at.y)]);
           }
         } else flushSync(() => actions.choose(d.key));
         flushSync(actions.redraw);
@@ -204,7 +217,7 @@ export function Cards({ model, actions, view }: Props) {
   );
 
   useLayoutEffect(() => {
-    view.elements = { box: vw.current!.parentElement!, vw: vw.current!, sz: sz.current!, cv: cv.current!, lbs: lbs.current! };
+    view.elements = { box: vw.current!.parentElement!, vw: vw.current!, sz: sz.current!, cv: cv.current! };
     // The first size.
     view.zoom(view.z);
     const sizes = new ResizeObserver(() => (view.autoFit ? view.fit() : view.keepVisible()));
@@ -221,7 +234,7 @@ export function Cards({ model, actions, view }: Props) {
     const el = view.elements;
     if (!el) return;
     const parent = el.box;
-    const large = isLarge(view.spots, {
+    const large = isLarge(keptRef.current, {
       boxWidth: parent.clientWidth,
       boxHeight: parent.clientHeight,
       windowWidth: innerWidth,
@@ -263,6 +276,16 @@ export function Cards({ model, actions, view }: Props) {
   const { inputs, outputs } = linked(model);
   const nameOf = (k: string) => model.steps[k]?.n;
   const tied = model.edges[over ?? model.line ?? -1];
+  // The rows and columns of a step: of the last run, else of a preview of the job as it is now.
+  const previewed = Object.keys(flow.steps).length > 0 && flow.graph === graphKey();
+  const counts = (k: string | undefined): Counts | undefined => {
+    if (k === undefined) return undefined;
+    const record = model.steps[k]?.record as any, rows = record ? stepRows(record) : null;
+    if (rows != null) return { rows, columns: record.columns };
+    const seen = previewed ? flow.steps[k] : undefined;
+    return seen?.state === "ok" && seen.whole !== false ? seen : undefined;
+  };
+  const changeWords = { rows: t("changeRows"), columnsOne: t("changeColumn"), columns: t("changeColumns") };
   const cards = keys.map((key) => {
     const step = model.steps[key],
       spot = spotOf.get(key)!;
@@ -284,6 +307,7 @@ export function Cards({ model, actions, view }: Props) {
       unfinished: executing ? "" : model.unfinished(key),
       changed: model.changed(key),
       mark: executing ? undefined : model.marks[key],
+      change: executing ? undefined : (alone) => rowChange(step.t, counts(key), counts(inputs.get(key)?.[0]), changeWords, alone),
     });
     const { key: _, station: drawing, ...rest } = v;
     const mark = cardMark(model.lineage, key);
@@ -297,7 +321,7 @@ export function Cards({ model, actions, view }: Props) {
         box={drawing.box}
         drawing={drawing.style}
         left={spot.x}
-        top={viewY(spot.y, view.rowScale)}
+        top={spot.y}
         trace={markClasses(mark) + (tied?.includes(key) ? " tied" : "") + (aim === key ? " aim" : "")}
         description={mark.role ? (mark.role === "value" ? t("lineValue") : t("lineInfluence")) : undefined}
         handlers={handlers}
@@ -312,7 +336,7 @@ export function Cards({ model, actions, view }: Props) {
   const lines = model.edges.map(([a, b], i) => {
     const from = spotOf.get(a)!,
       to = spotOf.get(b)!;
-    const path = route(from, to, spots, view.rowScale, view.size().width),
+    const path = route(from, to, spots),
       [d] = path;
     const done = model.live
       ? model.live.matched && stepReady(model.live.steps[a])
@@ -323,7 +347,7 @@ export function Cards({ model, actions, view }: Props) {
       <LineTools
         key={key}
         index={i}
-        {...toolSpot(path, from, to, spots, view.rowScale)}
+        {...toolSpot(path, spots)}
         add={model.steps[a].t !== "chk"}
         on={chosen === i}
         over={over === i}
@@ -355,13 +379,12 @@ export function Cards({ model, actions, view }: Props) {
       view.elements?.cv.querySelector<SVGElement>(`[data-p="${held}"][tabindex="0"]`)?.focus({ preventScroll: true });
   });
 
-  // Band buttons.
+  // Adding.
   const addInBand = (band: Band, button: HTMLElement) => {
     if (model.busy || model.live) return;
-    const el = view.elements!;
-    actions.addInBand(band, () => (el.vw.scrollLeft + el.vw.clientWidth / 2) / view.z - W / 2, button);
+    actions.addInBand(band, () => view.middle(), button);
   };
-  const pressBand = (band: Band) => (lbs.current!.children[BANDS.indexOf(band)] as HTMLElement).click();
+  const pressBand = (band: Band) => view.elements?.box.querySelectorAll<HTMLElement>("#lbs .lb")[BANDS.indexOf(band)]?.click();
 
   return (
     <>
@@ -397,33 +420,27 @@ export function Cards({ model, actions, view }: Props) {
           </div>
         </div>
       </div>
-      <div id="lbs" ref={lbs}>
-        {BANDS.map((band) => (
-          <button
-            key={band}
-            className={`lb ${band}`}
-            aria-haspopup="menu"
-            data-g={BAND_NAMES[band]()}
-            aria-label={addLabel(band)}
-            disabled={executing}
-            onClick={(e) => addInBand(band, e.currentTarget)}
-          >
-            {BAND_NAMES[band]()}
-            <i>+</i>
-          </button>
-        ))}
-      </div>
+      <Dock view={view} model={model} actions={actions} onAdd={addInBand} />
       <div className="zm">
-        <button id="zo" aria-label={t("zoomOut")} onClick={() => view.step(-0.1)}>
-          −
+        <button id="autoLayout" disabled={model.busy || executing || !keys.length} onClick={() => actions.tidy()}>
+          {t("tidy")}
         </button>
-        <button id="zf" onClick={view.fit}>
-          {t("fit")}
-        </button>
-        <button id="zi" aria-label={t("zoomIn")} onClick={() => view.step(0.1)}>
-          +
-        </button>
+        <span className="zoom">
+          <button id="zo" aria-label={t("zoomOut")} onClick={() => view.step(-0.1)}>
+            −
+          </button>
+          <span id="zp" aria-hidden="true">
+            {Math.round(view.z * 100)}%
+          </span>
+          <button id="zi" aria-label={t("zoomIn")} onClick={() => view.step(0.1)}>
+            +
+          </button>
+          <button id="zf" onClick={view.fit}>
+            {t("fit")}
+          </button>
+        </span>
       </div>
+      <MiniMap view={view} />
     </>
   );
 }
@@ -436,7 +453,7 @@ export function Icons({ model, actions, view }: Props) {
   const executing = !!model.live || model.localRun;
   const overviewShown = view.large && !view.expanded;
   const fullOf = (k: string) => cardDetail(model.steps[k], k, inputs.get(k) ?? [], model.words).full;
-  const pressBand = (band: Band) => (view.elements?.lbs.children[BANDS.indexOf(band)] as HTMLElement | undefined)?.click();
+  const pressBand = (band: Band) => view.elements?.box.querySelectorAll<HTMLElement>("#lbs .lb")[BANDS.indexOf(band)]?.click();
 
   const pickFound = (key: string) => {
     view.search = "";
@@ -456,8 +473,8 @@ export function Icons({ model, actions, view }: Props) {
     view.centre(view.spots.find((s) => (s as Spot & { key: string }).key === key)!);
     view.focusSelected();
   };
-  // A job too large to fit keeps the search within reach on its cards.
-  const onCards = !overviewShown && view.crowded;
+  // The search stands over the cards; in the icon view it heads the icons.
+  const onCards = !overviewShown;
   // Behind the cards the strips keep what they last showed, as the old page's do.
   const last = useRef<ReturnType<typeof overview> | null>(null);
   const data =
@@ -509,7 +526,12 @@ export function Icons({ model, actions, view }: Props) {
 
   return (
     <>
-      {onCards && finder}
+      {onCards && (
+        <div className="topLeft">
+          <FilesButton view={view} off={executing || model.busy} />
+          {finder}
+        </div>
+      )}
       <div id="overview" hidden={!overviewShown}>
         {!onCards && finder}
         <Strips data={data} onSelect={actions.inspect} onAdd={pressBand} />
@@ -527,6 +549,7 @@ export function SwitchView({ view, actions }: { view: View; actions: Pick<Canvas
       className="bt"
       hidden={!view.large}
       onClick={() => {
+        closeWide();
         view.fromFinder = false;
         view.expanded = !view.expanded;
         flushSync(() => {

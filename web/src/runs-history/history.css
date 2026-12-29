@@ -1,0 +1,86 @@
+    main { max-width: none; margin: 0; padding: 20px 28px 48px; }
+    .heading { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 56px; margin: -20px -28px 18px; padding: 8px 28px;
+      border-bottom: 1px solid var(--ln); background: #fff; }
+    .heading .sp, #stoppedAt .sp { flex: 1; }
+    h1 { font-size: 22px; margin: 0; overflow-wrap: anywhere; min-width: 0; }
+    h2 { font-size: 16px; margin: 0; }
+    section { margin-top: 20px; }
+    section > h2 { margin-bottom: 8px; }
+    .quiet { color: var(--mu); }
+    .warnText, .stopped { color: var(--red); }
+    #error { color: var(--od); white-space: pre-line; }
+    #error:empty { display: none; }
+    #jobFilter { margin-left: auto; min-width: 220px; max-width: 360px; }
+
+    .monthRow { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .monthRow h2 { margin-right: auto; }
+    .monthRow .bt { min-width: 40px; font-size: 18px; line-height: 1; }
+    .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 10px; }
+    .days button { display: flex; flex-direction: column; justify-content: space-between; gap: 10px; min-height: 100px;
+      padding: 10px 14px; text-align: left; border: 1px solid var(--ln); border-radius: 12px; background: #fff; color: var(--mu); }
+    .days button:hover { border-color: var(--o3); }
+    .days button[aria-pressed=true] { border: 2px solid var(--o); padding: 9px 13px; background: var(--o1); }
+    .days b { font-size: 22px; color: var(--tx); margin-right: 4px; }
+    .days .counts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; font-size: 13px; }
+    .days em { font-style: normal; }
+    .days em.bad { color: var(--red); font-weight: 600; }
+    .days em.good { color: var(--green); }
+
+    .dayRow { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 22px 0 10px; }
+    .dayRow h2 { font-size: 20px; }
+
+    table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+    th, td { text-align: left; padding: 12px 10px; vertical-align: middle; overflow-wrap: anywhere; font-weight: 400; }
+    thead th { font-weight: 600; font-size: 13px; background: var(--bg); border-bottom: 1px solid var(--ln); padding-block: 10px; }
+    thead th:first-child { border-top-left-radius: 14px; padding-left: 20px; }
+    thead th:last-child { border-top-right-radius: 14px; }
+    tbody :is(td, th) { border-bottom: 1px solid var(--ln); }
+    tbody :is(td, th):first-child { padding-left: 20px; }
+    tbody tr:last-child > * { border-bottom: 0; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+    col.cStart { width: 96px; } col.cJob { width: 22%; } col.cResult { width: 150px; } col.cTime { width: 110px; } col.cOpen { width: 44px; }
+    #runs tbody tr { position: relative; }
+    #runs tbody tr:hover { background: var(--bg); }
+    #runs tbody th a { font-weight: 600; font-size: 15px; }
+    #runs tbody th a::after { content: ""; position: absolute; inset: 0; }
+    #runs small { display: block; color: var(--mu); font-size: 12px; }
+    #runs .what span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+    .chevron { color: var(--mu); font-size: 20px; text-align: right; padding-right: 20px; }
+    .more { margin: 0; padding: 10px; text-align: center; border-top: 1px solid var(--ln); }
+    #runDateNote { margin: 0; padding: 10px 20px; border-top: 1px solid var(--ln); }
+
+    #stoppedAt { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 0 0 14px; padding: 12px 18px;
+      border-radius: 12px; background: var(--reds); }
+    #stoppedAt b { color: var(--red); }
+    .notice { margin: 0 0 10px; }
+    .flowCard { padding: 20px 14px; }
+    .targets { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+    .target { display: flex; flex-direction: column; gap: 6px; padding: 12px 16px; border-radius: 12px; min-width: 0; }
+    .target.no { border-color: #eaa9ba; }
+    .target b { display: flex; gap: 8px; overflow-wrap: anywhere; }
+    .target i { font-style: normal; color: var(--green); }
+    .target.no i, .target.no em { color: var(--red); }
+    .target > span { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; color: var(--mu); }
+    .target em { font-style: normal; font-weight: 600; color: var(--green); }
+    .together { list-style: none; margin: 0; padding: 6px 18px; }
+    .together li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; }
+    .together a, #night a { text-decoration: underline; }
+    .resumeAll { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    .fold { margin-top: 20px; padding: 0; }
+    .fold summary { cursor: pointer; padding: 12px 20px; font-weight: 600; }
+    .fold table { border-top: 1px solid var(--ln); }
+    .fold thead th:first-child, .fold thead th:last-child { border-radius: 0; }
+    .fold p { margin: 0; padding: 10px 20px; border-top: 1px solid var(--ln); text-decoration: underline; }
+
+    @media (max-width: 1100px) {
+      .days { gap: 6px; }
+      .days button { padding: 8px; }
+      col.cJob { width: 26%; } col.cResult { width: 130px; } col.cTime { width: 90px; }
+    }
+    .fold .warn { color: var(--od); }
+    .fold p { margin: 4px 0; font-weight: 400; }
+    tr.failedRow { background: #fdf4f5; }
+    #steps tr.failedRow td:nth-child(2) { color: var(--red); font-weight: 700; }
+    .memorySummary { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: center; overflow-wrap: anywhere; }
+    #memory { margin: 16px 0 0; }
+    .runDate { display: block; }

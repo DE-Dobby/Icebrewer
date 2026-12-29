@@ -2,12 +2,13 @@
 import { fill, t } from "../core/i18n.ts";
 import { phase, station, type Band, type CardStep, type Progress, type Station } from "./cards.ts";
 import { num } from "../core/values.ts";
-import { H, W } from "./layout.ts";
+import { FREE, NH, NW, toView } from "./layout.ts";
 import { shortened } from "./names.ts";
 
 export const BANDS: Band[] = ["co", "tr", "sv"];
 
-/** Whether the job is so large that Fit would shrink its names away. */
+/** Whether the job is so large that Fit would shrink its names away. The
+ * places are the job's own: x along a row, y from row to row. */
 export function isLarge(
   spots: { x: number; y: number }[],
   view: { boxWidth: number; boxHeight: number; windowWidth: number; narrow: boolean },
@@ -16,11 +17,12 @@ export function isLarge(
   const rows = new Map<number, number>();
   for (const s of spots) rows.set(s.y, (rows.get(s.y) || 0) + 1);
   const height = view.windowWidth < 1080 ? 455 : view.boxHeight;
+  // As the canvas shows them: the rows from left to right.
+  const seen = spots.map(toView);
   const span = (axis: "x" | "y", size: number) =>
-    Math.max(...spots.map((s) => s[axis])) - Math.min(...spots.map((s) => s[axis])) + size;
-  const width = view.boxWidth - (view.narrow ? 110 : span("x", W) >= 3 * W ? 140 : 208);
-  const scale = Math.min(width / span("x", W), (height - 48) / span("y", H));
-  return spots.length > 16 || scale * 15 < 10 || Math.max(0, ...rows.values()) > (view.narrow ? 1 : 4);
+    Math.max(...seen.map((s) => s[axis])) - Math.min(...seen.map((s) => s[axis])) + size;
+  const scale = Math.min((view.boxWidth - 2 * FREE.side) / span("x", NW), (height - FREE.top - FREE.bottom) / span("y", NH));
+  return spots.length > 16 || scale * 14 < 8 || Math.max(0, ...rows.values()) > (view.narrow ? 1 : 4);
 }
 
 /** Steps matching the search, an exact name first. */
@@ -88,8 +90,9 @@ export function overview(o: OverviewInput) {
   }
   const query = o.search.toLowerCase();
   const label = (k: string) => o.steps[k].n + " · " + k;
-  const words = (state: string) =>
-    state === "ok" ? t("success")
+  const words = (state: string, stopped?: boolean) =>
+    stopped ? t("runStopped")
+    : state === "ok" ? t("success")
     : state === "running" ? t("running")
     : state === "failed" ? t("failed")
     : state === "waiting" ? t("waiting")
@@ -115,7 +118,7 @@ export function overview(o: OverviewInput) {
     const cells = visible.map((k) => ({
       key: k,
       state: states[k],
-      title: label(k) + " · " + o.fullOf(k) + " · " + (words(states[k]) || o.kind(o.steps[k].t)),
+      title: label(k) + " · " + o.fullOf(k) + " · " + (words(states[k], (executing ? o.live?.steps[k] : o.steps[k].record)?.stopped) || o.kind(o.steps[k].t)),
       pressed: k === chosen,
       kind: o.steps[k].t,
       station: states[k] === "running" ? null : drawing(k),

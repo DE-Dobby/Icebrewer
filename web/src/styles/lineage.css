@@ -1,7 +1,7 @@
-  .n.influences {outline: 2px dashed var(--o3); outline-offset: 2px}
+  
   .eg.traced .e {stroke: var(--o); stroke-width: 3px !important}
   .eg.influences .e {stroke: var(--o3); stroke-dasharray: 5 5}
-  .n.faded, .eg.faded {opacity: .35}
+  .eg.faded {opacity: .35}
   #lineage {margin: 10px 0; font-size: 13px; overflow-wrap: anywhere}
   #lineage select {min-height: 38px; margin-bottom: 8px}
   #lineage strong {display: block; font-size: 14px}

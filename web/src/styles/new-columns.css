@@ -1,0 +1,7 @@
+/* The new columns of a table step. */
+.ncBanner{display:flex;flex-direction:column;gap:2px;background:#fdf1cf;border-radius:10px;padding:10px 12px;overflow-wrap:anywhere}
+.ncBanner b{color:#7a5200}
+.ncBanner span{color:var(--mu);font-size:13.5px}
+.ncBanner.done{background:var(--greens)}
+.ncBanner.done b{color:var(--green)}
+.ncChoices{display:grid;gap:8px;margin:8px 0 6px}

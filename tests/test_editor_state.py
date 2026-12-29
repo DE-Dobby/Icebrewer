@@ -44,9 +44,8 @@ def test_an_open_column_list_stays_through_tab_and_step(tmp_path, browser, card,
         search = page.locator(f'#ins [data-f="{list_}:search"]')
         page.locator(f'#ins button[data-f="{list_}"]').click()
         search.fill("amo")
-        page.locator('#ins [data-b]:not([data-b="cfg"])').first.click()
-        expect(search).to_have_count(0)
-        open_step(page, card)
+        # The result's own tab leaves the settings and their open list as they are.
+        page.locator('#ins [data-b="main"]').click()
         expect(search).to_have_value("amo")
         open_step(page, "orders")
         open_step(page, card)
@@ -65,9 +64,8 @@ def test_an_open_column_list_of_a_new_column_stays_through_tab_and_step(tmp_path
         page.locator('#ins [data-f="new"]').click()
         page.locator('#ins [data-f="form:col"]').click()
         search.fill("amo")
-        page.locator('#ins [data-b]:not([data-b="cfg"])').first.click()
-        expect(search).to_have_count(0)
-        open_step(page, "tid")
+        # The result's own tab leaves the settings and their open list as they are.
+        page.locator('#ins [data-b="main"]').click()
         expect(search).to_have_value("amo")
         open_step(page, "orders", leave=True)
         open_step(page, "tid")
@@ -125,7 +123,7 @@ def test_every_step_waits_from_the_press_of_run(tmp_path, browser, lang):
     with editor(tmp_path, browser, lang) as page:
         page.click("#go")
         done = page.locator("#cv .n.ok")
-        expect(done).to_have_count(2)
+        expect(done).to_have_count(2, timeout=20000)  # a run of the server
         page.wait_for_load_state("networkidle")
         held = []
         page.route("**/run", lambda route: held.append(route))
@@ -134,5 +132,5 @@ def test_every_step_waits_from_the_press_of_run(tmp_path, browser, lang):
         expect(page.locator("#cv .n.waiting")).to_have_count(2)
         expect(done).to_have_count(0)
         held[0].continue_()
-        expect(done).to_have_count(2)
+        expect(done).to_have_count(2, timeout=20000)  # a run of the server
         expect(page.locator("#cv .n.waiting")).to_have_count(0)

@@ -106,7 +106,6 @@ def test_the_documents_of_a_table(tmp_path, browser, lang, width):  # noqa: F811
         picture(page, f"{lang}-{width}-previewed-step")
 
         page.locator(".n", has_text="docs").first.click()
-        page.locator('[data-b="cfg"]').click()
         switch = page.locator("#docSkip")
         assert switch.is_checked()
         switch.scroll_into_view_if_needed()

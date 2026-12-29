@@ -55,6 +55,16 @@ export interface CanvasActions {
   next: (key: string, x: number, y: number, opener: Element, at?: [number, number]) => void;
   /** The menu of the steps which may stand on a line. */
   between: (index: number, x: number, y: number, opener: Element) => void;
+  /** Lay all steps out anew. */
+  tidy: () => void;
+  /** A step of the bar, pressed: it goes where the band's add button puts it. */
+  addKind: (kind: string, button: HTMLElement) => void;
+  /** A step of the bar, dragged onto the canvas: at a place, and into a line if it was let go on one. */
+  drop: (kind: string, at: { x: number; y: number }, line: number | null) => void;
+  /** Whether a step of this kind may stand on a line. */
+  fits: (kind: string, line: number) => boolean;
+  /** The short name of a kind of step. */
+  kindName: (kind: string) => string;
   /** A band's add button. `left` is where the new step goes, `button` is focused again. */
   addInBand: (band: Band, left: () => number, button: HTMLElement) => void;
   /** The canvas moved under an open menu. */

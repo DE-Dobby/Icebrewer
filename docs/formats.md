@@ -19,9 +19,12 @@ collect:
 
 Use `uv tool install "icebrewer[avro,s3]"` for both optional readers, or choose one extra. ORC uses PyArrow. Avro uses fastavro and the writer schema for records, arrays, maps, enums, fixed, nullable fields, decimals up to 38 digits, UUIDs, dates, times of day and timestamps. Unions with multiple non-null types are rejected. Blocks may be uncompressed or compressed with deflate, snappy, zstandard, bzip2 or xz. A snappy block whose checksum does not match stops the load.
 
+`unreadable: skip` leaves out [documents](vectors.md) which cannot be read. On a
+CSV, JSON, Parquet, ORC or Avro file it does nothing, and the run says so.
+
 CSV, JSON and JSONL accept `.gz`, `.zst`, `.bz2` or `.xz`. A damaged frame, missing trailer or checksum failure stops the load. A valid stream with no checksum cannot reveal every byte change. Empty CSV files have no schema. Header-only CSVs can share a glob with data files. A header alone cannot determine new Iceberg column types. With `only_new`, a new file with only a header adds no rows once earlier files have loaded.
 
-CSV defaults to UTF-8 (BOM accepted), comma and a header row. Set `delimiter: "\t"` for a tab or supply another single ASCII delimiter. Set `header: false` for generated names `f0`, `f1`, etc. Use a Python text encoding such as `cp949` or `euc-kr`. Invalid bytes fail with their zero-based offset in the uncompressed file. The editor shows these options only for CSV paths.
+CSV defaults to UTF-8 (BOM accepted), comma and a header row. Set `delimiter: "\t"` for a tab or supply another single ASCII delimiter. Set `header: false` for generated names `f0`, `f1`, etc., or [name the columns](#titles-above-the-header) when titles stand above the header. Use a Python text encoding such as `cp949` or `euc-kr`. Invalid bytes fail with their zero-based offset in the uncompressed file. The editor shows these options only for CSV paths.
 
 In text columns, the middle field of `a,,b` is NULL and the middle field of `a,"",b` is an empty string. `NA`, `NULL`, `null`, `N/A` and `nan` stay literal text. Numeric, date and boolean columns keep their usual missing-value rules. A column of only unquoted empty fields has no inferred type. In a single-column CSV, each blank data line counts as one missing value, including the first line with `header: false`. Blank lines before a header and blank lines in multi-column files are skipped. A line of delimiters still counts as a row. NULL fails `not_null` and upsert key checks and never matches another NULL in a join.
 
@@ -33,14 +36,43 @@ CSV and TSV readers check all rows and all selected parts for identifiers, inclu
 
 Append still writes every row. If file bytes match a previous append to the same table, the CLI warns on stderr and continues without prompting. The check uses SHA-256 receipts on the current snapshot chain back to the last overwrite. Older snapshots without receipts cannot trigger the warning. Use `only_new: true` to skip previously processed files.
 
+### Titles above the header
+
+Name the columns when title lines stand above the header, or when a later file must not change them unnoticed.
+
+```yaml
+collect:
+  sales:
+    path: sales/sales_*.csv
+    header: [order_id, item, amount]
+    only_new: true
+```
+
+The first row with all of these names is the header, and the lines above it are skipped. It has to stand in the first 100 lines. Delimiter, encoding and quotes are read as in any other CSV. Columns go by name, so each file may have other title lines and another column order.
+
+- A new column is read too, and the run and Preview say so. In a pattern, files without it have NULL. An existing table does not get the column: it is left out of the load, with a note.
+- When a name is missing, or no row has the names, the run stops and says which. The tables stay as they were.
+- With `save_raw`, another list of names goes on with the same raw table. Columns which the raw table lacks are added to it, and it keeps the earlier ones.
+
+In the editor, **Header** below the path shows the first lines of one file, the last by name or the one on which the run stopped. Choose the header line there. A file on S3 is read only after **Change**. When a run stopped because a name changed, **Read with the changed header** keeps the new names. Rename the column in a [Tidy columns](guide.md#tidy-columns) step to load it into the old table column.
+
+Two header lines, total lines at the end, and titles above a file without a header are not supported.
+
 ## Exact values and keys
 
-Files of one pattern combine as their rows would read in one file. Integers and floats widen, decimal places align, timestamps take the finest unit, a date fits beside a timestamp without a time zone, fields of nested objects are put together, and a column with only missing values takes the type of the others. No value changes: numbers and text do not mix, and an integer which a float cannot hold exactly stops the load. Every file needs the same columns in the same order; in JSON and JSONL the order is free.
+Files of one pattern combine as their rows would read in one file. Integers and floats widen, decimal places align, timestamps take the finest unit, a date fits beside a timestamp without a time zone, fields of nested objects are put together, and a column with only missing values takes the type of the others. No value changes: numbers and text do not mix, and an integer which a float cannot hold exactly stops the load. Every file needs the same columns in the same order; in JSON and JSONL, and in a CSV with a [named header](#titles-above-the-header), the order is free.
 
 When reading several CSV or TSV files, Icebrewer aligns decimal scales after identifying text IDs across all parts. Timestamps with milliseconds or microseconds load exactly. If a timestamp has nonzero digits beyond microseconds, reduce its precision explicitly or read the column as text. Times of day load as `time`, also in microseconds. In Parquet, Avro, ORC and database results, nanoseconds and INT96 times load as microseconds when nothing is lost; otherwise cut them in a SQL step with `date_trunc('microsecond', ...)` or write the source with microseconds.
 
 CSV types are guesses. As keys, `true` and `TRUE`, `1.0` and `1e0`, and timestamps for the same instant can compare equal. To preserve spelling, set `types: {id: text}` when importing, including after a CSV export. A missing text field is NULL and a quoted empty field is an empty string. Close quoted fields and double any quotes inside them. Give every header a name. For a header-only file, declare all column types.
 
 Ordinary fractional numbers such as `0.1` use floating point. For money, set `types: {amount: decimal}`. The reader infers the scale and stops if the column needs more than 38 digits. The first file decides the decimals of a new table: when it holds only `2`, the column is `decimal(38,0)` and `2.5` does not fit the next day. To fix the decimals beforehand, also set `columns: {amount: {type: "decimal(18,2)"}}` on the table step which creates the table. Inferred precision-sensitive CSV and JSON numbers use decimal when possible and text otherwise.
+
+A `.json` file on one line which is one object holding a list, such as
+`{"data": [...], "page": 1}`, is read as one row, and the run says so. An SQL
+step gives one row for each item: `SELECT unnest(data) AS item FROM orders`.
+The same
+object spread over several lines is not read: the run stops and names the list.
+Write it on one line, or save the list itself as the file.
 
 A JSON or JSONL batch must contain at least one named field. Empty objects in a mixed batch keep their rows. JSONL export writes non-finite floats as `"nan"`, `"inf"` and `"-inf"`. Alongside JSON numbers in the same field these read back as floats. A field with only strings stays text. Use Parquet for typed round trips.

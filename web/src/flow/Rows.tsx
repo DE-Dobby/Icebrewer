@@ -1,4 +1,5 @@
 // The rows of one step and view, as the calculation kept them.
+import { Empty, figure } from "../core/figure";
 import { useEffect, useState } from "react";
 import { ruleLabel } from "../core/checks";
 import { fill, t } from "../core/i18n";
@@ -48,10 +49,10 @@ export function Rows({ step, view, name }: { step: string; view: string; name: s
               {marks ? <td><span className="pvMark">{said[marks[i]]?.() ?? ruleLabel(marks[i])}</span>{wide && was?.[i] ? <small> {Object.keys(was[i]!).map((j) => got.columns[+j].name).join(", ")}</small> : null}</td> : null}
               {row.map((v, j) => {
                 const before = was?.[i], changed = !!before && j in before;
-                const now = v === null ? <span className="none">{t("flowEmpty")}</span> : v;
+                const now = v === null ? <Empty /> : numeric(got.columns[j].type) ? figure(got.columns[j].name, v) : v;
                 return (
                   <td key={j} className={[numeric(got.columns[j].type) ? "r" : "", changed ? "changed" : "", v === null ? "empty" : ""].filter(Boolean).join(" ") || undefined} title={v !== null && v.length > 40 ? v : undefined}>
-                    {changed ? <><s>{before[j] ?? t("flowEmpty")}</s> <b>{now}</b></> : now}
+                    {changed ? <><s>{before[j] == null ? <Empty /> : numeric(got.columns[j].type) ? figure(got.columns[j].name, before[j]) : before[j]}</s> <b>{now}</b></> : now}
                   </td>
                 );
               })}

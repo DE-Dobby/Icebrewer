@@ -1,6 +1,7 @@
 """The connections page: what the form does beyond the server's answers."""
 
 import pytest
+from editor_core import add_step
 from test_editor_menus import browser, editor  # noqa: F401
 
 from icebrewer import i18n
@@ -23,6 +24,26 @@ def test_the_tls_warning_returns_in_a_form_opened_again(tmp_path, browser):  # n
             page.uncheck("#tls")
             expect(page.locator("#warning")).to_be_visible()
             page.click("#cancel")
+
+
+@pytest.mark.parametrize("where", ["page", "step"])
+def test_an_empty_form_is_refused_at_the_address_alone(tmp_path, browser, where):  # noqa: F811
+    from playwright.sync_api import expect
+
+    with editor(tmp_path, browser, "en") as page:
+        said = []
+        page.on("console", lambda m: m.type == "error" and said.append(m.text))
+        if where == "page":
+            connections(page)
+            page.click("#open")
+        else:
+            add_step(page, "db")
+            page.locator('#ins [data-c="0"]').select_option("+")
+        # A box which is not on the screen is not asked for.
+        page.click("#form #save")
+        expect(page.locator("#address")).to_be_focused()
+        page.wait_for_timeout(500)
+        assert not said
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -64,10 +85,13 @@ def test_a_pasted_address_fills_the_form(tmp_path, browser, lang):  # noqa: F811
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_a_late_memory_limit_is_not_the_one_shown(tmp_path, browser, lang):  # noqa: F811
-    def reply(limit):
+    def reply(gigabytes):
+        size = gigabytes << 30
+        preset = {"memory": size, "jobs": 1}
         return {
-            "limit_bytes": limit, "saved": "auto", "source": "file",
-            "total_bytes": 16e9, "saved_bytes": limit, "revision": "r",
+            "choice": "light", "chosen": True, "memory": size, "at_once": 1,
+            "total": 16 << 30, "contained": False, "largest": None,
+            "presets": {"light": preset, "normal": preset, "much": preset},
         }  # fmt: skip
 
     held = []
@@ -75,17 +99,17 @@ def test_a_late_memory_limit_is_not_the_one_shown(tmp_path, browser, lang):  # n
     def memory(route):
         if not held:
             return held.append(route)
-        route.fulfill(json=reply(4e9))
+        route.fulfill(json=reply(4))
 
     with editor(tmp_path, browser, lang) as page:
-        page.route("**/memory", memory)
+        page.route("**/budget", memory)
         connections(page)
         page.click("#setMemory")
         page.click("#closeMemory")
-        shown = page.locator("#setMemory").filter(has_text="4.00 GB")
+        shown = page.locator("#setMemory").filter(has_text="4GB")
         shown.wait_for()
         with page.expect_event("requestfinished", lambda r: r == held[0].request):
-            held[0].fulfill(json=reply(8e9))
+            held[0].fulfill(json=reply(8))
         page.evaluate(
             "new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))"
         )

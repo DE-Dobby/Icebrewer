@@ -77,8 +77,10 @@ def test_an_os_error_as_arrow_writes_it(lang, message, key):
         f"serve.qa.t1 (line 4): {message}", lang, {"qa.t1": "Sales"}
     )
     assert editor == f"Sales: {said}"
-    # History keeps no more of it than of any other failed write.
-    assert jobs.history_error({}, f"qa.t1: {message}", None) == "Step failed"
+    # History keeps what is wrong, not the path under the project.
+    kept = jobs.history_error({}, message, None)
+    assert kept.startswith(("Permission denied", "The disk is full"))
+    assert "/" not in kept
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])

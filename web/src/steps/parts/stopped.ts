@@ -1,6 +1,6 @@
 // A run which stopped on a chosen part: which file, which part, choose again.
 import { editorRead } from "../../core/server";
-import { redraw, selectStep, state } from "../../core/store";
+import { redraw, selectStep, use, state } from "../../core/store";
 import type { Stopped } from "./Section";
 
 export const run: { stopped: Stopped | null } = { stopped: null };
@@ -12,7 +12,8 @@ function stop(found: Stopped | null, show = true) {
   // Its error may name another step than the one which reads the file.
   if (!key || !show) return redraw();
   state.es = null;
-  selectStep(key, true);
+  selectStep(key);
+  use();
   // Low windows show little of a panel: bring the box into sight.
   requestAnimationFrame(() => document.querySelector(".ptStop")?.scrollIntoView({ block: "center" }));
 }

@@ -12,7 +12,7 @@ import pytest
 from icebrewer import i18n, jobs, server
 from icebrewer.state import Changed
 from editor_core import (  # noqa: F401  (browser is a fixture)
-    browser, editor, refocus, saved,
+    browser, editor, refocus, saved, stop,
 )
 
 JOB = """name: good job
@@ -121,7 +121,6 @@ def test_a_draft_of_a_linked_file_which_went_can_be_kept(tmp_path, browser):  # 
     with editor(tmp_path, browser, "en") as page:
         page.goto(page.url.split("?")[0].rstrip("/") + "/?file=other.yaml")
         page.locator(".n[data-k=orders]").click()
-        page.click('[data-b="cfg"]')
         with page.expect_response("**/draft_put"):
             page.fill("#nm", "Kept name")
             page.locator("#nm").blur()
@@ -147,16 +146,15 @@ def ui(root, file, lang, browser):  # noqa: F811
         stdout=subprocess.PIPE,
         text=True,
     )
-    context = browser.new_context()
+    context = None
     try:
+        context = browser.new_context()
         page = context.new_page()
         page.set_default_timeout(20000)
         page.goto(proc.stdout.readline().strip())
         yield page
     finally:
-        context.close()
-        proc.terminate()
-        proc.wait()
+        stop(proc, context)
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])

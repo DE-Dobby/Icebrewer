@@ -1,0 +1,28 @@
+/* The header box of a CSV file step. */
+#csvHeader{border-top:1px solid var(--ln);border-bottom:1px solid var(--ln);padding:12px 0;margin-top:-8px;min-width:0}
+#csvHeader .hdTop{display:flex;gap:10px;align-items:baseline}
+#csvHeader .hdTop b{font-weight:600}
+#csvHeader .hdTop span{flex:1;min-width:0;color:var(--mu)}
+#csvHeader .hdFile{margin:8px 0 5px;font-size:12.5px;color:var(--mu);overflow-wrap:anywhere;word-break:keep-all}
+#csvHeader .hdLines{border:1px solid #e4dfdc;border-radius:8px;padding:3px;max-height:232px;overflow:auto}
+#csvHeader .hdLines button{display:grid;grid-template-columns:minmax(14px,auto) minmax(0,1fr) auto;gap:8px;align-items:center;width:100%;text-align:left;border:0;border-radius:6px;background:none;padding:4px 7px;font:12.5px/1.5 var(--font-mono,ui-monospace,monospace);color:var(--tx)}
+#csvHeader .hdLines button:hover{background:#f7f1ed}
+#csvHeader .hdLines i{font-style:normal;color:var(--mu);text-align:right}
+#csvHeader .hdLines span{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+#csvHeader .hdLines em{font-style:normal;font-weight:500;font-size:12px;font-family:var(--sans)}
+#csvHeader .hdLines .head{background:#fff0e0;font-weight:600}
+#csvHeader .hdLines .head em{color:#8a4b00}
+#csvHeader .hdLines .above{color:var(--mu)}
+#csvHeader .hdNone{display:flex;gap:7px;align-items:center;margin-top:9px;cursor:pointer}
+#csvHeader .hdNone input{margin:0;width:15px;height:15px;accent-color:var(--o)}
+#csvHeader .hdNames{margin-top:10px;display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+#csvHeader .hdNames span{background:#f5f0ed;border-radius:6px;padding:2px 8px;font-size:12.5px;overflow-wrap:anywhere;min-width:0}
+#csvHeader .hdNames small{color:var(--mu);font-size:12.5px;margin-right:2px}
+#csvHeader>.mu{display:block;margin-top:8px;font-size:12.5px}
+#csvHeader .hdNote{border-radius:8px;padding:9px 11px;margin-top:10px;background:#eaf5ee;color:#174f2d;overflow-wrap:anywhere}
+#csvHeader .hdNote.bad{background:#fdeef2;color:#7c0d2c}
+#csvHeader .hdNote:first-child{margin:0 0 10px}
+#csvHeader .hdNote b{font-weight:600}
+#csvHeader .hdNote button{margin-top:8px;font-size:13px}
+/* The box says the same, with what to do about it. */
+#ins:has(#csvHeader [data-stopped]) p.error{display:none}

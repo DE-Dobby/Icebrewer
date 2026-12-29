@@ -5,7 +5,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .state import sqlite_store, state_path, utf8_text
-from . import chosen, engine, files
+from . import engine, files
 from .schema import check_schema
 from .pipeline import compile_graph, parse, require
 
@@ -44,7 +44,7 @@ def signature(step, base):
     return spec
 
 
-def replay(baseline, original, steps, key, data, base, cat, sample=None):
+def replay(baseline, original, steps, key, data, base, cat, sample=None, home=None):
     doc, folder = baseline
     previous = doc["steps"]
     order = engine.order(previous)
@@ -104,20 +104,10 @@ def replay(baseline, original, steps, key, data, base, cat, sample=None):
                     values[k] = files.read(step, base, engine.read_file, sample, {})
             case "load" | "check":
                 values[k] = values[deps[0]]
-            case "split":
-                from .documents import split
-
-                values[k] = split(
-                    values[deps[0]],
-                    dict(s, _parts=chosen.of_step(previous, k)),
-                    base,
-                )
-            case "embed":
-                from .vectors import embed
-
-                values[k] = embed(values[deps[0]], previous, k, cat, {}, True)
             case _:
-                values[k] = engine.transform(s, {d: values[d] for d in deps}, {})
+                values[k] = engine.calculate(
+                    k, s, previous, values, {}, base, cat, validate=True, home=home
+                )
     return values[load]
 
 

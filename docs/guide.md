@@ -1,6 +1,6 @@
 # Icebrewer guide
 
-[Korean](guide.ko.md) · [ETL and ELT](elt.md) · [Export tables](export.md) · [Connections](connections.md) · [Docker](docker.md) · [Maintenance](maintenance.md)
+[Korean](guide.ko.md) · [ETL and ELT](elt.md) · [Export tables](export.md) · [Connections](connections.md) · [Docker](docker.md) · [Maintenance](maintenance.md) · [Running every day](operations.md) · [Table care](care.md) · [Change history](changes.md)
 
 Icebrewer is a local visual editor and command-line runner for Apache Iceberg.
 Read files or Iceberg snapshots, transform rows with DataFusion, and publish
@@ -91,9 +91,19 @@ icebrewer ui
 ```
 
 The second job declares `after: [raw]`. A job runs once when every parent
-has succeeded in this chain. Immediately before each pending job starts, Icebrewer reads its current registration. It uses the latest definition and skips a deleted job or one whose prerequisites no longer match the chain. A failure stops the chain. The report names the jobs which did not run and, where
-Resume of the failed job does not reach them all, the commands which do. Use `run raw --only`
-to skip downstream jobs. The exit status is nonzero on failure. File runs
+has succeeded in this chain. A job which also waits for a job outside the chain
+does not run, and the run says what it waits for. `list` shows under **Runs next**
+only what a run of that job starts. Parents which each start on their own never
+meet in one chain, so `apply` warns: give them a common job to wait for. Immediately before each pending job starts, Icebrewer reads its current registration. It uses the latest definition and skips a deleted job or one whose prerequisites no longer match the chain. A failed job holds back only the jobs which need it; the others go on. Each held
+job gets a **Not run** entry in its history which names the failed job, the job
+list shows that instead of its last success, and the report gives the commands
+for those which Resume of the failed job does not reach. `--stop-on-failure`
+ends the run at the first failure instead. To keep a job from loading after
+another has failed, list that job in its `after`. Use `run raw --only`
+to skip downstream jobs. A run of the file path, `run examples/raw.yaml`, leaves
+them out too and names the command which includes them. `list` shows registered
+jobs only: `logs raw` shows the runs of a file which was run by path and not
+applied, under its file name without `.yaml`. The exit status is nonzero on failure. File runs
 work without registration. `apply --name ID` overrides the file stem. IDs
 use ASCII letters, digits, underscores or hyphens and start with a letter or
 underscore. A file whose name is no such ID, such as `매출.yaml`, gets a
@@ -106,13 +116,13 @@ unregisters a job without deleting data. Remove dependents first.
 During a run, the job list, editor and `logs raw RUN_ID` show the current
 step. The bar counts completed steps. A long join can leave it in the same
 place for a while. If your edits differ from the running version, follow
-the current step in the side panel. The editor keeps your edits and leaves counts
+the current step in the panel on the right. The editor keeps your edits and leaves counts
 off the graph. A stopped process appears as interrupted on the next refresh.
 
 If a job is already running, the editor and **Jobs** show its live progress
-without queuing another run. A different job may wait for the editor server
-to finish another operation. The CLI waits for the same job to finish, then
-starts a separate run. It prints a waiting notice to stderr so `--json` stays
+without queuing another run. Other jobs [wait for their turn](#waiting-for-a-turn)
+and run as separate processes, so the editor stays usable. The CLI waits for the same job to finish, then
+starts a separate run. It prints its place to stderr so `--json` stays
 clean. With append, separate runs can load the same rows again.
 
 Install Icebrewer separately on each Airflow worker with `uv tool install icebrewer`.
@@ -141,6 +151,8 @@ binds to 127.0.0.1. Use one browser tab and trusted pipelines.
   each with the latest run first, then the rest by name. A row stays where it is while the pointer or keyboard
   focus is on it. Filter with **All**, **Needs attention**, **Running** or **OK**,
   or search job, file and table names.
+- **Flow** draws each job's steps as small icons in their order. A running job
+  offers **Show**, which opens its run, and **Stop**.
 - **Rows in table** is what the last successful load recorded in run history.
   It is not read from the catalog when the page opens, so changes made outside
   Icebrewer runs, such as a restore or another writer, appear after the next run.
@@ -148,35 +160,97 @@ binds to 127.0.0.1. Use one browser tab and trusted pipelines.
 - **Last run** shows when the job last ran, how long it took and, for a job with a
   [run date](#run-date), which day it loaded.
 - **Last 7 runs** shows each result by shape and colour. Point at a mark for its
-  time and duration, or select it to open that run. With the keyboard, Tab to
-  the newest mark and use the arrow keys. Narrow windows hide the last 7 runs,
+  time and duration, or select it to open that run in **History**. With the keyboard, Tab to
+  the newest mark and use the arrow keys. Narrow windows hide **Flow**, then the last 7 runs,
   then the duration, then the target tables.
+- **Run all** runs every registered job in the order of `after`, once you
+  confirm. When a failed job holds others back, a line above the list names it
+  and offers **Resume**.
+- **History** on the left rail shows seven days at a time, with how many runs
+  each had and how many need a look. Arrows go to earlier weeks, and a filter
+  keeps one job. A day is the day on which a run ran, in the time zone of the
+  screen; a run's [run date](#run-date) is shown inside it. Open a run for where
+  and why it stopped, the job as it was then with row counts, the result of each
+  table and, for a run of several jobs, each of them. Where the job file of that
+  time was not kept, or the job has changed since, the page says so. A reason about columns names at most
+  five and counts the rest, such as `(+3)`. **Stop** ends
+  a run which is still going. History
+  holds counts, never rows of data.
+
+  ![Run history: seven days with their runs, and the runs of today](media/runs.png)
+
+- **Tables** on the left rail lists the tables of the project. Open one for the
+  job which loads it, its first rows, its snapshots with **Go back**, its
+  **Column trace**, its checks and [table care](care.md). **Load now** runs
+  that job with the same questions as the job list; where several jobs load the
+  table, choose one.
+
+  ![A table: how it is made, its snapshots, care and first rows](media/tables.png)
+
+- The bar on the left of every page leads to **Jobs**, **Tables**, **History**
+  and **Connections**. In a narrow window it lies along the top.
 - YAML files in the project folder that are not registered appear as
-  **Not run yet**. **Run** registers the file and runs it. To register without
-  loading a table, open **⋯** and choose **Register without running**. The list
+  **Not run yet**. **Run** runs the file and registers it once it succeeds. To
+  register without loading a table, open **⋯** and choose **Register without
+  running**. One whose `after` job waits or runs for the first time starts once that
+  job has succeeded, and fails if it does not. The list
   shows up to 30 such files; search to find others. A job that exists only as a
   draft appears as **Not saved**.
-- Each card shows the step name and an icon for its type.
-  A bear marks each running step. A check means the step finished and a coffee
-  ice cube marks a loaded table. Select a step for exact row counts.
-- A large job also opens as named cards, with **Find a step** above them.
-  Choose a match or press Enter to go to it. **View as icons** shows one icon per
-  step, and **View as cards** goes back. Among the icons, select a step or a cube,
-  or read **Waiting for** to see the inputs a join or union still needs. Escape
-  returns to the icons, with the step selected, if you searched from there.
+- The graph of a job reads from left to right: sources, then transforms, then
+  tables. Each step is a sign for its kind with its name below it: a bean
+  collects, a dripper transforms and an ice cube loads. A bear marks a running
+  step and a cross a failed one. Select a step: its settings open on the right
+  and its result below the graph, where you can also fold it away. Selecting a
+  step changes nothing. What is read from a database, S3 or the server of the
+  tables, such as a list of columns, is read once you turn to its settings.
+- **Flow** and **Flow + YAML**, beside the job's name, choose what is shown.
+  The second puts the YAML of the job between the graph and the settings, as
+  **Save job** would write it now, unsaved changes included. It is read only,
+  follows every edit and marks the lines of the selected step. **Copy** copies
+  it. A password or another secret value reads `[redacted]` while the rest of its
+  line stays; a note under the YAML says how many values are hidden, and a copy
+  hides them too. A job file is meant to hold only the names of settings. The browser remembers the choice.
+
+  ![The graph beside the job's YAML, with the lines of the selected step marked](media/flow.png)
+
+- **Find a step** stands above the graph. Choose a match or press Enter to go
+  to it. In a large job **View as icons** shows one icon per step, and **View as
+  cards** goes back. Among the icons, read **Waiting for** to see the inputs a
+  join or union still needs. Escape returns to the icons, with the step
+  selected, if you searched from there. While part of a job is off the screen, a
+  small map shows where you are; press or drag it to move.
 - If a step fails, choose **Fix** to edit it. A blocked step depends on a failed
   input. Check how many tables loaded before retrying. When available, **Resume**
   keeps the run ID and skips work already done. **Run from the start** creates
   a new run and can append the same rows again.
-- The gear opens connections, save location, memory and language settings.
-  In **Settings**, leave **Parallel steps** on **Auto** or set a maximum.
-  Use **•••** for **Run history** and **Arrange**.
-- The **+** below a card, on a line and on a band puts the new step between two
-  steps: configure it and choose **Finish step**. The table after it keeps its load
-  mode, key and checks. If several steps come next, choose the one under
-  **Where it goes** in the settings, which can also make the step a branch. Drag from
-  the **+** of a card to another card, or near its input, to connect them.
-- Select a line to highlight it, then remove it with the **✕** beside it or
+- The gear at the bottom of the left bar opens connections and the save
+  location, the memory limit and the language. In **Settings**, leave
+  **Parallel steps** on **Auto** or set a maximum. **History** stands on the
+  left bar; **•••** at the top has it too, with **Arrange**.
+- A job opens on its whole graph. The settings column appears when you select a
+  step. After a preview or a run, a step which changed the rows or the columns of
+  its first input says so under its name, such as **−138** or **+1 column**.
+  Nothing is said where the counts are not known.
+- **Files and tables**, above the graph at the left, lists the data files of the
+  job's folder and the tables of the catalog, with a search. Press one, or drag
+  it onto the graph, to add it as a source step. Hidden files, links and anything
+  outside the folder are not listed, and a large folder or catalog is shown in
+  parts.
+- Add a step from the bar below the graph: press it, or drag it onto the graph.
+  Dragged onto a line, it goes between the two steps (**Drop to put it here**).
+  The **•••** buttons in that bar list every kind of step. The **+** at the
+  right of a step, shown when you point at it, and the **+** on a line add a
+  step there as well. A step put between two steps keeps the load mode, key and
+  checks of the table after it: configure it and choose **Finish step**. If
+  several steps come next, choose the one under **Where it goes** in the
+  settings, which can also make the step a branch. Drag from the **+** of a step
+  to another step to connect them.
+  A SQL step reads its inputs by name, so putting a step before it or taking one
+  out changes the name in its SQL, in the same undo. Where the word could mean
+  something else there, such as a column of the same name, the SQL stays as it
+  is, the step says which name to write and **Run** waits for it. A Python step
+  takes its inputs in order, so its code needs no change.
+- Select a line to highlight it, then remove it with the **✕** on it or
   Delete. A line which cannot be made says why in red. Removing a step with one
   input connects the steps around it, and the note at the bottom offers **Undo**.
   A join remembers which side lost its input, so connecting it again keeps left
@@ -206,6 +280,11 @@ binds to 127.0.0.1. Use one browser tab and trusted pipelines.
   Icebrewer keeps damaged or incompatible drafts in separate `.aside` files when possible.
   If it cannot read the file, it leaves it in place and retries when idle.
   Use **Save job** to keep your changes while the warning is visible.
+- A job has one draft. When two tabs or browsers edit it, or the file is changed
+  outside the editor, the page says so, by whom where it can tell, and keeps your
+  changes. **Save job** then shows how yours differs: load the other version,
+  save yours over it, or save yours as another job. A saved copy loads into the
+  same tables until you change them.
 - Use Cmd/Ctrl+S for **Save job**, Cmd/Ctrl+Z to undo a graph edit and Shift+Cmd/Ctrl+Z
   to redo it. Text fields have their own undo. After a language change,
   undo once outside a text field to return to the saved graph.
@@ -213,12 +292,14 @@ binds to 127.0.0.1. Use one browser tab and trusted pipelines.
   The editor checks the files again on confirmation. Inputs can still change
   between that check and the load.
 - Select a step to inspect its row count, up to ten preview rows and any
-  error. Under **Settings**, edit the display name and parameters. The input
+  error. Edit the display name and parameters on the right. The input
   IDs shown there are the relation names to use in SQL.
-- Select **Delete** to delete a node or **Disconnect** to remove a selected edge.
-  Use **Arrange** to lay out the graph. At the bottom right, **−** zooms out,
-  **+** zooms in and **Fit** brings the whole graph into view.
+- Select **Delete** to delete a step or **Disconnect** to remove a selected line.
+  At the top right of the graph, **Arrange** lays it out, **−** zooms out, **+**
+  zooms in and **Fit** brings the whole graph into view.
 - **Save job** and `icebrewer apply` register a validated definition immediately.
+  `icebrewer apply` and **Register without running** calculate the data to
+  validate it, so they [wait for their turn](#waiting-for-a-turn) as a run does.
   **Run** and **Run transforms only** first save the YAML file. They replace
   an existing registered definition only after the job and its downstream
   jobs succeed. The editor preserves comments and stores positions in
@@ -230,21 +311,23 @@ binds to 127.0.0.1. Use one browser tab and trusted pipelines.
   and run it directly from that window.
 
 If an edited run fails or is interrupted, **Jobs** and `list` show **File changed**.
-Timers calling `icebrewer run JOB_ID` still use the previous definition. Tables
+Timers calling `icebrewer run JOB_ID` still use the previous definition, and
+`run` warns when a file of the chain differs from what was applied. Tables
 already published stay published. Each job keeps its own result in history,
 so a parent can show success even if its child failed. A new job has no
 previous definition, so its first run registers it even if execution fails.
 
 The CLI and editor default to English. An explicit `--lang en|ko` takes
 precedence over `ICEBREWER_LANG`. Start with `icebrewer ui --lang ko` for
-Korean on a first visit. Choose the gear and **Language** to switch without discarding
+Korean on a first visit. In the editor, choose the gear and **Language** to switch without discarding
 edits. The browser remembers that choice for a year across the editor and
 job list, overriding the startup language.
 Command names, YAML keys, JSON fields and user content stay unchanged.
 
 ### Transform steps
 
-**+** on the **Transform** band offers eight steps. Each one is also plain YAML.
+The bar below the graph holds the transform steps, and **•••** beside them
+lists all of them. Each one is also plain YAML.
 
 | Step | What it does |
 | --- | --- |
@@ -256,9 +339,10 @@ Command names, YAML keys, JSON fields and user content stay unchanged.
 | [Union](#union) | Stack the rows of two or more inputs. |
 | [Aggregate](#aggregate) | Count, sum and average by group. |
 | SQL | Write a query over one or more inputs. |
+| [Python](python.md) | Make a table with your own function in a file of the project. |
 
-**Split text** and **Vectorise** appear below them for [document search](vectors.md),
-which is experimental.
+**Split text** and **Vectorise** are in the **•••** list too, for
+[document search](vectors.md), which is experimental.
 
 ### Setting up a table step
 
@@ -298,7 +382,7 @@ The editor writes only what you change. See
 
 ### Filter rows without writing SQL
 
-Select a Filter step and open **Settings**. Each row is a column, a comparison
+Select a Filter step. In its settings on the right, each row is a column, a comparison
 and a value. Add or remove rows and choose **All** or **Any** of them. The
 comparisons follow the column: numbers, dates, text or yes/no. **one of** and
 **none of** list the input's values with their row counts. The first 200 show,
@@ -334,7 +418,7 @@ as written until you change it.
 
 ### Join
 
-Under **Settings**, choose one of four pictures: all rows of the first input,
+In a Join step's settings, choose one of four pictures: all rows of the first input,
 matches only, all rows of the second input, or everything. **Swap inputs**
 exchanges the two. Pick each key pair from the two column lists. When both
 inputs have a column with the same name and a matching type, a new Join starts
@@ -362,7 +446,7 @@ input to change.
 ### Tidy columns
 
 **Tidy columns** renames, retypes, leaves out and adds columns. Choose it
-under **Transform**. The table lists every incoming column with an example.
+in the step bar. The table lists every incoming column with an example.
 Untick a column to leave it out, edit its name, or pick a type. `decimal` also
 asks for precision and scale. Changed rows are marked and **↺** puts one back.
 A search box appears above ten columns. Up and Down move between names.
@@ -430,7 +514,8 @@ read only when you select **Count**.
 
 ## Finish a step and save the job
 
-**Finish step**, at the bottom of a step's settings, closes that step and never writes a file.
+**Finish step** appears at the bottom of a step's settings once there is something
+to finish or to take back. It applies the step and never writes a file.
 **Save job**, at the top (Cmd/Ctrl+S), writes the YAML file, finishing the open step first.
 
 ![A new Join step showing the required fields that are still empty](media/guide-required.png)
@@ -443,13 +528,16 @@ read only when you select **Count**.
   Cmd/Ctrl+Enter is **Finish step**, except in an SQL step.
 - Moving elsewhere keeps a complete change and offers **Undo**. With something missing,
   choose **Keep editing**, **Leave unfinished** or **Discard changes**.
-- An unfinished card shows how many required values are left. **Run** and
+- An unfinished step shows how many required values are left. **Run** and
   **Save job** open the first one. **Preview** shows the steps which are ready, and
   **Fix** beside an unfinished one opens it.
 - Beside the job name, see how many steps changed since the file was written.
-  Those cards show **Changed**.
-- Leaving the editor with changes asks you to **Save job and leave**, **Leave as draft**
-  or **Keep editing**. Closing or reloading the tab asks only while the draft is not written yet.
+  Those steps show **Changed**.
+- Leaving the editor with changes asks you to **Keep editing**, **Leave without saving**,
+  **Keep draft and leave** or **Save job and leave**. **Leave without saving** drops what
+  was changed since the last save, with its draft and typed code, and leaves the files
+  as they are. A draft does not hold typed code: only **Save job and leave** keeps it. A draft which another tab wrote stays. Closing or reloading the tab asks
+  only while the draft is not written yet.
 
 ## Run date
 
@@ -457,7 +545,9 @@ A run date is the day a run works on. Use it to read one day's file or rows and
 to replace only that day in a table, so that running a day again does not
 duplicate it.
 
-Above the graph, select **Use a run date**. Choose **Today**, **Yesterday** or a
+At the top of the editor, next to **Change history**, select **Use a run date**;
+a job which has a run date shows it there with the day a run started now would
+use, as in **Run date 12-27 (Yesterday)**. Choose **Today**, **Yesterday** or a
 number of **Days ago** up to 366, and the time zone that decides when a day
 starts. The panel shows which date a run started now would use. **Save job**
 writes the rule into the job:
@@ -558,7 +648,9 @@ On the command line, give `run`, `verify` or `apply` a `--date`:
 icebrewer run daily.yaml --date 2026-03-10
 ```
 
-`--date` never changes the job. History, the jobs list, `--json` output and
+`--date` never changes the job. When no step of the job, or of a job which
+follows it, uses the run date, the run warns: the date is recorded and changes
+nothing that is read or loaded. History, the jobs list, `--json` output and
 notifications carry each run's date. A date goes along the `after` edges: a job
 with a `run_date` takes the date of the jobs it waits for. A job without
 `run_date` hands that date on. When the jobs waited for have none, or not the same
@@ -572,8 +664,41 @@ before and refuses `--date`. With [`only_new`](only-new.md), the job follows the
 files of that date's path.
 
 Turning the run date off while steps use it lists those steps and asks first.
-There are no parameters of your own, date ranges or hourly batches. To load
-several days, run once for each date.
+There are no parameters of your own or hourly batches.
+
+### Run several days
+
+To load days which are missing or wrong, give the first and the last:
+
+```sh
+icebrewer run daily.yaml --from 2026-03-01 --to 2026-03-07
+```
+
+In the editor and the jobs list, choose **Run several days** under the date of the
+run question.
+
+- The days run one at a time, oldest first. Each is a run of its own in History,
+  with the jobs which follow.
+- The first day which fails stops the range. Run the same range again, or choose
+  **Continue from …**: days which succeeded are skipped and the failed day is
+  resumed.
+- A day counts as done when its latest run here succeeded for every job of the
+  chain. `--again` runs those days too, for example after a rollback or after the
+  source was corrected.
+- A range is refused when a step of the chain appends, because a day which is run
+  again would add its rows twice. It is also refused for a job without
+  `run_date`, for a day in the future and for more than 92 days. A chain with a
+  source which [reads only changed rows](database.md#read-only-changed-rows) is
+  refused too: each day would read the changes since the last run.
+- While a day waits to be tried again, **Try again now** ends the wait.
+- **Stop** takes out every day which has not begun to write, also one which
+  waits for its turn or to be tried again. A day which is writing is finished.
+  A day stopped with only some of its tables loaded shows **Partly loaded** and
+  names what was loaded and what was not.
+- If the job file is changed while a range runs, the range stops before the
+  next day.
+- The pages show a range which the editor's server runs. After the server is
+  started again, run the range once more: the history says which days are left.
 
 ## Pipeline reference
 
@@ -620,6 +745,10 @@ compatible table of another source, set `only_new: false` and
 | `serve` | Iceberg target | The key is `namespace.table`. Specify `from` and `mode` of `create`, `append`, `overwrite`, [`upsert` with a key](upsert.md) or `replace_date` with a `date_column`. All five can initialize a missing table. |
 | `serve` | Optional `check` under a target | `unique`, `min_rows`, `not_null`, `values`, `range`, `exists_in` and `search`. See [row counts and checks](#row-counts-and-checks). The editor draws this as a node directly before the target. |
 
+When a source gains a column, the load stops. `new_columns: add` on the target
+adds it instead: see [new columns](reference.md#new-columns). A rollback does
+not remove an added column.
+
 A target can also rename, convert, require or skip columns, and set the
 partition, sort order and compression of a new table. See
 [columns and table options](reference.md#columns-and-table-options).
@@ -650,17 +779,28 @@ check:
   exists_in: {customer_id: sales.customers.customer_id}
 ```
 
-A list under `unique` defines one composite key. Ranges are inclusive with
+A list under `unique` defines one composite key.
+`exists_in` takes one column for each reference. Ranges are inclusive with
 open ends marked by null. A range takes a numeric, date or timestamp column.
 NaN fails a range. Allowed values, ranges and
 reference checks ignore nulls. A reference table is pinned for the run and
 cannot also be a target. Failures show counts for incoming and existing rows.
 
+### An input without rows
+
+**Replace everything** loads what it is given. When the input or a step leaves
+no rows, the table ends up empty and the run succeeds. A warning then names the
+table, the rows it had and the command which brings them back, as in
+`icebrewer rollback sales.orders SNAPSHOT_ID` (add `--root` where you ran with
+it). Preview, `verify`, the report of the run, `--json`, run history and
+[notifications](notify.md) all show it. To stop such a load instead, require
+rows with `check: {min_rows: 1}`.
+
 For sorted file globs and per-target incremental loads, see [Read only new files](only-new.md).
 
 ### Editing a check
 
-Select a check and open **Settings**. Each rule is one line in words with its
+Select a check. In its settings, each rule is one line in words with its
 own result: passed, or how many rows break it with an example. A broken rule
 stops the load and the target table stays as it was. Results come from the
 rows the engine reads from the step's input. For a large or remote input,
@@ -740,10 +880,47 @@ Arrow types separately. Matching nulls and NaNs compare equal. Optional
 `--tolerance 0.001` ignores absolute float differences up to that amount
 in comparisons only. Actual upsert accounting remains exact.
 
+## Run all jobs
+
+```sh
+icebrewer run --all              # every registered job, parents first
+icebrewer run --all --resume     # what the last such run has not finished
+```
+
+`run --all` runs every registered job under one run ID, parents first, one at a
+time. A job which failed holds back the jobs which need it, and only those.
+`--resume` resumes the failed jobs, which skip the tables already loaded, runs
+the jobs which were held back or never started, and leaves the rest alone. A job
+which has succeeded since, after the jobs it waits for did, is left alone too.
+A job with a newer failed run is not resumed: resume it by itself with
+`run JOB --resume`. Jobs registered after that run are not part of it. Starting
+`run --all` again instead of resuming loads every job again, so `append` tables
+get the same rows twice.
+
+`--date`, `--run-id`, `--parallel` (steps within a job), `--memory` and
+`--stop-on-failure` work as usual; `--all` takes no job name, `--only` or
+`--transform-only`. Where the jobs a job waits for have different run dates,
+choose one with `--date`, or nothing runs. A resume keeps the dates of its run.
+Only one `run --all` runs in a project at a time. Its hook receives one message,
+with `failed` and `not_run` listing the jobs.
+
+On **Jobs**, **Run all** does the same. In the editor, open the run from a job's
+history to see every job of that run, and choose **Resume** there. History keeps the earlier attempts of a resumed job.
+
+Each job of the run takes its own [turn](#waiting-for-a-turn), so `--all` takes
+no `--wait` or `--skip-if-waiting`. To end a run of all jobs which was started on
+a page or by a schedule, press **Stop the whole run** on its job which runs, on
+**Jobs**: every job of it ends, and `--resume` finishes it later. **Cancel** on a job of the run
+which still waits takes only that job out: the jobs which need it do not run, and
+the others go on. Ctrl+C ends a run started in a terminal.
+
 ## Resume a failed run
 
 Each table publishes as soon as its checks pass. A failure blocks only dependent steps.
-If another table loaded, the run ends as `partial` with a nonzero exit code and downstream jobs stay idle.
+If another table loaded, the run ends as `partial` with a nonzero exit code and the jobs which need this one stay idle.
+A database source with [`incremental`](database.md#read-only-changed-rows) is read again
+from its table's position on Resume.
+
 Fix the failed step and run `icebrewer run daily --resume` to finish the remaining tables under the same run ID.
 
 If an input changes while Icebrewer reads it, wait for the file to finish saving before retrying.
@@ -765,6 +942,7 @@ For unfinished tables, you can correct a file path, delimiter or column type, re
 For a wildcard path like `sales/*/orders.csv`, Resume checks the actual folder before the wildcard. It compares the rest of the pattern exactly. If any files overlap, it rechecks the whole earlier list.
 A recreated input table has a new identity even if its name is unchanged. Changing the snapshot won’t restore the original table. Check which targets loaded and run from the start. If another source owns a raw table, choose a different `save_raw` name.
 Starting a new run or changing the definition of an input to an already loaded table prevents resume.
+With `save_raw`, so does changing how a file is read: its header, delimiter, encoding, types or parts.
 Resume requires the same job file and source directory. For files inside the project, the path relative to the project must match. Local input fingerprints use the relative path and file contents. Mounting the same project elsewhere preserves these checks, but registrations and Iceberg metadata may still refer to absolute paths. Repeating the same Iceberg read or raw collection on Resume uses its pinned snapshot. An Iceberg table read before its first snapshot stays empty on resume.
 Database results and new embeddings can occupy up to 4 GiB per project under `.icebrewer/resume`.
 Set `ICEBREWER_KEEP_BYTES` to change this limit. Insufficient space disables resume while execution continues.
@@ -773,11 +951,58 @@ Rollback does not clear a run receipt. Start a fresh run to reload a rolled-back
 
 Independent steps can run together. Use `icebrewer run daily --parallel 1` to run one step at a time.
 The command line overrides the saved editor setting. The default `auto` uses the smallest of four,
-the logical CPU count and the memory limit in whole GiB, with a minimum of one.
-All steps share one process memory budget. Joins and unions wait for every input.
+the logical CPU count and the memory of the job in whole GiB, with a minimum of one.
+All steps share the memory of their job. Joins and unions wait for every input.
 The engine releases each input after its last consumer, reduces concurrency as memory runs low
 and retries steps that hit the limit during parallel execution one at a time.
 Native allocations can still exceed the limit between samples.
+
+## Try again by itself
+
+A server which is restarting or a network which drops for a moment should not
+need you. Ask for it in the job:
+
+```yaml
+retry: {times: 3, wait: 5m}
+```
+
+`times` is from 1 to 10. `wait` is from 10s to 1h and is 5m when left out.
+`--retry 3` asks for the same number of times for one run, with the job's wait or
+5 minutes.
+
+Only failures which may pass are tried again: a database, catalog or file store
+which cannot be reached or does not answer in time, a REST catalog or S3 which
+says it is busy (429, 500, 502, 503), a commit whose result is unknown and a
+locked local database. A mistake in SQL, a failed check, a refused password or
+permission and a missing file fail at once.
+
+Each attempt is a **Resume** of the same run: the same run ID, tables already
+loaded are not loaded again, and one [notification](notify.md) follows the last
+attempt. While it waits, the run still holds its job, so another run of it is
+refused, but it gives its memory and its place in the
+[line](#waiting-for-a-turn) to others. **Jobs** shows it under Waiting, with the
+reason and when it tries again. **Cancel** there, **Stop** in the editor, or
+Ctrl+C in a terminal ends the waiting and leaves a failed run which you can
+resume.
+
+`run --all --retry 3` asks the same of every job. A night waits where a job
+waits: the jobs after it start when its last attempt has ended. `--all` cannot
+be used with `--from`, `--to` or `--again`.
+
+A run which cannot be resumed is not tried again. A scheduler which has retries
+of its own, such as Airflow, does not need both.
+
+## Run on a timer
+
+Icebrewer has no scheduler. [Running jobs every day](operations.md) has a cron
+recipe which neither doubles nor skips a load, launchd, systemd and Airflow, and
+how to hand over input files.
+
+## Read only changed rows
+
+A database source can read only the rows which changed since its table was last
+loaded. See [database sources](database.md#read-only-changed-rows) for what it
+accepts and what it never reads.
 
 ## Publication and recovery
 
@@ -805,6 +1030,10 @@ ID, and so does a renamed or moved file. Snapshot properties record the job, the
 run ID and the source Iceberg snapshot IDs. Snapshots written by 0.1.0 name no
 job, so their run ID counts for every job.
 
+`list` and `logs` in a folder without `.icebrewer/` stop with an error and make
+nothing, as do `history` and `export` with the local catalog. `search`, `ask`,
+`eval` and `mcp` say that the folder has no catalog.
+
 The default SQLite catalog, warehouse, registry and history share `.icebrewer/`
 under `--root` (the current directory by default). Relative YAML paths start
 in the current directory even with `--root`. For example, after
@@ -829,19 +1058,106 @@ not in YAML or SQL.
 
 ## Memory limit
 
-Choose **Memory limit** in the editor, select **Auto** or enter a size,
-then save. The setting lives in `.icebrewer/memory.txt` under the project
-root. YAML stays portable. Each run, preview, export, count or column lookup uses the first available
-value in this order.
+### Memory for all jobs
+
+All jobs of this computer share one amount of memory, whether they were started
+in the editor, in **Jobs**, in a terminal, by cron or in another project. A job
+which does not fit waits for its turn and does not fail.
+
+| Choice | Memory | Jobs at a time |
+| --- | --- | --- |
+| `light` (default) | 25% of the computer, at least 2 GB | 1 |
+| `normal` | 50% | 2 |
+| `much` | 70% | up to 4, one for every 4 CPU cores and 2 GB |
+| a size, such as `6GB` | that size | `--jobs`, 1 by default |
+
+The editor asks for the choice when it first opens, and **Memory limit** changes it
+later. On a server use `icebrewer memory normal` or
+`icebrewer memory 6GB --jobs 2`. Until something is chosen, runs use `light` and say so in one
+line. They never stop to ask. In a container with a memory limit every choice
+uses 70% of that limit, and the default is one job at a time. Nothing is said about the
+choice there, since the container was already given its size.
+
+The choice is saved once for each user, in `~/.config/icebrewer/memory.json` or under
+`XDG_CONFIG_HOME`. Icebrewer never raises it. A job which needs more than that
+stops alone, and its message says which size to choose. Sizes here are
+those computers are sold with, so `6GB` is 6 GiB.
+
+### Waiting for a turn
+
+Jobs start in the order in which they came. The editor, **Jobs**, `run` and its
+log show the same line, such as `Waiting, number 1 · starts after Load orders`.
+A small job does not pass a larger one before it. **Run first** moves a job
+to the front and leaves the running ones alone. **Cancel**, Ctrl+C and SIGTERM take it
+out of the line, and its tables stay as they were. While a waiting command is
+suspended, as by Ctrl+Z, the others start before it.
+
+A job takes a share of the memory when it starts. The first time that is the whole
+amount divided by the jobs at a time, later the most which its recent successful runs
+used and 20% more. Icebrewer also looks at what the computer has left. When
+no other job runs, a job starts with what there is and does not wait for
+other programs. A running job which needs more borrows what nobody holds. If there
+is nothing to borrow, it runs its steps one at a time. If it still does not fit
+beside another job, it starts once more, alone, from the steps which were not published.
+
+The jobs after a job (`after`) take a turn each. A job which came meanwhile can
+run between them. The same job never runs twice at the same time.
+
+There is no service to keep running. The line is a small file in
+`/tmp/icebrewer-<user ID>`, and a lock says which process is alive, so the memory and
+the place of a killed process are free at once. Where `/tmp` cannot be written, as in a
+read-only container, the file is in `/dev/shm`.
+
+Several accounts can share one line and one choice. Set `ICEBREWER_SHARED` to
+the same folder for all of them.
+
+```sh
+sudo install -d -m 2770 -g etl /var/lib/icebrewer
+export ICEBREWER_SHARED=/var/lib/icebrewer
+```
+
+Everyone in its group can reorder the line. A folder which all accounts can write to is refused. Containers
+which share a folder like this need to run on the same machine.
+
+### With a scheduler
+
+`icebrewer run` waits inside the command and then ends with the status of the job.
+
+```cron
+0 2 * * *   cd /data/shop && icebrewer run orders --wait 2h
+*/10 * * * * cd /data/shop && icebrewer run stock --skip-if-waiting
+```
+
+- `--wait 2h` gives up after two hours of waiting. The status is then 75, which no
+  failed job uses, so a scheduler can try again later.
+- `--skip-if-waiting` ends with status 0 if the same job is waiting already for the
+  same run date and with the same options. A job which is running does not count,
+  nor does a suspended one, one which `icebrewer apply` registers or one which repeats
+  an earlier `--run-id`.
+- The [run date](#run-date) is that of the moment the command was started, also when the
+  turn comes after midnight.
+- What is said about the line goes to stderr, so the output of `--json` stays whole.
+
+### One job or one project
+
+A smaller limit for each job of a project lives in `.icebrewer/memory.txt` under the project
+root, as one line such as `4GB`. YAML stays portable. The first value which is set counts.
 
 1. `--memory` on `run`, `verify`, `apply`, `export` or `ui`, for example `icebrewer run orders.yaml --memory 8GB`.
 2. `ICEBREWER_MEMORY`.
-3. The saved project value.
-4. `auto`, recalculated as 70% of physical RAM or a lower Linux cgroup v1
-   or v2 limit under `/sys/fs/cgroup`.
+3. The value of the project, as the most one of its jobs gets.
+4. `auto`, the share described above.
 
-Sizes must be positive and no greater than that total. MB and GB are decimal,
-MiB and GiB binary. The editor remembers the saved value even under an override.
+The first two are the share of that run, also where it is larger than what all
+jobs share. Such a run waits until no other job runs.
+Sizes must be positive and no greater than the memory of the computer or a lower Linux cgroup v1
+or v2 limit under `/sys/fs/cgroup`. MB and GB are decimal here,
+MiB and GiB binary.
+
+Previews, the check of **Save job**, exports, counts and column lookups take no
+turn. They use what running jobs leave, and at least 512 MiB.
+
+### How it is measured
 
 **This is a sampled process limit.** Icebrewer samples resident memory (RSS)
 every 25 ms and at checkpoints. It counts the interpreter, native libraries,
@@ -865,9 +1181,10 @@ possible. Already published targets remain visible. Check history before
 retrying, especially after interruption or a lost commit response. See
 [measurements](performance.md#checking-the-memory-limit).
 
-A run has the memory first. While one is active in the editor process, step
+A run has the memory first. While one started in the editor or **Jobs** is active, step
 editors count only inputs of up to 1 MB on this computer. A larger count already
-going stops, and the editor counts again when the run ends.
+going stops, and the editor counts again when the run ends. You can go on editing and
+preview meanwhile. Saving the job which runs waits for its end.
 
 ## Move, copy or test a project
 
@@ -907,7 +1224,7 @@ catalog checks main's history during publication. A REST catalog may miss
 an intervening commit if main was rolled back to its original snapshot
 before publication.
 There is no built-in scheduler or multi-user access control. Start runs from cron,
-Airflow or another scheduler, and pass `--date` to choose the day.
+Airflow or [another scheduler](#with-a-scheduler), and pass `--date` to choose the day.
 
 ```sh
 uv pip install -e '.[avro,s3,mysql,postgres,pdf,vectors]' pytest pypdf

@@ -1,8 +1,8 @@
 // The Serve step's panel joins the editor.
 import { t } from "../../core/i18n";
 import { onStale } from "../../core/server";
-import { redraw, selectStep, state } from "../../core/store";
-import { registerStep } from "../../editor/registry";
+import { redraw, selectStep, use, state } from "../../core/store";
+import { registerStep, type Field } from "../../editor/registry";
 import { host } from "./host";
 import { LoadPanel, pending } from "./LoadPanel";
 import { conversionColumn, goneLimit, type TableStep } from "./model";
@@ -38,7 +38,9 @@ export function registerTable() {
     fields(_key, n) {
       const [schema, ...rest] = n.c[0][1].split("."), empty = !n.c[0][1].trim() || n.c[0][1].endsWith(".");
       const at = n.tableKind !== "new" ? '[data-c="0"]' : rest.length && schema ? "#newName" : "#newSchema";
-      const list = [{ at, label: n.c[0][0], empty, tag: undefined as string | undefined }];
+      // A new table is named by two boxes, a schema and a name. Both are required.
+      const mark = n.tableKind !== "new" ? undefined : at === "#newName" ? "#newSchema" : "#newName";
+      const list: Field[] = [{ at, label: n.c[0][0], empty, mark }];
       if (n.c[1][1] === "upsert")
         for (const i of n.byGroup ? [2, 3] : [2])
           list.push({ at: `[data-pick="${i}"]`, label: n.c[i][0], empty: !n.c[i][1].trim(), tag: `[data-columns="${i}"] .tsField` });
@@ -58,6 +60,7 @@ export function tableRepair(key: string) {
   if (!create && !column) return false;
   if (create) n.repair = true;
   Object.assign(pending, { key, column, repair: create });
-  selectStep(key, true);
+  selectStep(key);
+  use();
   return true;
 }

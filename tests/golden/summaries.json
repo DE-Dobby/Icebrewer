@@ -38,7 +38,7 @@
       "metrics": "orders: count(*)\ntotal: CAST(sum(amount) AS BIGINT)",
       "name": "by_grade",
       "type": "aggregate",
-      "x": 800,
+      "x": 676,
       "y": 376
      },
      "customers": {
@@ -58,7 +58,7 @@
       "key": "customer_id",
       "name": "enriched",
       "type": "join",
-      "x": 800,
+      "x": 676,
       "y": 256
      },
      "orders": {
@@ -76,7 +76,7 @@
       ],
       "name": "paid",
       "type": "filter",
-      "x": 800,
+      "x": 676,
       "y": 136
      },
      "publish": {
@@ -86,11 +86,11 @@
       "mode": "overwrite",
       "table": "reports.by_grade",
       "type": "load",
-      "x": 800,
+      "x": 676,
       "y": 492
      }
     },
-    "tab": "cfg"
+    "tab": "main"
    },
    "token": "…"
   },
@@ -111,7 +111,7 @@
      "metrics": "orders: count(*)\ntotal: CAST(sum(amount) AS BIGINT)",
      "name": "by_grade",
      "type": "aggregate",
-     "x": 800,
+     "x": 676,
      "y": 376
     },
     "customers": {
@@ -131,7 +131,7 @@
      "key": "customer_id",
      "name": "enriched",
      "type": "join",
-     "x": 800,
+     "x": 676,
      "y": 256
     },
     "orders": {
@@ -149,7 +149,7 @@
      ],
      "name": "paid",
      "type": "filter",
-     "x": 800,
+     "x": 676,
      "y": 136
     },
     "publish": {
@@ -159,7 +159,7 @@
      "mode": "overwrite",
      "table": "reports.by_grade",
      "type": "load",
-     "x": 800,
+     "x": 676,
      "y": 492
     }
    },

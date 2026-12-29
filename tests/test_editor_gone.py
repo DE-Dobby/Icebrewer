@@ -58,7 +58,6 @@ def project(tmp_path):
 
 def rename_step(page):
     page.locator(".n[data-k=paid]").click()
-    page.click('[data-b="cfg"]')
     page.fill("#nm", "Paid ones")
 
 

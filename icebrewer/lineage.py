@@ -22,6 +22,7 @@ from . import (
     engine,
     files,
     formats,
+    head,
     jobs,
     pipeline,
     preview,
@@ -29,7 +30,7 @@ from . import (
     step_keys,
 )
 from .combine import pairs, right_aliases, wider
-from .lineage_plan import Flow, merge, query, ref
+from .calculation import Flow, merge, part, ref
 from . import run_date, snapshots
 from .state import sqlite_store, state_path
 
@@ -47,8 +48,10 @@ def file_schema(base, step, *, paths=None):
         or (kind in (".csv", ".tsv") and not step.get("header", True))
     ):
         raise ValueError(path)
-    schemas = []
-    for p in files.matches(base / path, base) if paths is None else paths:
+    schemas, named = [], files.listed(step)
+    if paths is None:
+        paths = files.with_names(files.matches(base / path, base), step)
+    for p in paths:
         if kind == ".avro":
             from .avro import read_avro
 
@@ -58,6 +61,16 @@ def file_schema(base, step, *, paths=None):
             schema = parquet.read_schema(p)
         elif kind == ".orc":
             schema = orc.ORCFile(p).schema
+        elif named:
+            data, delimiter = head.top(p, step)
+            fields = formats.find_header(data, named, delimiter)[2]
+            schema = pa.schema(
+                [(c, pa.int64()) for c in dict.fromkeys([*named, *fields])]
+            )
+            if schemas:  # The columns of all files, as a run reads them.
+                more = [f for f in schema if f.name not in schemas[0].names]
+                schemas = [pa.schema([*schemas[0], *more])]
+                continue
         elif kind in (".csv", ".tsv") and step.get("header", True):
             with p.open(encoding=step.get("encoding", "utf-8"), newline="") as f:
                 names = next(
@@ -87,9 +100,9 @@ def transform(step, schemas):
     schema = schemas[left]
     src = engine.quote(left)
     if kind == "sql":
-        return query(step["query"], schemas)
+        return part().lineage(step["query"], schemas)
     if kind == "aggregate":
-        found, flows, rows = query(step_keys.aggregate_query(step, left), schemas)
+        found, flows, rows = part().lineage(step_keys.aggregate_query(step, left), schemas)
         if isinstance(step.get("group_by"), dict):
             found = pa.schema(
                 [
@@ -103,7 +116,7 @@ def transform(step, schemas):
     if kind == "tidy":
         return tidy(step, left, schema, schemas)
     if kind == "filter":
-        return query(f"SELECT * FROM {src} WHERE {step['condition']}", schemas)
+        return part().lineage(f"SELECT * FROM {src} WHERE {step['condition']}", schemas)
     controls = Flow()
     out = {c: ref(left, c) for c in schema.names}
     if kind == "union":
@@ -230,7 +243,7 @@ def tidy(step, left, schema, schemas):
         if "sql" in column:
             selected = f"{column['sql']}\n AS {engine.quote(name)}"
             try:
-                result, flows, _ = query(
+                result, flows, _ = part().lineage(
                     f"SELECT {selected} FROM {engine.quote(left)}", schemas
                 )
                 dtype = microseconds(result.field(0).type)
@@ -261,6 +274,9 @@ def calculation(s):
         if isinstance(group, dict):
             group = ", ".join(f"{expr} AS {name}" for name, expr in group.items())
         return f"{s['metrics']} GROUP BY {group}"
+    if s["type"] == "python":
+        # Its columns are whatever the code returns. Nothing is guessed.
+        return "python " + s["code"]
     for k in ("query", "condition", "metrics", "table", "path"):
         if k in s:
             return s[k]
@@ -471,6 +487,8 @@ def run(root, target, column=None, *, steps=None, observed=None, present=False):
                         source = True
                     else:
                         raise ValueError(table)
+                elif kind == "python":
+                    raise ValueError(expr)
                 else:
                     schema, flows, rows = transform(
                         step, {d: schemas[p] for d, p in names.items()}

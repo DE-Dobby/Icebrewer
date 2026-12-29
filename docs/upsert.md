@@ -23,7 +23,8 @@ keys. Correct the data first. Key columns must be scalar.
 The first load creates a table from the input. Later batches must contain
 the same top-level columns with compatible Iceberg types. Column order can
 change. Missing and new columns both fail. Use a transform to supply all
-fields or migrate the schema separately. A match replaces the entire row,
+fields, or set [`new_columns: add`](reference.md#new-columns) to take new
+columns. A match replaces the entire row,
 including explicit nulls. Matching nulls and NaNs in values compare equal.
 Rows absent from the batch remain in the table, unless you set
 [`remove_missing`](#remove-rows-which-are-gone).

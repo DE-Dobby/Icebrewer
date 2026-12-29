@@ -5,7 +5,7 @@
 ## Resume a failed run
 
 Each table publishes as soon as its checks pass. A failure blocks only dependent steps.
-If another table loaded, the run ends as `partial` with a nonzero exit code and downstream jobs stay idle.
+If another table loaded, the run ends as `partial` with a nonzero exit code and the jobs which need this one stay idle.
 Fix the failed step and run `icebrewer run daily --resume` to finish the remaining tables under the same run ID.
 A `--run-id` given with it must be the last failed run's.
 
@@ -31,8 +31,8 @@ Rollback does not clear a run receipt. Start a fresh run to reload a rolled-back
 
 Independent steps can run together. Use `icebrewer run daily --parallel 1` to run one step at a time.
 The command line overrides the saved editor setting. The default `auto` uses the smallest of four,
-the logical CPU count and the memory limit in whole GiB, with a minimum of one.
-All steps share one process memory budget. Joins and unions wait for every input.
+the logical CPU count and the memory of the job in whole GiB, with a minimum of one.
+All steps share the memory of their job. Joins and unions wait for every input.
 The engine releases each input after its last consumer, reduces concurrency as memory runs low
 and retries steps that hit the limit during parallel execution one at a time.
 Native allocations can still exceed the limit between samples.
@@ -43,7 +43,19 @@ Prefix each command with `icebrewer`. Brackets mark optional arguments.
 Run `icebrewer --version` for the release or add `--help` to a command.
 Use `--root DIR` to choose the project directory (default is the current
 directory), `--lang en` or `--lang ko` to choose the language, and
-`--json` for commands that return data. The UI starts a local HTTP server.
+`--json` for commands that return data. `run --json` holds counts and no sample
+rows or example values, so it can go to a log; the sentence of an error can still
+name a value. `verify --json` holds sample rows. The UI starts a local HTTP server.
+
+`list`, `logs`, `history`, `export`, `delete`, `rollback` and `connections test`
+or `remove` stop with an error in a folder without a project, and make nothing
+there.
+
+`run`, `verify`, `apply` and `ui` warn on stderr when `--root` is not given,
+the YAML file is in or below a folder which has its own `.icebrewer`, and the
+current directory is another folder. The warning names both and the `--root` to
+add. The command goes on and uses the current directory as before. A timer such
+as cron starts in the home folder, so give `--root` there.
 
 English is the default regardless of system or browser language. The CLI
 uses `--lang` before `ICEBREWER_LANG`. The editor and job list use this same
@@ -55,7 +67,7 @@ on subsequent visits for one year.
 | `init [--elt] [DIRECTORY]` | Create the shop sales example. |
 | `lineage TARGET [COLUMN]` | Trace column sources without running the pipeline. |
 | `notify test NAME` | Send a test notification. |
-| `run [--memory MEMORY] TARGET [--date DATE] [--transform-only] [--resume] [--parallel PARALLEL] [--run-id RUN_ID] [--only]` | Run a file or registered job. |
+| `run [--memory MEMORY] [TARGET] [--all] [--stop-on-failure] [--date DATE] [--transform-only] [--resume] [--from-start] [--parallel PARALLEL] [--run-id RUN_ID] [--only] [--retry RETRY] [--from FIRST] [--to LAST] [--again] [--wait WAIT] [--skip-if-waiting]` | Run a file or registered job. |
 | `verify [--memory MEMORY] TARGET [--date DATE] [--against AGAINST] [--key KEY] [--tolerance TOLERANCE] [--sample SAMPLE]` | Preview a job or file without loading data. |
 | `search TABLE QUERY [--limit LIMIT] [--snapshot SNAPSHOT]` | Search an Iceberg vector table. |
 | `ask TABLE QUESTION [--limit LIMIT]` | Answer a question from a vector table, with its sources. |
@@ -65,13 +77,17 @@ on subsequent visits for one year.
 | `connections {list,add,test,remove} [NAME] [--stdin] [--yes]` | List, add, test or remove a connection. |
 | `test-connection NAME` | Test a named database connection. |
 | `ui [--memory MEMORY] [FILE] [--publish-port PUBLISH_PORT] [--port PORT]` | Open the job list or edit a YAML file locally. |
+| `memory [CHOICE] [--jobs JOBS]` | Show or choose how much memory all jobs share. |
+| `python [{status,on,off}] [--interpreter {icebrewer,venv}]` | Show or set whether the Python code of this project runs here. |
 | `apply [--memory MEMORY] FILE [--name NAME] [--date DATE]` | Register a YAML file or update its applied version. |
-| `list` | Show jobs, recent results and changed files. |
+| `list` | Show jobs, recent results and changed files. A file run by path is not listed; logs shows its runs by the file name without .yaml. |
 | `logs JOB [RUN_ID]` | Show past runs or the steps in one run. |
 | `delete JOB` | Unregister a job and keep its tables. |
 | `history TABLE` | List published snapshots. |
 | `export [--memory MEMORY] TABLE FILE [--snapshot SNAPSHOT] [--overwrite] [--excel]` | Export a table snapshot to a file. |
 | `rollback TABLE SNAPSHOT` | Restore a published snapshot. |
+| `maintain [TABLE] [--all] [--yes] [--expire] [--compact] [--orphans] [--keep-days KEEP_DAYS] [--keep KEEP]` | Show or do table care: old snapshots, small files, unused files. |
+| `changes {status,list,show,compare,restore,record,mode,remote,check,send,receive} VALUES [--title TITLE] [--yes] [--choose CHOOSE]` | Show, compare and restore the change history of jobs, and share it through Git. |
 
 - [Connections](connections.md) requires a name for every action except
   `list`. Use `add NAME --stdin` for protected input or `remove NAME --yes`
@@ -81,8 +97,17 @@ on subsequent visits for one year.
   `.jsonl` file. Use a snapshot ID from `history` to copy an earlier version.
   `--overwrite` replaces an existing file. `--excel` adds a UTF-8 BOM to CSV.
 - `--memory` accepts `auto` or a positive size such as `8GB`, `512MB`, `1.5GiB`
-  or `512MiB`. It overrides `ICEBREWER_MEMORY` and the saved project
-  [memory limit](guide.md#memory-limit).
+  or `512MiB`. It is what this one run may use, before `ICEBREWER_MEMORY` and
+  the saved [limit of the project](guide.md#one-job-or-one-project).
+- `memory light`, `normal`, `much` or a size such as `6GB` with `--jobs 2` chooses
+  [what all jobs of this computer share](guide.md#memory-for-all-jobs). Without a
+  value it shows the choice.
+- `run` waits for its [turn](guide.md#waiting-for-a-turn), as long as it takes.
+  `--wait 30m` sets the longest wait (`s`, `m` or `h`) and `--wait 0` does not wait.
+  A run which has not started by then changes nothing and ends with status 75.
+  `--skip-if-waiting` ends with status 0 if the same job is waiting already for the
+  same run date and with the same options ([what counts](guide.md#with-a-scheduler)).
+  With `--json` both print `{"started": false}` and why.
 - `TARGET` is a YAML path ending in `.yaml` or `.yml`, or a registered job
   ID. Relative YAML paths start in the current working directory even with
   `--root`. After `icebrewer --root sub init`, run
@@ -97,13 +122,18 @@ on subsequent visits for one year.
 - `apply` and editor **Save job** register a validated file. Running a YAML path
   from the CLI leaves registration unchanged. An editor run replaces an
   existing registration only after the entire job chain succeeds.
-  `run --only` skips downstream jobs. Reuse a run ID only for a retry of
+  `run --only` skips downstream jobs. `run --all` runs every registered job and
+  `run --all --resume` what its last run did not finish; see
+  [Run all jobs](guide.md#run-all-jobs). Reuse a run ID only for a retry of
   the same input. For rollback, copy a snapshot ID from `history`.
   A job is known by its path in the project, so two projects which share a catalog
   and have a job file of the same name need different run IDs, for example with
   the project's name in front.
 - `--date YYYY-MM-DD` replaces the job's own [run date](#run-date) for that command.
   A job without `run_date` refuses it.
+- `--from D1 --to D2` [runs each day of a range](guide.md#run-several-days);
+  `--again` also runs the days which already succeeded. `--retry N` sets how often
+  this run is [tried again by itself](guide.md#try-again-by-itself).
 - `verify` exits with status 1 on a failed check. `--sample` limits rows
   per source. `--against` accepts a baseline file or registered ID.
   `--key` accepts comma-separated names. `--tolerance` sets the absolute
@@ -113,9 +143,12 @@ on subsequent visits for one year.
 
 ## YAML
 
-- Sections `collect`, `transform`, `serve`, `version`, `name`, `after`, `notify`, `run_date`.
+- Sections `collect`, `transform`, `serve`, `version`, `name`, `after`, `notify`, `run_date`, `retry`.
 - CSV options `delimiter`, `encoding`, `header`, `types`.
-- Transforms `dedupe`, `embed`, `filter`, `group_by`, `join`, `split`, `sql`, `union`.
+- `header` is `true`, `false` or a [list of column names](formats.md#titles-above-the-header).
+- Transforms `dedupe`, `embed`, `filter`, `group_by`, `join`, `python`, `split`, `sql`, `union`.
+- [Python steps](python.md): `python: code/x.py`, `from`, `settings`, `time_limit`, and
+  `icebrewer python [status|on|off]`.
 - Write modes `append`, `create`, `overwrite`, `upsert`, `replace_date`.
 - Checks `unique`, `min_rows`, `not_null`, `values`, `range`, `exists_in`, `search`.
 - `search: {questions: questions.csv, top: 3, min: 3}` stops a load unless at
@@ -252,6 +285,47 @@ under `check`. The staged result must pass before publication. A column without 
 takes the type of the table column, whatever type it arrives with; `required`
 and keys are still checked. A new table cannot know that type, so set `types` or
 `columns`, or skip the column.
+
+### New columns
+
+By default a load stops when its input has a column the table lacks.
+`new_columns: add` on the target adds the column instead.
+
+```yaml
+collect:
+  orders: orders.csv
+serve:
+  shop.orders:
+    from: orders
+    mode: append          # also upsert, overwrite, replace_date
+    new_columns: add      # stop (default) or add
+```
+
+The new column and the rows are published in one commit, so a run which fails
+a check or is stopped adds neither. Rows loaded before are empty in it. With
+`upsert` rows which the input does not hold stay empty, and with `replace_date`
+the rows of other days. A column without a value in any row has no type yet and
+is added once a value arrives. The same key widens `int` to `long` and `float`
+to `double` when a value needs it. No other type changes, and no column is
+dropped or renamed. New fields inside structs and lists are not added.
+
+The load stops and changes nothing when:
+
+- a column of the table is missing and a new one arrives, which looks like a
+  rename;
+- a new name differs from another only in case or surrounding spaces;
+- text arrives in a number, date or true-or-false column.
+
+There is no way to drop a column, and **a rollback does not remove it**: it
+restores the rows, the column stays and is empty in them. So a typo in a header
+becomes a column for good. Preview first. It names each new column with its type
+and how many rows will be empty in it. A run which adds a column sends a
+[notification](notify.md) warning, and `run --json` lists `added_columns`.
+
+A `save_raw` table and the files of one `only_new` or pattern source follow the
+choice when every table they feed says `add`. A later file may then bring a new
+column. With `only_new`, a file which lacks a column of the files already loaded
+is still refused.
 
 ### Columns and table options
 

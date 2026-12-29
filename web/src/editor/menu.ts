@@ -3,12 +3,14 @@
 import { flushSync } from "react-dom";
 import { t } from "../core/i18n";
 import { bandOf, kindText, type Band } from "../core/kinds";
-import { memorySize } from "../core/values";
+import { num, sharedSize } from "../core/values";
 import { readData, request } from "../core/server";
 import { redraw } from "../core/store";
+import { closeWide } from "../core/code-files";
 import type { Kind } from "../core/types";
 
 const icons: Record<string, string> = {
+          changes: "M3 6H8 M3 6V1.5 M3 6a6 6 0 1 1-.8 4",
           logs: "M2 2v4h4 M2 6a6 6 0 1 1 0 4 M8 4v4l3 2",
           tidy: "M1 2h6v4H1z M10 4h5 M9 10h6v4H9z M1 12h5",
           connectionsButton: "M6 6l3-3a3 3 0 0 1 4 4l-2 2 M10 10l-3 3a3 3 0 0 1-4-4l2-2 M6 10l4-4",
@@ -17,8 +19,10 @@ const icons: Record<string, string> = {
           cols: "M2 3h12v10H2z M2 6h12 M6 3v10 M10 3v10",
 };
 const ic = (name: string) => `<svg class="i" viewBox="0 0 16 16"><path d="${icons[name]}"/></svg>`;
-const station = (kind: string) =>
-  `<svg class="station ${{ collect: "co", transform: "tr", serve: "sv" }[bandOf(kind as Kind)]} tile" aria-hidden="true" viewBox="0 0 16 16"><use href="#kind-${kind}"/></svg>`;
+const station = (kind: string) => {
+  const band = { collect: "co", transform: "tr", serve: "sv" }[bandOf(kind as Kind)];
+  return `<svg class="station ${band} tile" aria-hidden="true" viewBox="-7 -7 30 30"><use class="shape" href="#shape-${band}" x="-7" y="${band === "tr" ? -5.3 : -7}"/><use href="#kind-${kind}"/></svg>`;
+};
 const byId = (id: string) => document.getElementById(id)!;
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
@@ -154,11 +158,11 @@ export function focusNewStep(key: string | null) {
 export function stepMenu(x: number, y: number, bands: Band[], choose: (kind: Kind) => void, opener: HTMLElement, place = "") {
   const groups: Record<Band, [string, string[]][]> = {
     collect: [[t("collect"), ["file", "db", "ice"]]],
-    transform: [[t("cleanSteps"), ["cols", "filt", "dd", "chk"]], [t("combineSteps") + " · " + t("summariseSteps"), ["join", "union", "agg"]], [t("customSteps"), ["sql"]], [t("searchSteps"), ["docsearch", "split", "embed"]]],
+    transform: [[t("cleanSteps"), ["cols", "filt", "dd", "chk"]], [t("combineSteps") + " · " + t("summariseSteps"), ["join", "union", "agg"]], [t("customSteps"), ["sql", "py"]], [t("searchSteps"), ["docsearch", "split", "embed"]]],
     serve: [[t("serve"), ["load"]]],
   };
   const titles: Record<string, string> = { docsearch: t("dsTitle"), file: t("filesTitle"), ice: t("iceTitle"), dd: t("removeDups"), embed: t("vectorise") };
-  const hints: Record<string, string> = { docsearch: t("dsHint"), file: t("helpFileStep"), db: t("helpDbStep"), ice: t("helpIceStep"), filt: t("helpFilterStep"), cols: t("tidyHelp"), dd: t("helpDdStep"), chk: t("helpCheckStep"), join: t("helpJoinStep"), union: t("helpUnionStep"), agg: t("helpAggStep"), sql: t("helpSqlStep"), split: t("helpSplitStep"), embed: t("helpEmbedStep"), load: t("helpLoadStep") };
+  const hints: Record<string, string> = { docsearch: t("dsHint"), file: t("helpFileStep"), db: t("helpDbStep"), ice: t("helpIceStep"), filt: t("helpFilterStep"), cols: t("tidyHelp"), dd: t("helpDdStep"), chk: t("helpCheckStep"), join: t("helpJoinStep"), union: t("helpUnionStep"), agg: t("helpAggStep"), sql: t("helpSqlStep"), py: t("helpPyStep"), split: t("helpSplitStep"), embed: t("helpEmbedStep"), load: t("helpLoadStep") };
   const rows = bands.flatMap((b) => groups[b]).map(([title, kinds]): [string, Item[]] =>
     [title,
     // It starts a chain of its own, so no step offers it as its next.
@@ -178,7 +182,11 @@ export function stepMenu(x: number, y: number, bands: Band[], choose: (kind: Kin
 
 export function moreMenu(button: HTMLElement) {
   const r = button.getBoundingClientRect();
-  popup(button, r.right, r.bottom + 6, [[t("stepMore"), [["logs", t("runHistory")], ["tidy", t("tidy")]]]], (k) => commands[k]?.());
+  popup(button, r.right, r.bottom + 6, [[t("stepMore"), [["logs", t("runHistory")], ["tidy", t("tidy")], ["changes", t("histTitle")]]]], (k) => {
+    // Tidying and the change history are shown behind a wide code screen.
+    if (k !== "logs") closeWide();
+    commands[k]?.();
+  });
 }
 export function gearMenu(button: HTMLElement) {
   const r = button.getBoundingClientRect();
@@ -187,7 +195,7 @@ export function gearMenu(button: HTMLElement) {
     [t("languageLabel"), [["lang", t("languageLabel"), null, t("currentLanguage")]]],
   ], (k) => commands[k]?.());
   const value = document.querySelector("#memoryButton small");
-  if (value) request("memory", {}).then((r) => readData(r)).then((d) => {
-    value.textContent = d.limit_bytes ? memorySize(d.limit_bytes) : "—";
+  if (value) request("budget", {}).then((r) => readData(r)).then((d) => {
+    value.textContent = d.memory ? t("memEach", { memory: sharedSize(d.memory), jobs: num(d.at_once) }) : "—";
   }).catch(() => (value.textContent = "—"));
 }

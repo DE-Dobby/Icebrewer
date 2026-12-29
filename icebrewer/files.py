@@ -19,7 +19,18 @@ from uuid import uuid4
 
 import pyarrow as pa
 
-from . import combine, connections, formats, memory, parts, run_date, s3, table_step
+from . import (
+    care_keep,
+    combine,
+    connections,
+    formats,
+    memory,
+    new_columns,
+    parts,
+    run_date,
+    s3,
+    table_step,
+)
 from .state import RestoreError, failure_code, nfc
 
 PROPERTY = "icebrewer.files.v1"
@@ -266,6 +277,95 @@ def representatives(paths):
     return dict(sorted((p, identity) for identity, p in by_identity.items()))
 
 
+def listed(step):
+    """The column names which the header of a CSV must have, or None."""
+    header = step.get("header")
+    return header if isinstance(header, list) else None
+
+
+def lacks_names(path, step):
+    """Whether a CSV file has no header with these names. A file which cannot be
+    read says so where it is read."""
+    from . import head
+
+    names = listed(step)
+    if not names or formats.extensions(path)[0] not in (".csv", ".tsv"):
+        return False
+    try:
+        data, delimiter = head.top(path, step)
+        return formats.seek_header(data, names, delimiter)[0] is None
+    except (ValueError, OSError):
+        return False
+
+
+def with_names(paths, step):
+    """The files which tell the columns of a step without running it.
+
+    With only_new, files loaded before the header changed are not read again,
+    and the names need not be in them. A run still checks each file it reads."""
+    if not step.get("only_new") or not listed(step):
+        return paths
+    return [p for p in paths if not lacks_names(p, step)] or paths
+
+
+def unlisted(step, table):
+    """The columns of a CSV which its header setting does not name."""
+    names = listed(step)
+    return [c for c in table.column_names if c not in names] if names else []
+
+
+def noted(step, table):
+    """What a run and a preview say about them."""
+    new = unlisted(step, table)
+    return [dict(kind="newColumns", columns=new)] if new else []
+
+
+def new_above(steps, key, found):
+    """The columns of the files above a table step which no header setting names.
+
+    ``found`` holds them for each step, since a run lets go of the rows of a file
+    once the next step has them."""
+    return {c for k in ancestors(steps, key) for c in found.get(k, ())}
+
+
+def earlier(schema, names):
+    """What earlier files had, by the names which the header setting has now."""
+    if names is None:
+        return schema
+    known = {f.name: f for f in schema}
+    more = [f for f in schema if f.name not in names]
+    return pa.schema(
+        [known.get(name, pa.field(name, pa.string())) for name in names]
+        + (more if known.keys() >= set(names) else [])
+    )
+
+
+def same_columns(batches, names, types):
+    """Give every file the columns of all: these names first, then the others.
+
+    Return the files and a function which does the same for one read again.
+    """
+    every = dict.fromkeys([*names, *(c for b in batches for c in b.column_names)])
+
+    def fill(batch, types=types, text=()):
+        for name in every:
+            if name not in batch.column_names:
+                kind = types.get(name)
+                dtype = (
+                    pa.decimal128(38, 0)
+                    if kind == "decimal"
+                    else formats.CSV_TYPES[kind]
+                    if kind
+                    else pa.string()
+                    if name in text
+                    else pa.null()
+                )
+                batch = batch.append_column(name, pa.nulls(len(batch), dtype))
+        return batch.select(list(every))
+
+    return [fill(batch) for batch in batches], fill
+
+
 def read(step, root, reader, limit=None, record=None, *, schema_only=False):
     with of_project(root):
         return watched_read(step, root, reader, limit, record, schema_only)
@@ -295,7 +395,9 @@ def watched_read(step, root, reader, limit, record, schema_only):
     track = inventory is not None or "_digests" in step
     token = formats.capture.set(watch.hashes if track else None)
     try:
-        result = _read(step, root, reader, limit, record, schema_only, pattern, paths)
+        # The watch above goes on over the files which are left out here.
+        used = with_names(paths, step) if schema_only else paths
+        result = _read(step, root, reader, limit, record, schema_only, pattern, used)
     finally:
         formats.capture.reset(token)
         # Very recent writes on a VM bind mount can initially return a
@@ -356,8 +458,9 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
         for x, pattern_key in bindings
         if pattern_key in x
     ]
+    names_of = listed(step)
     if not paths and previous:
-        return previous[0].empty_table()
+        return earlier(previous[0], names_of).empty_table()
     if not paths:
         raise RestoreError(f"No files match {shown(root, pattern)}")
     from . import chosen
@@ -378,7 +481,9 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
         for kind in HINTS:
             if step.get(kind):
                 settings[kind[1:]] = step[kind]
-    batches = []
+    batches, taken = [], []
+    # With new_columns: add, files may differ by the columns some have gained.
+    gaining = step.get("_adds_columns")
     for path in paths:
         memory.check()
         try:
@@ -418,16 +523,25 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
                 and sorted(batch.column_names) == sorted(names)
             ):
                 batch = batch.select(names)
-            if any(prev.names != batch.column_names for prev in previous):
+            if names_of:
+                pass  # Matched by name below. The reader has refused a missing one.
+            elif not gaining and any(
+                prev.names != batch.column_names for prev in previous
+            ):
                 raise ValueError(
                     f"Columns differ from previously loaded files: {batch.column_names}"
                 )
-            if batches and batches[0].column_names != batch.column_names:
+            elif (
+                not gaining
+                and batches
+                and batches[0].column_names != batch.column_names
+            ):
                 raise ValueError(
                     f"Columns differ from {shown(root, paths[0])}: expected {batches[0].column_names}, found {batch.column_names}"
                 )
             memory.check()
             batches.append(batch)
+            taken.append(path)
             if limit is not None:
                 limit -= len(batch)
                 if not limit:
@@ -438,6 +552,26 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
             # The message names the file as the job would, not the folders above.
             said = str(e).replace(str(path), shown(root, path))
             raise ValueError(f"{shown(root, path)}: {said}") from e
+    if gaining and not names_of:
+        batches, reader = new_columns.align(
+            batches, previous, [shown(root, p) for p in taken], reader
+        )
+    if delimited and names_of:
+        batches, fill = same_columns(batches, names_of, settings.get("types", {}))
+        for name in settings.get("types", {}):
+            if name not in batches[0].column_names and not any(
+                name in schema.names for schema in previous
+            ):
+                raise ValueError(f"Unknown CSV column in types: {name}")
+        read_again = reader
+
+        def reader(path, **options):
+            return fill(
+                read_again(path, **options),
+                options.get("types", {}),
+                options.get("text_columns", ()),
+            )
+
     if delimited:
         if len(batches) > 1:
             parts.missing_words(batches)
@@ -502,7 +636,8 @@ def _read(step, root, reader, limit, record, schema_only, pattern, paths):
             unknown = [f.name for f in schema if pa.types.is_null(f.type)]
             # Nothing new to add to what earlier files have typed.
             if unknown and previous:
-                batches, schema = [previous[0].empty_table()], previous[0]
+                schema = earlier(previous[0], names_of)
+                batches = [schema.empty_table()]
             elif unknown:
                 raise ValueError(
                     f"{shown(root, pattern)}: CSV header only. Add rows or set types: for {', '.join(unknown)}"
@@ -548,10 +683,12 @@ def noop(table, run_id, job):
     if value is not None:
         return json.loads(value)
     value = table.properties.get(noop_key(run_id))
-    if value is None:
-        return None
-    record = json.loads(value)
-    return record if job is None or record.get(JOB) in (None, job) else None
+    if value is not None:
+        record = json.loads(value)
+        if job is None or record.get(JOB) in (None, job):
+            return record
+    # Table care may have removed the snapshot which recorded it.
+    return {} if care_keep.expired_run(table.properties, run_id, job) else None
 
 
 def run_snapshot(table, run_id, job):
@@ -1150,6 +1287,8 @@ def prepare(
                     report["targets"][name] = info
                 continue
         except Exception as exc:
+            if report is not None and "causes" in report:
+                report["causes"].append(exc)
             results[key] = dict(
                 error=str(exc),
                 failure_code=failure_code(exc),
@@ -1252,6 +1391,9 @@ def repeated(table, hashes):
         if current.summary.get("load-mode") in ("overwrite", "create"):
             break
         if hashes.intersection((current.summary.get(CONTENT) or "").split(",")):
+            return True
+        carried = table.properties.get(care_keep.CONTENT + str(current.snapshot_id))
+        if carried and hashes.intersection(carried.split(",")):
             return True
         current = (
             table.snapshot_by_id(current.parent_snapshot_id)

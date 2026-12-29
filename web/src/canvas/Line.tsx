@@ -41,16 +41,15 @@ interface ToolProps {
   /** Chosen, or under the pointer. */
   on: boolean;
   over: boolean;
+  /** Where the buttons stand, on the line. */
   x: number;
   y: number;
-  /** On which side of the line they stand. */
-  side: 1 | -1;
   label: string;
   cutLabel: string;
   handlers: LineHandlers;
 }
 
-/** The buttons beside a line. They are drawn after all lines, so that no line covers them. */
+/** The buttons on a line. They are drawn after all lines, so that no line covers them. */
 export const LineTools = memo(function LineTools(p: ToolProps) {
   const { handlers } = p;
   const pressed = (act: (e: KeyboardEvent<SVGGElement>) => void) => (e: KeyboardEvent<SVGGElement>) => {
@@ -61,13 +60,13 @@ export const LineTools = memo(function LineTools(p: ToolProps) {
   const shared = (at: number) => ({
     "data-p": p.index,
     role: "button",
-    transform: `translate(${p.x + p.side * at} ${p.y})`,
+    transform: `translate(${p.x + at} ${p.y})`,
   });
   return (
     <g className={`tools ${p.over ? "over" : ""}`} onPointerEnter={() => handlers.over(p.index)} onPointerLeave={() => handlers.over(null)}>
       {p.add && (
         <g
-          {...shared(18)}
+          {...shared(-11)}
           className={`pl ${p.on ? "on" : ""}`}
           tabIndex={0}
           aria-haspopup="menu"
@@ -85,8 +84,9 @@ export const LineTools = memo(function LineTools(p: ToolProps) {
           <path d="M-4 0H4M0-4V4" />
         </g>
       )}
+      {/* Beside the middle also without a plus: a press there chooses the line. */}
       <g
-        {...shared(p.add ? 41 : 18)}
+        {...shared(12)}
         className={`px ${p.on ? "on" : ""}`}
         tabIndex={p.add ? -1 : 0}
         aria-label={p.cutLabel}

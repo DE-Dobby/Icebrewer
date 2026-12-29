@@ -104,7 +104,7 @@ test("what a step does", () => {
   assert.equal(describe("orders"), "orders.csv");
   assert.equal(describe("paid"), "Keeps the rows where status = 'paid'.");
   assert.equal(describe("named"), "Adds the rows of “file” with the same id.");
-  assert.equal(describe("check"), "Unique id · Minimum rows 1");
+  assert.equal(describe("check"), "No duplicates id · Minimum row count 1");
   flow.steps.table = ok({ current: 42, after: 45 });
   assert.match(describe("table"), /42 rows now, 45 rows after the load\.$/);
   say(ko);

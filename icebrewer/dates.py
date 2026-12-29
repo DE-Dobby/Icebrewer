@@ -1,6 +1,7 @@
-"""``date_trunc`` over the whole range of dates and timestamps.
+"""Dates in DataFusion: ``$run_date`` bound as a date, and ``date_trunc`` over
+the whole range of dates and timestamps.
 
-DataFusion calculates it in nanoseconds, which only reach from 1677 to 2262.
+DataFusion calculates the latter in nanoseconds, which only reach from 1677 to 2262.
 A step which fails that way is run again with those calls written as date
 arithmetic. A step which works is left exactly as it is, and so is its text.
 """
@@ -10,8 +11,101 @@ from datetime import date, datetime, timedelta
 
 import pyarrow as pa
 
-from . import memory, run_date
+from . import datafusion_session, memory, run_date
+from .safe_sql import analyzer
 from .state import SettingsError
+
+
+def bound_sql(ctx, query, **kwargs):
+    """``ctx.sql`` with ``$run_date`` bound by DataFusion as a DATE value.
+
+    A placeholder which meets a timestamp is read as that day's 00:00.
+    DataFusion would otherwise compare a date with a zoned timestamp at
+    midnight UTC, and drop the hours of ``$run_date + INTERVAL '23 hours'``.
+    The others say that they are dates: DataFusion types a SELECT list before
+    it binds, and would read ``$run_date + INTERVAL '1 day'`` there as an
+    interval. The value is never written into the text.
+    """
+    if run_date.spans(query) and not run_date.current():
+        raise ValueError(f"$run_date {run_date.NEEDS_RULE}")
+    query, values, doubt = run_date.exact(query)
+    if doubt:
+        run_date.doubt(query)
+    if values:
+        kwargs["param_values"] = values
+    found = _without_date_casts(query, run_date.spans(query))
+    if found:
+        value = run_date.current()
+        stamped = _meet_timestamps(ctx, query, found)
+        for i, (start, end) in reversed(list(enumerate(found))):
+            text = "CAST($run_date AS DATE)"
+            if i in stamped:
+                text = f"CAST({text} AS TIMESTAMP)"
+            query = query[:start] + text + query[end:]
+        values[run_date.NAME] = pa.scalar(value.date, pa.date32())
+        kwargs["param_values"] = values
+    return ctx.sql(query, **kwargs)
+
+
+def _without_date_casts(query, found):
+    """Widen each place over a cast to DATE, which changes nothing."""
+    result = []
+    for start, end in found:
+        before = re.search(r"(?i)\bCAST\s*\(\s*$", query[:start])
+        after = re.match(r"(?i)\s+AS\s+DATE\s*\)", query[end:])
+        if before and after:
+            start, end = before.start(), end + after.end()
+        elif short := re.match(r"(?i)\s*::\s*DATE\b", query[end:]):
+            end += short.end()
+        result.append((start, end))
+    return result
+
+
+def _meet_timestamps(ctx, query, found):
+    """Which placeholders DataFusion would turn into a timestamp.
+
+    Plan once with a different marker date in each place, and look for the
+    markers the analyzer casts to a timestamp.
+    """
+    markers = {
+        f"{run_date.NAME}_{i}": date(3000, 1, 1) + timedelta(i)
+        for i in range(len(found))
+    }
+    for i, (start, end) in reversed(list(enumerate(found))):
+        query = f"{query[:start]}CAST(${run_date.NAME}_{i} AS DATE){query[end:]}"
+    values = {name: pa.scalar(day, pa.date32()) for name, day in markers.items()}
+    try:
+        probe = ctx.sql(query, param_values=values).logical_plan()
+        text = (
+            analyzer()
+            .create_dataframe_from_logical_plan(probe)
+            .optimized_logical_plan()
+            .display_indent()
+        )
+    except Exception:
+        return set()  # The real plan reports what is wrong.
+    casts = list(_casts(text))
+    return {
+        i
+        for i, day in enumerate(markers.values())
+        if any(f'Date32("{day}")' in inner for inner in casts)
+    }
+
+
+def _casts(text):
+    """The insides of the casts to a timestamp in a printed plan."""
+    tokens = list(re.finditer(r'"(?:[^"\\]|\\.)*"|CAST\(|\(|\)', text))
+    opened = []
+    for token in tokens:
+        if token[0].endswith("("):
+            opened.append(token)
+        elif token[0] == ")" and opened:
+            start = opened.pop()
+            if start[0] == "CAST(":
+                inner = text[start.end() : token.start()]
+                if re.search(r" AS Timestamp\([^()]*\)$", inner):
+                    yield inner
+
 
 FIRST, LAST = date(1677, 9, 22), date(2262, 4, 11)
 TOKEN = re.compile(
@@ -100,8 +194,8 @@ def widen(ctx, source, query, as_dates=False):
                     value = walk(commas[0] + 1, close).strip()
                     if part[:1] == "'" == part[-1:]:
                         try:
-                            plan = run_date.plan(ctx, f"SELECT {value}\n FROM {name}")
-                            dtype = plan.schema().field(0).type
+                            made_of = bound_sql(ctx, f"SELECT {value}\n FROM {name}")
+                            dtype = made_of.schema().field(0).type
                         except Exception:
                             dtype = pa.null()
                         if made := arithmetic(part[1:-1], value, dtype, as_dates):
@@ -144,14 +238,14 @@ def collect(ctx, source, query, plan, options, *, as_dates=False):
     Without ``source`` the query is not rewritten, only its failure explained.
     """
     try:
-        return memory.collect(plan)
+        return datafusion_session.collect(plan)
     except Exception as exc:
         if isinstance(exc, memory.LimitExceeded) or not out_of_range(exc):
             raise
         failure = exc
     if source and (wider := widen(ctx, source, query, as_dates)) != query:
         try:
-            result = memory.collect(run_date.plan(ctx, wider, options=options))
+            result = datafusion_session.collect(bound_sql(ctx, wider, options=options))
             # Unnamed expressions are named after their text.
             return result.rename_columns(plan.schema().names)
         except Exception as exc:

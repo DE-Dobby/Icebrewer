@@ -7,6 +7,7 @@ from decimal import Decimal
 
 import pyarrow as pa
 
+from .arrow_values import readable
 from . import (
     connections,
     files,
@@ -206,7 +207,7 @@ def text(value, limit=80):
 
 
 def example(column):
-    for chunk in column.chunks:
+    for chunk in readable(column).chunks:
         if chunk.null_count == len(chunk):
             continue
         for value in chunk:
@@ -226,8 +227,9 @@ def table_fields(root, name):
     return cat.load_table(name).schema().fields
 
 
-def incoming(root, base, steps, target):
-    """Evaluate only what feeds one load step, as Preview would."""
+def incoming(root, base, steps, target, load_code=False):
+    """Evaluate only what feeds one load step, as Preview would. ``load_code``
+    says that the person asked, so that Python steps among them run."""
     if not isinstance(steps, dict) or target not in steps:
         raise ValueError("Unknown target step")
     load = steps[target]
@@ -237,6 +239,9 @@ def incoming(root, base, steps, target):
     if source in steps and steps[source].get("type") == "check":
         source = steps[source]["inputs"][0]
     needed = files.ancestors(steps, source)
+    # The code of a Python step does not run by merely opening the table's panel.
+    if not load_code and any(steps[k].get("type") == "python" for k in needed):
+        return dict(columns=[], deferred=True)
     subset = {k: dict(s) for k, s in steps.items() if k in needed}
     doc = run_date.inherit(compile_graph(parse(render("{}", subset))))
 

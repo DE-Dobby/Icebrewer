@@ -3,7 +3,7 @@ import { t } from "../../core/i18n";
 import { askColumnsAgain } from "../../core/steps";
 import { ColumnButton, ColumnList } from "../../ui/ColumnPicker";
 import { ValueList, type Open } from "../filter/ValueList";
-import { cellText, columnKind, composing, num, sqlName, typeName } from "../../core/values";
+import { cellText, columnKind, composing, exactType, num, sqlName, typeName } from "../../core/values";
 import { blankRow, condOps } from "../filter/logic";
 import { opText } from "../filter/state";
 import { decimal, typed } from "./logic";
@@ -184,7 +184,7 @@ function Form({ view, form, actions }: { view: ColumnsView; form: FormState; act
         ) : (
           <Labelled text={t("tidyANumber")}>{field(form.b, "form:number", t("tidyANumber"), (f, v) => (f.b = v), { inputMode: "decimal" })}</Labelled>
         )}
-        {form.op === "/" && <p className="sfNote">{t("tidyDivideNote")}</p>}
+        {form.op === "/" && form.bk === "col" && <p className="sfNote">{t("tidyDivideNote")}</p>}
       </>
     );
   else if (form.kind === "part")
@@ -353,7 +353,7 @@ function Form({ view, form, actions }: { view: ColumnsView; form: FormState; act
           sizes ? "decimal" : form.type,
           "form:type",
           t("tidyResultType"),
-          [["", t("tidyAsComputed")], ...["boolean", "int", "long", "float", "double", "decimal", "date", "timestamp", "timestamptz", "time", "string", "binary"].map((v): [string, string] => [v, v === "decimal" ? "decimal(…)" : v])],
+          [["", t("tidyAsComputed")], ...["boolean", "int", "long", "float", "double", "decimal", "date", "timestamp", "timestamptz", "time", "string", "binary"].map((v): [string, string] => [v, v === "decimal" ? typeName(v) + " · decimal(…)" : exactType(v)])],
           (f, v) => (f.type = v === "decimal" ? "decimal(18,2)" : v),
         )}
       </Labelled>

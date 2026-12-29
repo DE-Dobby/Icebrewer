@@ -10,6 +10,7 @@ import { num } from "../../core/values";
 import type { PanelProps } from "../../editor/registry";
 import { useEditor } from "../../editor/useEditor";
 import { PathPick } from "../../dialogs/browse/PathPick";
+import { HeaderBox } from "./HeaderBox";
 import { RunDatePath } from "../runDate";
 import { SkipSetting } from "../documents/SkipSetting";
 import { partsApi, type Ask } from "../parts/api";
@@ -36,6 +37,7 @@ export function FilePanel({ step: key, n }: PanelProps) {
   const [pattern, setPattern] = useState(path.trim());
   // The path as this box last wrote it. Another one came from elsewhere, as from Undo.
   const written = useRef(path);
+  const opened = useRef(path.trim());
   useEffect(() => {
     const input = field.current!;
     const left = () => setPattern(input.value.trim());
@@ -109,12 +111,13 @@ export function FilePanel({ step: key, n }: PanelProps) {
           </label>
         </PathPick>
         <RunDatePath step={key} n={n} />
+        {/* Not when the path is left: the click which leaves it would miss what the box moves. */}
+        {csvPath(path.trim()) ? <HeaderBox key={path.trim()} step={key} n={n} fresh={path.trim() !== opened.current} /> : null}
         <details>
           <summary>{t("stepMore")}</summary>
           <label>{n.c[1][0]}{select(1, [["", t("allFiles")], ["true", t("newFiles")]])}{hint(1)}</label>
           <label {...csv}>{n.c[2][0]}{text(2)}{hint(2)}</label>
           <label {...csv}>{n.c[3][0]}{text(3)}{hint(3)}</label>
-          <label {...csv}>{n.c[4][0]}{select(4, [["", t("csvDefault")], ["true", t("csvFirst")], ["false", t("csvGenerate")]])}{hint(4)}</label>
         </details>
         <SkipSetting path={path} only={n.c[1][1]} raw={!!n.raw} skip={n.unreadable === "skip"} savedPath={path}
           stopped={s.S[key] === "failed"} onChange={(value) => edit(() => void (n.unreadable = value))} />

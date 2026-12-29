@@ -9,7 +9,7 @@ from shutil import copy
 
 import pytest
 
-from icebrewer import cli, i18n, jobs, server, storage
+from icebrewer import budget, cli, i18n, jobs, server, storage, turns
 
 
 @pytest.fixture
@@ -75,6 +75,7 @@ def test_apply_keeps_the_id_a_file_was_given(tmp_path, call):
 
 def test_logs_of_a_job_or_run_which_does_not_exist(tmp_path, call):
     path = job(tmp_path, "a")
+    (tmp_path / ".icebrewer").mkdir()  # A project, so that logs reads it.
     assert call("logs", "nothing", fail=True) == {"error": "Unknown job nothing"}
     call("apply", path)
     assert call("logs", "a") == []
@@ -178,7 +179,7 @@ def test_failure(tmp_path, call):
     call("apply", job(tmp_path, "a", condition="id > 1"))
     call("apply", job(tmp_path, "b", ["a"]))
     call("run", "a", fail=True)
-    assert not call("logs", "b")
+    assert [r["status"] for r in call("logs", "b")] == ["not_run"]
     assert call("logs", "a")[0]["status"] == "failed"
 
 
@@ -201,6 +202,11 @@ def test_shared_catalog(tmp_path, call):
 
 
 def test_other_jobs_run_while_a_job_is_validated(tmp_path, call, monkeypatch):
+    # With room for both. What is validated has a place in the line, too.
+    (tmp_path / "line").mkdir(mode=0o700)
+    monkeypatch.setenv("ICEBREWER_SHARED", str(tmp_path / "line"))
+    monkeypatch.setattr(turns, "spare", lambda: 64 << 30)
+    budget.choose("custom", 4 << 30, 2)
     call("apply", job(tmp_path, "a"))
     execute = jobs.engine.execute
 
@@ -224,7 +230,9 @@ def test_a_job_deleted_while_another_is_validated(tmp_path, call, monkeypatch):
 
     path = job(tmp_path, "b", after=["a"])
     monkeypatch.setattr(jobs.engine, "execute", validate)
-    assert call("apply", path, fail=True)["error"] == "Unknown job a in after"
+    assert call("apply", path, fail=True)["error"] == (
+        "Unknown job a in after. Apply the file of a first"
+    )
     assert call("list") == []
 
 
@@ -288,19 +296,17 @@ def test_the_jobs_a_failure_left_out_are_named(tmp_path, call, capsys, monkeypat
         call("apply", path)
     call("apply", job(tmp_path, "b", after=["a"], condition="id > 9"))
     report = call("run", "a", "--date", "2026-01-02", fail=True)
-    assert report["not_run"] == ["c", "d"]
+    # c does not need b, so it ran. d needs both.
+    assert report["not_run"] == ["d"]
     root = f"icebrewer --root {shlex.quote(str(tmp_path))} run"
-    assert report["not_run_commands"] == [
-        f"{root} c --date 2026-01-02",
-        f"{root} d",
-    ]
+    assert report["not_run_commands"] == [f"{root} d"]
     monkeypatch.setattr(sys, "argv", ["icebrewer", "--root", str(tmp_path), "run", "a"])
     with pytest.raises(SystemExit):
         cli.main()
-    said = i18n.strings("en")["notRun"].format(jobs="c, d")
+    said = i18n.strings("en")["notRun"].format(jobs="d")
     assert said in capsys.readouterr().err.splitlines()
     shown = editor_run(tmp_path / "a.yaml")
-    assert shown["not_run"]["jobs"] == ["c", "d"]
+    assert shown["not_run"]["jobs"] == ["d"]
     # Only what a resume of the failed job does not reach needs another run.
     report = call("run", "b", fail=True)
     assert "not_run" not in report
@@ -445,15 +451,16 @@ jobs.run(Path(sys.argv[1]),'a')
             text=True,
         )
         assert select.select([waiter.stderr], [], [], 90)[0]
-        assert waiter.stderr.readline().strip() == strings(lang)["waitForRun"].format(
-            job="a"
-        )
+        t = strings(lang)
+        said = t["linePlace"].format(place=1) + " · " + t["lineSame"]
+        assert waiter.stderr.readline().strip() == said
         assert waiter.poll() is None
     finally:
         p.kill()
         p.wait()
     out, err = waiter.communicate(timeout=90)
-    assert not err and waiter.returncode == 0 and json.loads(out)["run_id"]
+    assert err.strip() == t["lineStarted"]
+    assert waiter.returncode == 0 and json.loads(out)["run_id"]
     assert [r["status"] for r in jobs.logs(tmp_path, "a")] == ["success", "failed"]
     call("run", "a")
 

@@ -88,7 +88,7 @@ Removing a Docker image leaves bind mounts intact. Neither removes these files.
 - In the project root (current directory or `--root`), `.icebrewer/` can
   contain `jobs.db` (jobs and history), `locks/`, the `example` marker and
   a saved `memory.txt` setting. The local catalog adds `catalog.db` and
-  `<namespace>/<table>/` with data and metadata. **Deleting this folder
+  `<namespace>/<table>/` with data and metadata. [Table care](care.md) adds `care.db`. **Deleting this folder
   deletes local tables and history.**
 - Editor drafts live in `.icebrewer/drafts/` inside the already ignored
   `.icebrewer/` folder. Keep it with the project when moving or backing up

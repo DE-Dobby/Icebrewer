@@ -36,3 +36,12 @@ test("the run date takes the place of a date or of the star in a path", () => {
   assert.equal(uses("day = $run_date"), true);
   assert.equal(uses("note = '$run_date'"), false);
 });
+
+test("a split step's overlap stays its own setting", () => {
+  const graph = openGraph({
+    docs: { type: "file", x: 10, y: 20, path: "docs/*.md", mode: "all" },
+    pieces: { type: "split", x: 10, y: 140, split: 500, overlap: 50, inputs: ["docs"] },
+  }, {});
+  assert.equal(graph.N.pieces.overlap, undefined);
+  assert.equal(serialize(graph).pieces.overlap, 50);
+});

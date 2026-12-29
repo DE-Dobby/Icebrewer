@@ -147,6 +147,7 @@ def environment(tmp_path, catalog, port, dead):
         AWS_SHARED_CREDENTIALS_FILE=str(tmp_path / "aws-credentials"),
         AWS_EC2_METADATA_DISABLED="true",
         ICEBREWER_CATALOG=catalog,
+        ICEBREWER_SHARED=os.environ["ICEBREWER_SHARED"],
         PYICEBERG_CATALOG__SIDE__URI=(
             f"http://127.0.0.1:{dead}/api?token={quote_plus(QUERY_SECRET)}"
         ),

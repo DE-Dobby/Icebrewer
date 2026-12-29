@@ -74,7 +74,7 @@ vectors.tokenizer = lambda model, preview=False: SimpleNamespace(
 
 
 @contextmanager
-def editor(tmp_path, browser, lang, setup=""):
+def editor(tmp_path, browser, lang, setup="", press=False):
     root = Path(__file__).resolve().parents[1]
     path = tmp_path / "orders.yaml"
     if not path.exists():
@@ -89,12 +89,18 @@ def editor(tmp_path, browser, lang, setup=""):
     )
     if "ICEBREWER_TEST_TOKENIZER" in os.environ:  # The local_tokenizer fixture.
         setup = LOCAL_TOKENIZER + setup
+    if setup:
+        # Here, so that it reaches the processes of the runs, too.
+        folder = tmp_path / ".patched"
+        folder.mkdir(exist_ok=True)
+        (folder / "sitecustomize.py").write_text(setup, encoding="utf-8")
+        env["PYTHONPATH"] = os.pathsep.join((str(folder), str(root)))
     proc = subprocess.Popen(
         [
             sys.executable,
             "-u",
             "-c",
-            setup + "\nfrom icebrewer.cli import main; main()",
+            "from icebrewer.cli import main; main()",
             "ui",
             path.name,
             "--port",
@@ -107,12 +113,15 @@ def editor(tmp_path, browser, lang, setup=""):
         text=True,
         env=env,
     )
-    context = browser.new_context(viewport={"width": 1280, "height": 720})
-    page = context.new_page()
-    page.set_default_timeout(20000)
+    context = None
     try:
+        context = browser.new_context(viewport={"width": 1280, "height": 720})
+        page = context.new_page()
+        page.set_default_timeout(20000)
         page.goto(proc.stdout.readline().strip())
         page.locator(".n:visible, #overview:not([hidden])").first.wait_for()
+        if press:
+            choose_last(page)
         yield page
     except Exception:
         if folder := os.environ.get("ICEBREWER_SCREENSHOTS"):
@@ -123,9 +132,29 @@ def editor(tmp_path, browser, lang, setup=""):
                 )
         raise
     finally:
-        context.close()
+        stop(proc, context)
+
+
+def stop(proc, context):
+    """Close the page of a test and end its server, also where the browser is
+    gone: the server would stay behind the tests."""
+    try:
+        if context:
+            # A request which a route still holds fails when the page closes, and
+            # the error would come out in the next test of this browser.
+            with suppress(Exception):
+                for page in context.pages:
+                    page.unroute_all(behavior="ignoreErrors")
+                context.unroute_all(behavior="ignoreErrors")
+            context.close()
+    finally:
         proc.terminate()
         proc.wait(timeout=60)
+
+
+def choose_last(page):
+    """Press the card of the job's last step. A job opens with no step chosen."""
+    page.locator("#cv .n").last.click()
 
 
 def until(page, ready, seconds=20):
@@ -198,6 +227,13 @@ def step(page, key):
     return steps(page)[key]
 
 
+def ran(page):
+    """The reply which ends a run has come. A card can turn red before it, from
+    the run's progress, and the reply then chooses the failed step. Until it
+    comes, the settings give way to the live view."""
+    page.locator("#ins:not([hidden])").wait_for(state="attached")
+
+
 def saved(page):
     """Nothing is left to save and nothing is running."""
     page.locator("#saveState.clean").wait_for()
@@ -217,7 +253,7 @@ def chosen(page):
 
 
 def shown_tab(page):
-    """The tab of the step panel: cfg, main or search."""
+    """The tab of the step's result: main or search."""
     found = page.locator("#ins .tabs [aria-selected=true]")
     return found.get_attribute("data-b") if found.count() else None
 
@@ -234,14 +270,14 @@ def view(page):
     return [chosen(page), shown_tab(page)]
 
 
-def open_step(page, key, tab="cfg", leave=False):
-    """Choose a card and one of its tabs, by default the settings. With leave,
+def open_step(page, key, tab=None, leave=False):
+    """Choose a card, whose settings then show, and a tab of its result. With leave,
     an unfinished step which is open is left as it is."""
     card(page, key).click()
     if leave and page.locator("#stepLeave[open]").count():
         page.click('#stepLeave [data-choice="leave"]')
     button = page.locator(f'#ins [data-b="{tab}"]')
-    if button.get_attribute("aria-selected") != "true":
+    if tab and button.get_attribute("aria-selected") != "true":
         button.click()
 
 
@@ -319,9 +355,11 @@ def idle(page):
 def redraw(page):
     """Draw the panel of the chosen step again, and once more with what the
     answers to the first drawing brought. It takes the focus from a field."""
+    key = chosen(page)
+    other = next(k for k in keys(page) if k != key)
     for _ in range(2):
-        for tab in ("main", "cfg"):
-            page.click(f'#ins .tabs [data-b="{tab}"]')
+        card(page, other).click()
+        card(page, key).click()
         page.wait_for_load_state("networkidle")
         frames(page)
 

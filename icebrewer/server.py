@@ -1,5 +1,6 @@
 import atexit
 import base64
+import hashlib
 import html
 import importlib
 import json
@@ -11,35 +12,64 @@ import re
 import secrets
 import socketserver
 import sys
+import time
+from collections import Counter, OrderedDict
+from datetime import datetime, timezone
 from decimal import Decimal
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryFile
-from threading import Lock
+from threading import Event, Lock, Thread
 
+from .arrow_values import readable
 from . import (
+    calculation,
     browse,
+    budget,
+    care_api,
+    care_keep,
+    care_lock,
+    chains,
     chosen as parts_chosen,
     connections,
     database,
+    day_history,
     drafts,
+    job_diff,
     files,
+    history_api,
+    job_history,
     jobs,
     memory,
+    night_server,
     notify,
     overview,
     preview,
+    python_assist,
+    python_step,
     project_files,
+    range_server,
+    reasons,
     resume as recovery,
     run_date,
     snapshots,
     start,
     storage,
+    turns,
     versions,
+    worker,
 )
 from .comparison_view import blocks, display_types
-from .i18n import language, strings, translate_error
+from .i18n import (
+    cannot_resume,
+    SKIPPED,
+    held_because,
+    stopped_said,
+    language,
+    strings,
+    translate_error,
+)
 from .integrity import Written, written
 from . import pipeline
 from .pipeline import (
@@ -56,9 +86,11 @@ from .privacy import diagnostic
 from .state import Changed, content, digest, state_path, utf8_text
 
 MAX_BODY = drafts.LIMIT
+PATIENCE = 20  # Seconds which a run may keep the request that started it.
+LOST = object()
 FONTS = frozenset(
-    f"/fonts/IBMPlexSansKR-{weight}.woff2"
-    for weight in ("Regular", "Medium", "SemiBold", "Bold")
+    [f"/fonts/Pretendard-{w}.subset.woff2" for w in ("Regular", "Medium", "SemiBold", "Bold")]
+    + [f"/fonts/IBMPlexMono-{w}.woff2" for w in ("Regular", "Medium")]
 )
 
 
@@ -78,6 +110,37 @@ DEFAULT_NAMES = dict(
     sql="custom",
 )
 FRAGMENTS = ("fonts.html", "stations.svg")
+# The parts of a page which it fetches when first needed.
+# The requests of the screens which run code of a project, or preview it.
+ASKS_PYTHON = (
+    "/run",
+    "/start",
+    "/flow",
+    "/range_start",
+    "/run_all",
+    "/resume_all",
+    "/resume_run",
+)
+PARTS = {
+    f"/part/{name}.js": name
+    for name in (
+        "editor-code",
+        "editor-files",
+        "editor-history",
+        "editor-yaml",
+        "jobs-more",
+        "python-ask",
+    )
+}
+
+
+def build_mark():
+    """Which build the pages and their parts are of."""
+    built = Path(__file__).with_name("web")
+    found = hashlib.sha256()
+    for file in sorted([*built.glob("*.js"), *built.glob("*.css")]):
+        found.update(file.read_bytes())
+    return found.hexdigest()[:12]
 
 
 def inline_bundle(page, name, sentences, nonce):
@@ -89,12 +152,47 @@ def inline_bundle(page, name, sentences, nonce):
     named = set(re.findall(r"""(?<=["'`])\w+(?=["'`])""", js))
     used = {key: text for key, text in sentences.items() if key in named}
     # A block of data, which the browser does not run. "<" must not end it early.
-    data = json.dumps(used, ensure_ascii=False).replace("<", "\\u003c")
+    data = json.dumps(used, ensure_ascii=False, separators=(",", ":"))
+    data = data.replace("<", "\\u003c")
     return page.replace(f"<!-- {name}.css -->", f"<style>\n{css}</style>").replace(
         f"<!-- {name}.js -->",
+        f'<meta name="icebrewer-build" content="{build_mark()}">\n'
         f'<script type="application/json" id="i18n">{data}</script>\n'
         f'<script nonce="{nonce}">\n{js}</script>',
     )
+
+
+def page_part(name, sentences):
+    """A part of a page which it fetches when first needed: the style, the
+    sentences its script names, and the script.
+
+    After an update of the program an open page may ask for a part which was
+    built for another page. That part does nothing but say so."""
+    built = Path(__file__).with_name("web")
+    style = built / f"{name}.css"  # A part without one has its styles in the page.
+    css = style.read_text(encoding="utf-8") if style.exists() else ""
+    js = (built / f"{name}.js").read_text(encoding="utf-8")
+    named = set(re.findall(r"""(?<=["'`])\w+(?=["'`])""", js))
+    used = {key: text for key, text in sentences.items() if key in named}
+    return (
+        "if (document.querySelector('meta[name=icebrewer-build]')?.content !== "
+        f"'{build_mark()}') window.icebrewerUpdated = true;\nelse {{\n"
+        "document.head.appendChild(document.createElement('style')).textContent="
+        f"{json.dumps(css)};\n"
+        f"icebrewerShared.i18n.addStrings({json.dumps(used, ensure_ascii=False)});\n"
+        f"{js}\n}}"
+    )
+
+
+def range_reason(root, item, lang):
+    """Why a range of dates stopped, in the words of the jobs list."""
+    found = []
+    with suppress(Exception):
+        found = jobs.logs(root, item["failed_job"], latest=True)
+    for step in (found[0].get("steps") or {}).values() if found else ():
+        if step.get("status") == "failed" and step.get("error"):
+            return list_failure(step["error"], lang)
+    return translate_error(str(item["error"]), lang)
 
 
 def translate_reasons(steps, lang):
@@ -108,6 +206,9 @@ def translate_reasons(steps, lang):
         ]:
             if "reason" in entry:
                 entry["reason"] = translate_error(entry["reason"], lang)
+        # What could not be kept of the types a Python step was given.
+        if notes := (item.get("account") or {}).get("python_notes"):
+            item["account"]["python_notes"] = [translate_error(n, lang) for n in notes]
 
 
 def localize_drafts(result, lang):
@@ -192,7 +293,19 @@ def parse_number(value):
     return value
 
 
-def snapshot_details(table, snap):
+def gained_columns(summary):
+    """The columns a load added, which its snapshot names."""
+    said = summary.get("icebrewer.new-columns")
+    try:
+        names = json.loads(said or "[]")
+    except ValueError:
+        return {}
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return {}
+    return {"new_columns": names} if names else {}
+
+
+def snapshot_details(table, snap, number=None):
     summary = snap.summary
     mode = summary.get("load-mode") or summary.operation.value
     # A PyIceberg overwrite can end with an append after a delete in
@@ -212,6 +325,7 @@ def snapshot_details(table, snap):
     # an append of no rows writes no added-records.
     return {
         "id": str(snap.snapshot_id),
+        **({} if number is None else {"number": number}),
         "current": table.current_snapshot() == snap,
         "run_id": summary.get("run-id"),
         "job": summary.get(files.JOB),
@@ -220,6 +334,7 @@ def snapshot_details(table, snap):
         "added": int(summary.get("added-records") or 0),
         "rows": storage.stored_rows(snap),  # None beside delete files.
         **storage.changes(summary),
+        **gained_columns(summary),
     }
 
 
@@ -240,14 +355,21 @@ def history(root, steps):
         table = cat.load_table(target)
         if not table.current_snapshot():
             continue
+        published = storage.published(table)
+        numbers = care_keep.numbers(table, published)
         result[key] = [
-            snapshot_details(table, snap) for snap in storage.published(table)
+            snapshot_details(table, snap, numbers[snap.snapshot_id])
+            for snap in published
         ]
     return result
 
 
 def editor_listing(root):
     items = overview.listing(root)
+    numbers = job_history.versions(root)
+    for item in items:
+        if item["id"] in numbers:
+            item["version"] = numbers[item["id"]]
     result = drafts.listing(root)
     if result["drafts"]:
         with jobs.database(root) as db:
@@ -272,13 +394,48 @@ def editor_listing(root):
     )
 
 
+def _python_failure(message, labels):
+    """The reason of a failed Python step on a card. Its message is long, with the
+    inputs or a command at the end, so no part of it is cut out."""
+    # The message may have been put into Korean already.
+    if found := re.search(
+        r"Python error in .+?\.py(?: line (\d+))?: |\.py(?: (\d+)번째 줄)?에서 Python 오류: ",
+        message,
+    ):
+        line = found[1] or found[2]
+        return labels["pyLineBrief"].format(line=line) if line else labels["pyCodeBrief"]
+    if found := re.search(
+        r"Python code in .+?\.py needs the package ([\w.]+)\. "
+        r"|\.py의 Python 코드에 ([\w.]+) 패키지가 필요해요",
+        message,
+    ):
+        return labels["pyPackageBrief"].format(name=found[1] or found[2])
+    for pattern, key in (
+        (r"Python code in .+?\.py ran longer than |초를 넘겼어요", "pyTimeBrief"),
+        (
+            r"Python code in .+?\.py ended the process without|결과 없이 프로세스를 끝냈어요",
+            "pyEndedBrief",
+        ),
+        (r"Python code is switched off for this project", "pyOffBrief"),
+        (r"The code file .+?\.py changed outside", "pyChangedBrief"),
+    ):
+        if re.search(pattern, message):
+            return labels[key]
+    return None
+
+
 def short_failure(message, lang):
     """Use the same small set of reasons as the privacy-safe history."""
     # Redact before anything is cut, so that no part of a secret is left.
     message = diagnostic(message)
+    engine_errors = calculation.errors()
     labels = strings(lang)
+    if said := _python_failure(message, labels):
+        return said
     if message.startswith("No file for run date "):
         return labels["badFile"]
+    if found := re.match(r"No files match (.+?)(?: · | \(Raw tables saved|$)", message):
+        return labels["listNoFile"].format(file=re.split(r"[/\\]", found[1])[-1])
     # A part may be named "3. Cancel", so the sentence is not cut at its dot.
     if " in this file. Choose the parts" in message:
         return labels["partsBrief"]
@@ -288,17 +445,30 @@ def short_failure(message, lang):
         return labels["minRowsBrief"].format(
             n=f"{int(match[1]):,}", actual=f"{int(match[2]):,}"
         )
-    if "SQL error: ParserError" in message:
+    if match := re.search(
+        r"Stopped because the header has no column (.+?)\. Expected ", message, re.S
+    ):
+        return labels["headerMissingBrief"].format(columns=match[1])
+    if re.search(r"Stopped because the first [0-9]+ lines have no header\.", message):
+        return labels["headerNoneBrief"]
+    if engine_errors.syntax in message:
         return labels["sqlBrief"]
     if localized := database.localized_failure(message, lang):
         return localized.split(". ", 1)[-1].split(". ")[0]
+    if "CSV header only." in message:
+        return translate_error(message[message.index("CSV header only.") :], lang)
     if match := re.search(r"CSV line ([0-9]+)\b", message):
         return labels["csvBrief"].format(line=f"{int(match[1]):,}")
     if match := re.search(
-        r"(?:Schema error: No field named |Unknown column )([^\W\d]\w{0,62})(?:\.|$)",
+        rf"(?:{re.escape(engine_errors.schema + engine_errors.no_field)}|Unknown column )([^\W\d]\w{{0,62}})(?:\.|$)",
         diagnostic(message),
     ):
         return labels["badColumn"].format(column=match[1])
+    if match := re.search(
+        rf"{engine_errors.missing_table}|^SQL reads (.+?), which is no input",
+        message,
+    ):
+        return labels["noInputBrief"].format(name=match[1] or match[2])
     reason = jobs.safe_error(message)
     key = "notifyReason" + reason.title().replace(" ", "")
     if key in labels:
@@ -307,15 +477,20 @@ def short_failure(message, lang):
         return labels["badFile"]
     if message == "Step failed":
         return labels["stepIssue"]
-    if ": " in message and ("/" in message or "\\" in message):
+    # What the step says of its code file: only the file is left out.
+    if found := re.search(r"\.py: ", message):
+        message = message[found.end() :]
+    elif ": " in message and ("/" in message or "\\" in message):
         message = message.rsplit(": ", 1)[-1]
     text = translate_error(message, lang).split(" · ")[0].split(". ")[0].splitlines()[0]
-    return text if len(text) <= 30 else text[:29] + "…"
+    # A failed card shows two lines of it.
+    return text if len(text) <= 70 else text[:69] + "…"
 
 
 def list_failure(message, lang):
     """The reason under a job name, in plain words. Cards keep the short form."""
     message = diagnostic(message)
+    engine_errors = calculation.errors()
     labels = strings(lang)
 
     def rows(text):
@@ -324,22 +499,31 @@ def list_failure(message, lang):
 
     if match := re.search(r"Expected at least ([0-9]+) rows, found ([0-9]+)", message):
         return labels["listMinRows"].format(n=rows(match[1]), actual=rows(match[2]))
+    if "CSV header only." in message:
+        return translate_error(message[message.index("CSV header only.") :], lang)
     if match := re.search(r"CSV line ([0-9]+)\b", message):
         return labels["listCsv"].format(line=f"{int(match[1]):,}")
-    if "SQL error: ParserError" in message:
+    if engine_errors.syntax in message:
         return labels["listSql"]
-    if message.startswith("No file for run date "):
+    if message.startswith("No file for run date ") or "has to succeed first" in message:
         return translate_error(message, lang)
+    if found := re.match(r"No files match (.+?)(?: · | \(Raw tables saved|$)", message):
+        return labels["listNoFile"].format(file=re.split(r"[/\\]", found[1])[-1])
     if message == "Interrupted":
         return labels["interruptedReason"]
     if match := re.search(
-        r"(?:Schema error: No field named |Unknown column )([^\W\d]\w{0,62})(?:\.|$)",
+        rf"(?:{re.escape(engine_errors.schema + engine_errors.no_field)}|Unknown column )([^\W\d]\w{{0,62}})(?:\.|$)",
         diagnostic(message),
     ):
         return labels["listColumn"].format(column=match[1])
     # History keeps only a category. Anything longer keeps its short form.
     key = "listReason" + message.title().replace(" ", "")
-    return labels.get(key) or short_failure(message, lang)
+    if key in labels:
+        return labels[key]
+    # A reason which history keeps in full is said in full.
+    if message != "Step failed" and jobs.safe_error(message) != message:
+        return translate_error(message, lang)
+    return short_failure(message, lang)
 
 
 def failure_context(steps, results, message, before, after):
@@ -361,6 +545,22 @@ def failure_context(steps, results, message, before, after):
         if previous and previous == current:
             info["unchanged"] = load["table"]
     return info
+
+
+def new_text(path):
+    """What a new job starts from."""
+    return "name: " + json.dumps(path.stem, ensure_ascii=False) + "\n"
+
+
+def holds(path, sent):
+    """Whether the file is what a Save of a new job with ``sent`` writes."""
+    if not isinstance(sent, dict) or path.is_symlink() or not path.is_file():
+        return False
+    try:
+        form = form_of(sent) if "run_date" in sent else pipeline.KEEP
+        return content(path) == render(new_text(path), sent["steps"], form).encode()
+    except (ValueError, KeyError, TypeError, AttributeError, OSError):
+        return False
 
 
 def snapshot(root, path, name, prior):
@@ -408,7 +608,19 @@ def project_listing(root, query=""):
     info = {}
     with jobs.database(root) as db:
         registered = jobs.definitions(db)
-        for filename in files:
+        # Those which ran come first where the list is cut, and before them those
+        # which failed: nothing else would say so.
+        newest = "SELECT max(rowid) FROM runs GROUP BY job"
+        ran = dict(
+            map(tuple, db.execute(f"SELECT job, status FROM runs WHERE rowid IN ({newest})"))
+        )
+        asked = query.strip().lower()
+
+        def rank(filename):
+            status = ran.get(project_files.job_id(root / filename))
+            return filename.lower() != asked, status is None, status == "success"
+
+        for filename in sorted(files, key=rank):
             file = root / filename
             key = project_files.job_id(file)
             prior = registered.get(key)
@@ -440,6 +652,7 @@ def project_listing(root, query=""):
                 name=name,
                 tables=list(tables),
                 revision=digest(data),
+                flow=overview.shape(data.decode()),
                 update=key if prior else None,
                 applied=jobs.applied(prior),
                 run_date=dated,
@@ -448,8 +661,15 @@ def project_listing(root, query=""):
         runs = overview.summaries(
             db, root, {v["job"]: v["tables"] for v in info.values()}
         )
+    shared = Counter(item["job"] for item in info.values())
+    numbers = job_history.versions(root)
     for item in info.values():
         item.update(runs[item["job"]])
+        # Two files of one name, or another file beside a registered job, would
+        # show one number twice.
+        if not item["update"] and shared[item["job"]] == 1:
+            if item["job"] in numbers:
+                item["version"] = numbers[item["job"]]
         if item["update"]:
             # Those runs and rows belong to the registered job, not this file.
             item.update(history=[], targets=[{"table": t} for t in item["tables"]])
@@ -588,16 +808,311 @@ def job_folder(root, path, body):
     return path.parent if path else root
 
 
-def request(path, action, body, root=None, *, observed=None):
+def describe_skipped(result, lang):
+    """Say which jobs after this one did not run, and what else a run or a
+    registration has to say beside its rows."""
+    if result.get("skipped_downstream"):
+        result["skip_notes"] = [
+            strings(lang)[SKIPPED.get(reason, "skippedParents")].format(job=job)
+            for job, reason in result["skipped_downstream"].items()
+        ]
+    words = strings(lang)
+    said = [
+        words["waitingJob"].format(job=job, parents=", ".join(parents))
+        for job, parents in result.get("waiting_downstream", {}).items()
+    ]
+    said += [
+        words["strandedJob"].format(job=job, parents=", ".join(parents))
+        for job, parents in result.get("stranded") or []
+    ]
+    if date := result.get("unused_date"):
+        said.append(words["unusedDate"].format(date=date))
+    if said:
+        result["skip_notes"] = [*result.get("skip_notes", []), *said]
+    if (missed := result.get("not_run")) and missed["jobs"]:
+        words = strings(lang)
+        notes = [words["notRun"].format(jobs=", ".join(missed["jobs"]))]
+        if missed["by_hand"]:
+            named = ", ".join(
+                f"{x['job']} ({x['date']})" if x["date"] else x["job"]
+                for x in missed["by_hand"]
+            )
+            notes.append(
+                words["notRunOpen"].format(job=missed["failed"], jobs=named)
+            )
+        result["skip_notes"] = [*result.get("skip_notes", []), *notes]
+
+
+def line_shown(root, lang):
+    """The line of this computer as every page shows it, in the words which the
+    terminal and the logs use, too."""
+    t = strings(lang)
+    try:
+        found = turns.look()
+    except (OSError, ValueError) as exc:
+        return dict(running=[], waiting=[], room=None, error=str(exc))
+
+    def shown(item):
+        name = turns.called(item, root)
+        result = dict(
+            id=item["id"],
+            job=item["job"] if turns.of(item, root) else None,
+            name=name,
+            scheduled=item["origin"] == "schedule",
+            checks=item.get("checks", False),
+            stopping=bool(item.get("halt")),
+        )
+        if item["state"] == "running":
+            spent = max(0, time.time() - item["started"])
+            left = item["left"]
+            result.update(
+                left=turns.left_text(left, t),
+                done=None if left is None else min(0.97, spent / (spent + left)),
+                stoppable=item["stoppable"],
+                night=item.get("night", False),
+            )
+        else:
+            result.update(
+                place=item["place"],
+                where=t["linePlace"].format(place=item["place"]),
+                why=turns.reason(item, t, root),
+            )
+        return result
+
+    short = found["short"]
+    return dict(
+        running=[shown(e) for e in found["running"]],
+        waiting=[shown(e) for e in found["waiting"]],
+        room=t["lineRoom"].format(job=turns.called(short, root)) if short else None,
+        jobs=found["jobs"],
+    )
+
+
+def changed_elsewhere(root, path, name, seen):
+    """For a page which shows the version ``seen``: the one on the disk, where
+    that is another."""
+    if not seen:
+        return {}
+    try:
+        registered = {}
+        if state_path(root, "jobs.db").exists():
+            with jobs.database(root) as db:
+                registered = jobs.definitions(db)
+        prior = registered.get(name)
+        if prior and prior["path"] != str(path.resolve()):
+            return {}
+        data, token = snapshot(root, path, name, prior)
+    except (ValueError, OSError):
+        return {}
+    if token == seen:
+        return {}
+    by = drafts.writer(path, token)
+    return {"changed": dict(by, revision=token, missing=data is None)}
+
+
+def writable_steps(text, steps, form):
+    """The YAML of the steps which can be written, those steps, and the names of
+    the ones which are not finished: a comparison shows all the others."""
+    steps, left = dict(steps), []
+    while True:
+        try:
+            return render(text, steps, form), steps, left
+        except ValueError as exc:
+            # "checked: ..." or "serve.checked: ..." names the step.
+            key = str(exc).partition(":")[0].rpartition(".")[2]
+            if key not in steps:
+                raise
+            gone = steps.pop(key)
+            left.append(gone.get("name") or key)
+            # What read it reads what it read.
+            for other, step in steps.items():
+                if key in step.get("inputs", ()):
+                    inputs = [
+                        x
+                        for i in step["inputs"]
+                        for x in (gone.get("inputs", [])[:1] if i == key else [i])
+                    ]
+                    steps[other] = dict(step, inputs=inputs)
+
+
+def differs(path, text, body):
+    """How what a page would save differs from the file, or from the draft of
+    another tab. ``same`` where there is nothing to choose between. Where the
+    steps and the job settings shown are alike, ``only`` names what is not."""
+    form = form_of(body) if "run_date" in body else pipeline.KEEP
+    try:
+        mine, shown, left = writable_steps(text, body["steps"], form)
+        wanted = mine
+        if other := body.get("theirs"):
+            before, cards, theirs_left = writable_steps(
+                text,
+                other["steps"],
+                form_of(other) if "run_date" in other else pipeline.KEEP,
+            )
+            left = list(dict.fromkeys(left + theirs_left))
+        else:
+            before = text
+            cards = compile_graph(parse(text), editor=True)["steps"]
+            positions(path, cards)
+            # What this page would have written over the file it was opened from:
+            # that keeps the comments and hidden settings the page holds.
+            if isinstance(base := body.get("base"), str):
+                wanted = render(base, shown, form)
+        found = job_diff.compare(before, mine, path=path.name)
+        only, hidden, opened = [], [], None
+        if not any(found[k] for k in ("added", "removed", "changed", "job")):
+            if wanted != before and not other:
+                if parse(wanted) != parse(before):
+                    change = job_diff.compare(before, wanted, path=path.name)
+                    hidden = [x["setting"] for x in change["job"]]
+                    only.append("settings")
+                else:
+                    only.append("comments")
+            remap = pipeline.saved_ids(
+                shown, compile_graph(parse(mine), editor=True)["steps"]
+            )
+            if not other:
+                # What a page shows which opens the file, under this page's names.
+                back = {there: here for here, there in remap.items()}
+                opened = {
+                    back.get(key, key): dict(
+                        step, inputs=[back.get(i, i) for i in step.get("inputs", [])]
+                    )
+                    for key, step in cards.items()
+                }
+            if any(
+                (there := cards.get(remap.get(key, key), cards.get(key)))
+                and "x" in there
+                and "x" in step
+                and (there["x"], there["y"]) != (step["x"], step["y"])
+                for key, step in shown.items()
+            ):
+                only.append("layout")
+    except (ValueError, KeyError) as exc:
+        return {"error": str(exc)}
+    alike = not any(found[k] for k in ("added", "removed", "changed", "job"))
+    if left:
+        # A step which is left out is not thereby gone from the other version.
+        for kind in ("added", "removed", "changed"):
+            found[kind] = [x for x in found[kind] if x.get("name") not in left]
+    return dict(
+        found,
+        same=alike and not only and not left,
+        only=only,
+        hidden=hidden,
+        unfinished=left,
+        opened=opened,
+    )
+
+
+def listed_file(root, body):
+    """A file of the jobs page as the job it would be, and the registered state
+    which it was shown beside."""
+    filename = body["filename"]
+    if not project_files.candidate(root, filename):
+        raise Changed()
+    file = root / filename
+    data = content(file)
+    if data is None or digest(data) != body.get("revision"):
+        raise Changed()
+    key = project_files.job_id(file)
+    item = dict(id=key, path=str(file.resolve()), version=data.decode())
+    with jobs.database(root) as db:
+        known = jobs.definitions(db)
+    expected = body.get("applied", "missing")
+    if jobs.applied(known.get(key)) != expected:
+        raise Changed("stateChanged")
+    return item, expected
+
+
+def follow_registration(root, item):
+    """An editor which has this file open may go on once the jobs page has
+    registered it: the file is the same."""
+    path = Path(item["path"])
+    with jobs.database(root) as db:
+        prior = jobs.definitions(db).get(item["id"])
+    known = root, path, item["id"], item["version"].encode(), content(layout_file(path))
+    drafts.follow(editor_token(*known, prior), editor_token(*known, item))
+
+
+def words_of_run(item, lang):
+    """Say in one line why a run of the history stopped. The record's own
+    words stay on the server."""
+    error = item.pop("error", None)
+    if item.get("stopped"):
+        # As the list of jobs says it: somebody stopped it, nothing broke off.
+        item["reason"] = stopped_said(item, lang)
+    elif error:
+        item["reason"] = list_failure(error, lang)
+    elif held := item.get("blocked_by"):
+        item["reason"] = held_because(held["name"], lang)
+    elif waits := item.get("retry"):
+        item["reason"] = list_failure(waits["reason"], lang)
+
+
+def request(
+    path,
+    action,
+    body,
+    root=None,
+    *,
+    observed=None,
+    runner=None,
+    on_file=None,
+    around=nullcontext,
+):
+    """Answer one request of a page. ``runner`` runs a job as ``jobs.run`` does.
+    ``on_file`` is given what the page may go on with once a run has its file.
+    A long calculation of Save is done inside of ``around``."""
     root = root or path.parent
+    runner = runner or jobs.run
     name = None
     if action.startswith("draft_"):
         return drafts.request(root, action, body)
     if action == "example":
         start.create(root, language(body.get("lang")))
         return {"file": start.JOB}
+    if action.startswith("care_"):
+        return care_api.request(root, action, body)
+    if action == "history_week":
+        return day_history.week(
+            root,
+            body["edges"],
+            body["day"],
+            job=body.get("job"),
+            only=body.get("only"),
+            limit=body.get("limit", day_history.SHOWN),
+        )
+    if action == "table_lineage":
+        from .lineage import editor
+
+        # As the editor traces it, over the job as it is registered.
+        job = jobs.lookup(root, jobs.identifier(body["job"]))
+        file = Path(job["path"])
+        text = file.read_text(encoding="utf-8")
+        with dated(rule_of(text, {}), {}):
+            steps = compile_graph(parse(text), editor=True)["steps"]
+            return editor(root, file, steps, text=text)
+    if action.startswith("table_") and action != "table_name":
+        from . import table_view
+
+        return table_view.request(root, action, body)
+    if action.startswith("changes_"):
+        return history_api.request(root, action, body)
     if action == "busy":
         return {"busy": memory.busy()}
+    if action == "budget":
+        if "choice" in body:
+            budget.choose(body["choice"], body.get("memory"), body.get("jobs"))
+        found = budget.describe(root)
+        # "jobs" is the list of jobs in every other answer.
+        return dict(found, at_once=found.pop("jobs"))
+    if action == "line":
+        if "op" in body and not (done := turns.act(body["op"], body["id"])):
+            if done is None and body["op"] in ("stop", "cancel"):
+                raise ValueError(strings("en")["lineFinished"])
+            raise ValueError("The job is no longer in the line")
+        return {}
     if action == "snapshot_rows":
         name = storage.name(body["table"])
         pin = int(body["snapshot"])
@@ -609,7 +1124,7 @@ def request(path, action, body, root=None, *, observed=None):
             with storage.reading(name, table):
                 sample = memory.scan(snapshots.scan(table, pin, limit=10))
             memory.check(sample.nbytes * 4)
-            rows = sample.to_pylist()
+            rows = readable(sample).to_pylist()
             memory.check()
             return {"rows": rows, "types": {f.name: str(f.type) for f in sample.schema}}
     if action == "tables":
@@ -638,7 +1153,7 @@ def request(path, action, body, root=None, *, observed=None):
             base = path.parent
         with dated(registered_rule(root, path, body), body):
             return catalog_browse.incoming(
-                root, base, body["doc"]["steps"], body["target"]
+                root, base, body["doc"]["steps"], body["target"], bool(body.get("load"))
             )
     if action == "suggest":
         return {"filename": project_files.available(root, body["name"])}
@@ -653,6 +1168,14 @@ def request(path, action, body, root=None, *, observed=None):
                 body["steps"],
                 lambda: describe(root, body["steps"], body["key"], observed),
             )
+    if action == "incremental":
+        from .catalog_browse import guarded
+        from .incremental_view import view
+
+        with connections.project(root):
+            return guarded(
+                root, body["steps"], lambda: view(root, body["steps"], body["key"])
+            )
     if action == "conditions":
         from . import conditions
 
@@ -661,6 +1184,13 @@ def request(path, action, body, root=None, *, observed=None):
         return dated_file(root, body)
     if action == "paths":
         return project_files.suggestions(root, body.get("prefix", ""))
+    if action == "folder":
+        return project_files.folder_listing(
+            job_folder(root, path, body),
+            str(body.get("folder", "")),
+            str(body.get("query", "")),
+            body.get("offset", 0),
+        )
     if action == "browse":
         return browse.listing(
             root, *(str(body.get(k, "")) for k in ("folder", "path", "query"))
@@ -679,28 +1209,26 @@ def request(path, action, body, root=None, *, observed=None):
                 base, body["path"], body["page"], body["width"]
             )
             return {"png": base64.b64encode(picture).decode()}
+    if action == "header":
+        from . import header
+
+        with dated(registered_rule(root, path, body), body):
+            return header.look(job_folder(root, path, body), body)
     if action == "files":
         return project_listing(root, str(body.get("query", "")))
     if action == "register":
-        filename = body["filename"]
-        if not project_files.candidate(root, filename):
-            raise Changed()
-        file = root / filename
-        key = project_files.job_id(file)
-        data = content(file)
-        if data is None or digest(data) != body.get("revision"):
-            raise Changed()
-
-        def register_only(prior):
-            if (
-                jobs.applied(prior) != body.get("applied", "missing")
-                or file.is_symlink()
-                or content(file) != data
-            ):
-                raise Changed("stateChanged")
-
-        jobs.apply(root, file, key, data.decode(), commit_editor=register_only)
-        return {"ok": True, "job": key, "revision": jobs.applied(jobs.lookup(root, key))}
+        item, expected = listed_file(root, body)
+        jobs.check(root, item)
+        key = item["id"]
+        stranded = jobs.register(
+            root, key, candidate=item, expected=expected, source="app"
+        )
+        return {
+            "ok": True,
+            "job": key,
+            "revision": jobs.applied(jobs.lookup(root, key)),
+            "stranded": stranded,
+        }
     run_id = body.get("run_id")
     if action == "run" and body.get("resume") is True and not run_id:
         raise ValueError("Resume requires the original run ID")
@@ -712,16 +1240,24 @@ def request(path, action, body, root=None, *, observed=None):
         if not isinstance(run_id, str) or not re.fullmatch(form, run_id):
             raise ValueError(strings("en")["invalidRunId"])
     choice = body.get("job")
-    fresh = False
+    fresh = saved = False
     if isinstance(choice, dict):
         filename = choice["filename"]
         fresh = choice.get("fresh")
         if fresh:
             suggestion = project_files.available(root, filename)
             if suggestion != filename:
-                if action == "revision":
+                if action != "revision":
+                    raise ValueError(strings("en")["jobTaken"])
+                # A Save whose answer was lost: the file which is there may be
+                # the one this page wrote.
+                if not holds(root / filename, body.get("sent")):
                     return {"suggestion": suggestion}
-                raise ValueError(strings("en")["jobTaken"])
+                fresh, saved = False, True
+        elif action == "progress":
+            # A run goes on when its file is gone or cannot be read any more.
+            if Path(filename).name != filename:
+                raise Changed()
         elif not project_files.candidate(root, filename):
             unlisted(root, filename, action, body)
         path = root / filename
@@ -821,9 +1357,12 @@ def request(path, action, body, root=None, *, observed=None):
 
         return searchstart.ai_tools(root, str(body["table"]))
     if action == "append-risk" and body.get("registered"):
-        item = jobs.lookup(root, body["job"])
-        if jobs.applied(item) != body.get("revision"):
-            raise Changed("stateChanged")
+        if "filename" in body:
+            item, _ = listed_file(root, body)
+        else:
+            item = jobs.lookup(root, body["job"])
+            if jobs.applied(item) != body.get("revision"):
+                raise Changed("stateChanged")
         document = compile_graph(parse(item["version"]))
         with dated(document["run_date"], body):
             return files.append_risk(
@@ -846,7 +1385,7 @@ def request(path, action, body, root=None, *, observed=None):
         jobs.delete(root, body["job"], expected=body["revision"])
         return editor_listing(root)
     if action == "start":
-        run = jobs.run(
+        run = runner(
             root,
             body["job"],
             run_id=run_id,
@@ -855,7 +1394,9 @@ def request(path, action, body, root=None, *, observed=None):
         )
         return {
             **editor_listing(root),
+            **{k: run[k] for k in ("unused_date", "stranded") if k in run},
             "skipped_downstream": run.get("skipped_downstream", {}),
+            "waiting_downstream": run.get("waiting_downstream", {}),
         }
     if not path:
         name = body["job"]
@@ -873,9 +1414,11 @@ def request(path, action, body, root=None, *, observed=None):
         "rollback",
         "append-risk",
         "validate-insert",
+        "yaml",
         "step_input",
         "step",
         "flow",
+        "differs",
     ):
         registered = {}
         if state_path(root, "jobs.db").exists():
@@ -902,6 +1445,9 @@ def request(path, action, body, root=None, *, observed=None):
                 "missing": data is None,
                 "draft_path": drafts.location(root, path),
                 "run_date": None,
+                "own_run": drafts.registering.get(body.get("revision")) == token,
+                **({"saved": True} if saved else {}),
+                **({"by": drafts.writer(path, token)} if data is not None else {}),
             }
             try:
                 rule = rule_of(data.decode() if data is not None else "{}", body)
@@ -922,8 +1468,15 @@ def request(path, action, body, root=None, *, observed=None):
             and isinstance(body.get("base"), str)
         ):
             text = body["base"]
-        if fresh:
-            text = "name: " + json.dumps(path.stem, ensure_ascii=False) + "\n"
+        # "Save as another job" goes on from the text of the job which was open.
+        if fresh and not (
+            action == "save"
+            and body.get("replace") is True
+            and isinstance(body.get("base"), str)
+        ):
+            text = new_text(path)
+    if action == "differs":
+        return differs(path, text, body)
     if action == "validate-insert":
         from .source_schema import describe
 
@@ -934,6 +1487,17 @@ def request(path, action, body, root=None, *, observed=None):
         if info.get("error"):
             return {"error": info["error"]}
         return {"ok": True}
+    if action == "yaml":
+        from .yaml_view import shown
+
+        # What Save would write now. Nothing is written.
+        form = form_of(body) if "run_date" in body else pipeline.KEEP
+        if not body.get("unchanged"):
+            text = render(text, body["steps"], form)
+        elif "run_date" in body and rule_of(text, {}) != rule_of(text, body):
+            text = render(text, compile_graph(parse(text), editor=True)["steps"], form)
+        text, lines, hidden = shown(text)
+        return {"text": text, "lines": lines, "hidden": hidden}
     if action == "flow":
         from . import flow
 
@@ -971,9 +1535,10 @@ def request(path, action, body, root=None, *, observed=None):
             )
     name = name or jobs.file_id(root, path)
     if action == "progress":
+        changed = changed_elsewhere(root, path, name, body.get("seen"))
         run = next(iter(jobs.logs(root, name, latest=True)), None)
         if not run:
-            return {"run": None, "same_version": False, "run_date": None}
+            return {"run": None, "same_version": False, "run_date": None, **changed}
         ran_revision = run.pop("revision")
         try:
             text = path.read_text(encoding="utf-8")
@@ -995,9 +1560,18 @@ def request(path, action, body, root=None, *, observed=None):
             "run": run,
             "same_version": same,
             "run_date": jobs.date_info(root, name, rule, chosen) if rule else None,
+            # The page which asked for the run says when only later jobs remain.
+            "followed": bool(body.get("run_id"))
+            and run["status"] == "success"
+            and jobs.followed(root, name),
+            **changed,
         }
     if action == "past":
         detail = jobs.logs(root, name, body["run_id"], editor_path=path)
+        if detail.get("night"):
+            detail["night_view"] = chains.view(root, body["run_id"])
+        if detail.get("night") or detail.get("attempts"):
+            detail["together"] = chains.together(root, name, body["run_id"])
         return detail
     if action not in ("open", "run", "save", "rollback"):
         raise ValueError("Unknown action")
@@ -1076,13 +1650,22 @@ def request(path, action, body, root=None, *, observed=None):
             # edited again while the job runs. Only the registry may differ.
             token = editor_token(root, path, name, written, layout, applied)
             failure_token = editor_token(
-                root, path, name, written, layout, prior or applied
+                root, path, name, written, layout, prior if late else prior or applied
             )
+            drafts.wrote(token, body.get("client"))
+            drafts.wrote(failure_token, body.get("client"))
 
         failure_token = None
         applied = dict(id=name, path=str(path.resolve()), version=text)
         prior = registered.get(name)
-        candidate = applied if prior and prior != applied else None
+        # A job after one which is registered only when it has succeeded, too.
+        late = [
+            k
+            for k in (jobs.awaited(root, applied)[0] if action == "run" else ())
+            if k not in registered
+        ]
+        candidate = applied if late or prior and prior != applied else None
+        stranded = []
         try:
             with ExitStack() as stack:
                 jobs.apply(
@@ -1094,9 +1677,15 @@ def request(path, action, body, root=None, *, observed=None):
                     date=body.get("date") if action == "save" else None,
                     commit_editor=commit_editor,
                     defer_update=action == "run",
+                    around=around,
+                    late=late,
+                    on_stranded=lambda *found: stranded.append(found),
                 )
         except drafts.Error as exc:
             return exc.result
+        if action == "save" or data != text.encode():
+            # The change history. It neither fails nor delays what was saved.
+            job_history.saved(root, name, path, before=data)
     doc = compile_graph(raw)
     steps = compile_graph(raw, editor=True)["steps"]
     positions(path, steps)
@@ -1108,6 +1697,8 @@ def request(path, action, body, root=None, *, observed=None):
     rule = doc["run_date"]
     response = {
         "run_date": None,
+        # Python steps which would not run here now: a note, never a refusal.
+        "python_off": python_step.switched_off(steps, path.parent, root),
         "revision": token,
         "draft_path": drafts.location(root, path),
         **(cleanup if action == "save" else {}),
@@ -1143,26 +1734,48 @@ def request(path, action, body, root=None, *, observed=None):
             }
         except Exception:
             before = {}
+        drafts.follow(failure_token, token)
+        if on_file:
+            taken = {k: v for k, v in response.items() if k != "results"}
+            if rule:
+                taken["run_date"] = jobs.date_info(root, name, rule, body.get("date"))
+            on_file(dict(taken, revision=failure_token))
         try:
-            run = jobs.run(
+            run = runner(
                 root,
                 name,
                 run_id=run_id,
                 results=response["results"],
-                expected=jobs.applied(prior or applied),
+                expected=jobs.applied(prior if late else prior or applied),
                 candidate=candidate,
                 resume=body.get("resume") is True,
                 date=body.get("date"),
                 transform_only=body.get("transform_only") is True,
                 on_unkept=lambda: response.update(version_kept=False),
+                from_start=body.get("from_start") is True,
             )
             response["memory"] = run.get("memory")
             response["skipped_downstream"] = run.get("skipped_downstream", {})
+            response["waiting_downstream"] = run.get("waiting_downstream", {})
+            response.update({k: run[k] for k in ("unused_date", "stranded") if k in run})
+        except turns.NotStarted:
+            # Taken out of the line. The file is saved, and no table changed.
+            response["revision"] = failure_token
+            response["cancelled"] = True
         except Exception as exc:
             response["revision"] = failure_token
             response["error"] = str(exc)
             if getattr(exc, "downstream", None):
                 response["downstream_failed"] = exc.downstream
+                # Also one stopped before it had begun, which has no history.
+                if isinstance(exc, InterruptedError) or any(
+                    r.get("stopped") for r in jobs.logs(root, exc.downstream)[:1]
+                ):
+                    response["downstream_stopped"] = True
+            if also := getattr(exc, "also_failed", None):
+                response["also_failed"] = also
+            if waiting := getattr(exc, "waiting", None):
+                response["waiting_downstream"] = waiting
             if missed := getattr(exc, "not_run", None):
                 response["not_run"] = missed
             if body.get("resume") and str(exc) in {
@@ -1186,7 +1799,10 @@ def request(path, action, body, root=None, *, observed=None):
         step = steps[body["key"]]
         if step["type"] != "load" or step["table"] != body["table"]:
             raise ValueError("Target changed")
-        storage.rollback(storage.catalog(root), step["table"], int(body["snapshot"]))
+        with care_lock.writing(root, [storage.name(step["table"])], wait=False):
+            storage.rollback(
+                storage.catalog(root), step["table"], int(body["snapshot"])
+            )
     try:
         response["history"] = history(root, steps)
     except Exception as exc:
@@ -1213,11 +1829,15 @@ def request(path, action, body, root=None, *, observed=None):
                 and snap["current"]
             ):
                 response["results"][key]["sample_snapshot"] = snap["id"]
+    if action == "save":
+        response["stranded"] = stranded
     if action == "run" and "error" in response and "downstream_failed" not in response:
         response["failure"] = failure_context(
             steps, response["results"], response["error"], before, response["history"]
         )
     response["runs"] = jobs.logs(root, name, editor_steps=steps, editor_path=path)
+    # The job as the run history knows it, whatever the page was opened by.
+    response["history_job"] = name
     if response["runs"]:
         latest = response["runs"][0]
         if (
@@ -1242,6 +1862,7 @@ def request(path, action, body, root=None, *, observed=None):
     counts_revision = jobs.revision(text)
     if response["runs"] and (
         action == "open"
+        or response.get("cancelled")
         or (
             response.get("resume_refusal")
             and response["runs"][0]["run_id"] == body.get("run_id")
@@ -1426,7 +2047,21 @@ def serve(path, port, root, lang=None, *, publish_port=None):
     observed = {}
     admission = Lock()
     pending = set()
-    waiting = set()
+    running = worker.Runs()
+    # Which job's range each day's place in the line belongs to.
+    range_days = OrderedDict()
+    # How the runs ended which the jobs page has started, by their run ID.
+    ended = OrderedDict()
+    # Of the editor's runs, by their run ID: the file each has taken, and the
+    # answers to those which took longer than a request stays open.
+    accepted = OrderedDict()
+    answers = OrderedDict()
+
+    def note(notes, key, value):
+        with admission:
+            notes[key] = value
+            while len(notes) > 32:
+                notes.popitem(last=False)
 
     def job_name(body):
         choice = body.get("job")
@@ -1442,6 +2077,103 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             raise ValueError(strings("en")["jobTaken"])
         return jobs.file_id(root, file)
 
+    def python_request(body, lang):
+        """About Python steps, whose code is named from the job's folder."""
+        base = path.parent if path else root
+        job = body.get("job")
+        if isinstance(job, str):
+            base = Path(jobs.lookup(root, jobs.identifier(job))["path"]).parent
+        elif isinstance(job, dict):
+            if Path(job["filename"]).name != job["filename"]:
+                raise ValueError(strings("en")["jobTaken"])
+            base = root
+        return python_assist.request(root, base, body, lang)
+
+    def jobs_to_run(route, body):
+        """What this press will run: ``[(job file, folder, steps)]`` of every job
+        of it, the files which have moved and the jobs which cannot be read.
+        A job which follows, and every job of a run of all, runs as it was
+        registered, so that is what is read and not its file."""
+        with jobs.database(root) as db:
+            known = jobs.definitions(db)
+        found, moved, unread = [], [], []
+
+        def add(job, text, steps=None):
+            item = known.get(job)
+            file = Path(item["path"]) if item else root / f"{job}.yaml"
+            try:
+                if steps is None:
+                    steps = pipeline.compile_graph(pipeline.parse(text))["steps"]
+            except Exception:
+                unread.append(file.name)
+                return
+            found.append((file.name, file.parent, steps))
+
+        def registered(job):
+            add(job, known[job]["version"])
+            if not Path(known[job]["path"]).is_file():
+                moved.append(Path(known[job]["path"]).name)
+
+        if route in ("/run_all", "/resume_all"):
+            for job in known:
+                registered(job)
+            return found, moved, unread
+
+        choice, listed = body.get("job"), body.get("file")
+        file = None  # read where the press runs what a file says now
+        if isinstance(listed or choice, dict):
+            name = (listed or choice)["filename"]
+            jobs.require(Path(name).name == name, "Unknown job file")
+            file = root / name
+        elif choice is None:
+            file = path
+        if file is None:
+            name = jobs.identifier(choice)
+            text = known[name]["version"]
+        else:
+            name = jobs.file_id(root, file)
+            try:
+                text = file.read_text(encoding="utf-8")
+            except (OSError, ValueError):
+                text = known.get(name, {}).get("version")
+                moved.append(file.name)
+        steps = body.get("steps")
+        steps = steps if isinstance(steps, dict) else None
+        if file is not None and name not in known:
+            # Not registered yet: the file is all there is of it.
+            known[name] = dict(id=name, path=str(file), version=text)
+        add(name, text, steps)
+        # A preview calculates this job alone, and so does a range of a file
+        # which was never registered.
+        with jobs.database(root) as db:
+            alone = route == "/range_start" and name not in jobs.definitions(db)
+        if route == "/flow" or alone:
+            return found, moved, unread
+        after = {}
+        for job, item in known.items():
+            version = text if job == name else item["version"]
+            try:
+                after[job] = pipeline.parse(version).get("after", [])
+            except Exception:
+                after[job] = []
+                if job != name:
+                    unread.append(Path(item["path"]).name)
+        for job in jobs.reached(after, name):
+            registered(job)
+        return found, moved, unread
+
+    def python_question(route, body, lang):
+        """What a screen asks before this run or preview, None where nothing is
+        to ask. What is wrong otherwise is left for the run to say."""
+        with suppress(Exception):
+            found, moved, unread = jobs_to_run(route, body)
+            if asked := python_assist.question(root, found):
+                labels = strings(lang)
+                asked["problems"] += [
+                    labels["pyAskMoved"].format(file=name) for name in moved
+                ] + [labels["pyAskUnread"].format(file=name) for name in unread]
+                return asked
+
     @contextmanager
     def operation_for(route, body):
         if route in (
@@ -1449,6 +2181,10 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             "/draft_put",
             "/draft_drop",
             "/draft_list",
+            "/ran",
+            "/budget",
+            "/line",
+            "/memory",
             "/progress",
             "/list",
             # The jobs table shows nothing until it has this, even mid-run.
@@ -1456,10 +2192,13 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             "/outline",
             "/page-image",
             "/read-parts",
+            "/header",
             "/part-files",
             "/open",
+            "/yaml",
             "/past",
             "/revision",
+            "/differs",
             "/append-risk",
             "/conditions",
             "/dated_file",
@@ -1471,6 +2210,21 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             "/flow_rows",
             "/busy",
             "/tables",
+            # Trying code may take long, and its stop must get through.
+            "/python",
+            # Table care keeps its own locks, and its stop must get through.
+            "/care_list",
+            "/care_table",
+            "/care_start",
+            "/care_stop",
+            "/history_week",
+            # A rollback takes the lock of its table, as the command does.
+            "/table_tree",
+            "/table_view",
+            "/table_rollback",
+            "/table_lineage",
+            # The change history keeps its own lock, and Git can take long.
+            *(f"/changes_{name}" for name in history_api.APART),
             "/table",
             "/table_name",
             "/vector_table",
@@ -1482,7 +2236,12 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             "/answer_stop",
             "/doc_folder",
             "/ai_tools",
+            *range_server.ROUTES,
+            *night_server.ROUTES,
         ):
+            yield
+            return
+        if route in ("/start", "/register") and body.get("detach") is True:
             yield
             return
         if route not in ("/run", "/start"):
@@ -1490,30 +2249,146 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                 yield
             return
 
-        # Reserve before joining the operation queue, including the interval
-        # between editor apply and execution. Never hold a queued job's file
-        # lock here: the active run may need it for a downstream step.
         name = job_name(body)
-        with admission:
-            if name in pending:
-                raise jobs.AlreadyRunning(name)
-            with jobs.lock(root, name):
-                pending.add(name)
-            acquired = operation.acquire(blocking=False)
-            if not acquired:
-                waiting.add(name)
+        reserve(name)
         try:
-            if not acquired:
-                acquired = operation.acquire()
-                with admission:
-                    waiting.discard(name)
-            yield
+            with operation:
+                yield
         finally:
             with admission:
                 pending.discard(name)
-                waiting.discard(name)
-                if acquired:
-                    operation.release()
+                if route == "/run" and isinstance(body.get("run_id"), str):
+                    # A resumed run has the same ID, and takes the file anew.
+                    accepted.pop(body["run_id"], None)
+
+    def reserve(name):
+        """Once for each job, until its run has been answered."""
+        for _ in range(60):
+            with admission:
+                if name not in pending:
+                    break
+            found = turns.look()
+            if any(
+                e["job"] == name and turns.of(e, root)
+                for e in found["running"] + found["waiting"]
+            ):
+                break
+            # The last run is over, and its process needs a moment to end.
+            time.sleep(0.05)
+        with admission:
+            if name in pending:
+                raise jobs.AlreadyRunning(name)
+            # Never hold the lock of a job which waits: the one which runs now
+            # may need it for a job after it.
+            with jobs.lock(root, name):
+                pending.add(name)
+
+    def run_apart(root, target, **options):
+        """A run in its own process. Other requests go on meanwhile."""
+        now = datetime.now(timezone.utc)
+        turn = worker.claim(root, target, now=now, **options)
+        with set_aside():
+            return running.run(root, target, turn=turn, now=now, **options)
+
+    @contextmanager
+    def set_aside():
+        """Other requests go on while one calculates for long."""
+        operation.release()
+        try:
+            yield
+        finally:
+            operation.acquire()
+
+    def day_apart(root, target, run_id=None, only=False, **options):
+        """One day of a range, in a process and with a place in the line."""
+        name = jobs.file_id(root, target) if isinstance(target, Path) else target
+        now = datetime.now(timezone.utc)
+        turn = worker.claim(root, name, now=now, **options)
+        note(range_days, turn.id, (name, ranges.current_id(name)))
+        ranges.claimed(name, turn.id)
+        return running.run(
+            root, target, turn=turn, run_id=run_id, alone=only, now=now, **options
+        )
+
+    def night_apart(run_id, resume=True):
+        with notify.localized(None), memory.override(override):
+            return running.run(
+                root, None, night=True, resume=resume, run_id=run_id
+            )
+
+    def resume_apart(job, run_id):
+        with notify.localized(None), memory.override(override):
+            return running.run(root, job, run_id=run_id, resume=True)
+
+    ranges = range_server.Ranges(root, range_reason, day_apart, opened=path)
+    nights = night_server.Nights(root, night_apart, resume_apart)
+
+    def start_apart(body, lang, only=False):
+        """Start a job of the list and answer at once. A browser opens only six
+        connections, so jobs which wait must not keep one each. A file which is
+        not registered yet is once its run has succeeded, or with ``only`` once
+        its steps can be calculated."""
+        if "filename" in body:
+            item, expected = listed_file(root, body)
+            jobs.check(root, item)
+            name = item["id"]
+            follow_registration(root, item)
+        else:
+            item, expected = None, body.get("revision")
+            name = jobs.identifier(body["job"])
+            if expected != jobs.applied(jobs.lookup(root, name)):
+                raise Changed("stateChanged")
+        if (day := body.get("date")) is not None:
+            run_date.parse_date(day)
+        run_id = body["run_id"]
+        if not isinstance(run_id, str) or not re.fullmatch("[0-9a-f]{32}", run_id):
+            raise ValueError(strings("en")["invalidRunId"])
+        now = datetime.now(timezone.utc)
+        reserve(name)
+        try:
+            with memory.override(override):
+                turn = worker.claim(root, name, item, only, date=day, now=now)
+        except BaseException:
+            with admission:
+                pending.discard(name)
+            raise
+
+        options = dict(expected=expected, candidate=item)
+        if not only:
+            options.update(run_id=run_id, date=day, now=now)
+
+        def work():
+            result, steps = {}, {}
+            if not only:
+                options["results"] = steps
+            try:
+                with notify.localized(lang), memory.override(override):
+                    run = running.run(root, name, turn=turn, only=only, **options)
+                if only:
+                    result["stranded"] = run
+                else:
+                    result["skipped_downstream"] = run.get("skipped_downstream", {})
+                    said = ("waiting_downstream", "unused_date", "stranded")
+                    result.update({k: run[k] for k in said if k in run})
+            except turns.NotStarted:
+                result["cancelled"] = True
+            except Changed as exc:
+                result["error"] = strings(lang)[exc.key]
+            except Exception as exc:
+                result["error"] = str(exc)
+                # For the answer to a Stop: no table of this run was loaded.
+                result["unloaded"] = not getattr(exc, "downstream", None) and not any(
+                    step.get("committed") is not None
+                    or step.get("raw_status") == "rawSaved"
+                    for step in steps.values()
+                )
+                if missed := getattr(exc, "not_run", None):
+                    result["not_run"] = missed
+            with admission:
+                pending.discard(name)
+            note(ended, run_id, result)
+
+        Thread(target=work, daemon=True).start()
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 15
@@ -1531,6 +2406,15 @@ def serve(path, port, root, lang=None, *, publish_port=None):
 
         def valid_host(self):
             return self.headers.get_all("Host") == [browser_host]
+
+        def elsewhere(self):
+            """A page which was opened under another name or port than this one
+            listens on: say how to open it, not only that it is refused."""
+            said = strings(self.language())["openHere"].format(
+                address=f"http://{browser_host}/"
+            )
+            page = f'<!doctype html><meta charset="utf-8"><title>Icebrewer</title><p>{html.escape(said)}</p>'
+            self.reply(page.encode(), "text/html", status=403)
 
         def refuse(self, message, status):
             body = {"error": translate_error(message, self.language())}
@@ -1559,6 +2443,10 @@ def serve(path, port, root, lang=None, *, publish_port=None):
         def language(self):
             # Every port of 127.0.0.1 shares its cookies. http.cookies raises,
             # or stops reading, at one of another program which it cannot parse.
+            # A page names its own: another tab may have changed the cookie.
+            said = self.headers.get("X-Icebrewer-Lang")
+            if said in ("en", "ko"):
+                return said
             for cookie in self.headers.get("Cookie", "").split(";"):
                 name, _, value = cookie.strip().partition("=")
                 if name == "lang" and value in ("en", "ko"):
@@ -1567,7 +2455,7 @@ def serve(path, port, root, lang=None, *, publish_port=None):
 
         def do_GET(self):
             if not self.valid_host():
-                return self.send_error(403)
+                return self.elsewhere()
             route = self.path.partition("?")[0]
             if route == "/icebrewer.svg":
                 return self.reply(
@@ -1582,11 +2470,20 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                     # The pages name the font release in the URL (?v=).
                     cache="public, max-age=31536000, immutable",
                 )
-            if route not in ("/", "/connections", "/jobs"):
+            if route in PARTS:
+                return self.reply(
+                    page_part(PARTS[route], strings(self.language())).encode(),
+                    "text/javascript",
+                )
+            if route not in ("/", "/connections", "/jobs", "/care", "/history"):
                 return self.send_error(404)
             bundle = (
-                "connections"
+                "care"
+                if route == "/care"
+                else "connections"
                 if route == "/connections"
+                else "history"
+                if route == "/history"
                 else "jobs"
                 if route == "/jobs"
                 or (
@@ -1610,16 +2507,20 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             labels = dict(
                 strings(lang), lang=lang, nextLang="en" if lang == "ko" else "ko"
             )
-            other = strings(labels["nextLang"])
+            next_words = strings(labels["nextLang"])
             # Escaped, so that an English page holds no Korean text.
             labels["otherNames"] = json.dumps(
-                {kind: other[key] for kind, key in DEFAULT_NAMES.items()}
+                {kind: next_words[key] for kind, key in DEFAULT_NAMES.items()}
             )
             if "<!-- header -->" in page:
                 header = (
                     Path(__file__).with_name("header.html").read_text(encoding="utf-8")
                 )
-                current = "/connections" if route == "/connections" else "/jobs"
+                current = (
+                    route
+                    if route in ("/connections", "/care", "/history")
+                    else "/jobs"
+                )
                 link = f'href="{current}"'
                 header = header.replace(f"<a {link}", f'<a {link} aria-current="page"')
                 page = page.replace("<!-- header -->", header)
@@ -1657,6 +2558,55 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                 return self.refuse("Request too large", 413)
             except (ValueError, RecursionError, TimeoutError):
                 return self.refuse("Invalid JSON request", 400)
+            if self.path == "/ran":
+                with admission:
+                    data = answers.get(body.get("run_id"), LOST)
+                    if data is not None:
+                        answers.pop(body.get("run_id"), None)
+                if data is LOST:
+                    text = translate_error(str(worker.Lost()), self.language())
+                    data = json.dumps({"error": text}).encode()
+                elif data is None:
+                    data = json.dumps({"pending": body["run_id"]}).encode()
+                return self.reply(data, "application/json")
+            if self.path == "/run" and body.get("detach") is True:
+                return self.reply(self.long_run(body), "application/json")
+            # A file is sent while it is written, and has no answer besides.
+            if (data := self.answer(body)) is not None:
+                self.reply(data, "application/json")
+
+        def long_run(self, body):
+            """The answer to a run, or after a while a note that it goes on. A
+            browser opens six connections, so waiting runs must not keep one each."""
+            key = body.get("run_id")
+            found, over = [], Event()
+
+            def work():
+                found.append(self.answer(body))
+                with admission:
+                    late = key in answers
+                    if late:
+                        answers[key] = found[0]
+                over.set()
+
+            Thread(target=work, daemon=True).start()
+            if not over.wait(PATIENCE) and isinstance(key, str):
+                with admission:
+                    if not found:
+                        answers[key] = None
+                        while len(answers) > 32:
+                            answers.popitem(last=False)
+                        return json.dumps({"pending": key}).encode()
+            over.wait()
+            return found[0]
+
+        def answer(self, body):
+            only = self.path == "/register"
+            apart = (only or self.path == "/start") and body.get("detach") is True
+            # Only a screen which can ask says so. It is asked before anything starts.
+            if body.pop("ask_python", False) and self.path in ASKS_PYTHON:
+                if asked := python_question(self.path, body, self.language()):
+                    return json.dumps({"python_ask": asked}).encode()
             try:
                 with (
                     operation_for(self.path, body),
@@ -1688,16 +2638,86 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                         return
                     if self.path in ("/run", "/open"):
                         observed.clear()
-                    result = request(path, self.path[1:], body, root, observed=observed)
-                    if self.path in ("/progress", "/list"):
+                    if apart:
+                        start_apart(body, self.language(), only)
+                        result = editor_listing(root)
+                    elif self.path in range_server.ROUTES:
+                        result = ranges.request(self.path[1:], body, self.language())
+                        for day in (result.get("range") or {}).get("days", []):
+                            if waits := day.get("retry"):
+                                said = list_failure(waits["reason"], self.language())
+                                day["retry"] = dict(waits, said=said)
+                    elif (
+                        self.path == "/line"
+                        and body.get("op") == "stop"
+                        and body.get("id") in range_days
+                        and turns.act("stop", body["id"]) is None
+                    ):
+                        # The day has ended, and the range goes on to the next.
+                        ranges.stop_after(*range_days[body["id"]])
+                        result = {}
+                    elif self.path == "/python":
+                        result = python_request(body, self.language())
+                    elif self.path in night_server.ROUTES:
+                        result = nights.request(self.path[1:], body)
+                    else:
+                        result = request(
+                            path,
+                            self.path[1:],
+                            body,
+                            root,
+                            observed=observed,
+                            runner=run_apart,
+                            on_file=lambda taken: note(
+                                accepted, body.get("run_id"), taken
+                            ),
+                            around=set_aside,
+                        )
+                    if self.path == "/list":
+                        for item in result["jobs"]:
+                            if not item.get("draft_only"):
+                                if found := ranges.brief(item["id"]):
+                                    item["range"] = found
+                    if self.path == "/list":
+                        result["all_going"] = chains.running(root)
+                    if apart or self.path in ("/progress", "/list", "/line"):
+                        lang = self.language()
+                        result["line"] = line_shown(root, lang)
+                        if self.path == "/progress":
+                            result["job"] = job_name(body)
+                            with admission:
+                                taken = accepted.get(body.get("run_id"))
+                                held = result["job"] in pending
+                            # A page opened anew during a run of the editor:
+                            # this job is loaded, and those after it go on.
+                            entries = [
+                                *result["line"]["running"],
+                                *result["line"]["waiting"],
+                            ]
+                            result["after"] = (
+                                held
+                                and (result.get("run") or {}).get("status") == "success"
+                                and all(e["job"] != result["job"] for e in entries)
+                                and jobs.followed(root, result["job"])
+                            )
+                            if taken:
+                                sent = json.dumps(browser_result(taken), default=str)
+                                result["accepted"] = json.loads(sent)
+                        asked = body.get("runs")
                         with admission:
-                            queued = waiting.copy()
-                        if self.path == "/list":
-                            for item in result["jobs"]:
-                                if not item.get("draft_only"):
-                                    item["waiting"] = item["id"] in queued
-                        elif queued and job_name(body) in queued:
-                            result["waiting"] = True
+                            done = {
+                                k: dict(ended[k])
+                                for k in (asked if isinstance(asked, list) else ())
+                                if isinstance(k, str) and k in ended
+                            }
+                        for item in done.values():
+                            describe_skipped(item, lang)
+                            if item.get("error"):
+                                item["error"] = translate_error(item["error"], lang)
+                        if done:
+                            result["ended"] = done
+            except chains.NightRunning:
+                result = {"error": strings(self.language())["allRunning"]}
             except jobs.AlreadyRunning:
                 result = {
                     "already_running": self.path in ("/run", "/start"),
@@ -1718,27 +2738,41 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             localize_drafts(result, self.language())
             if result.get("error") in drafts.ERROR_CODES or self.path == "/draft_get":
                 # Editor-localized codes and opaque typed input must round-trip.
-                return self.reply(json.dumps(result).encode(), "application/json")
+                return json.dumps(result).encode()
             lang = self.language()
-            if result.get("skipped_downstream"):
-                result["skip_notes"] = [
-                    strings(lang)[
-                        "skippedRemoved" if reason == "removed" else "skippedParents"
-                    ].format(job=job)
-                    for job, reason in result["skipped_downstream"].items()
-                ]
-            if (missed := result.get("not_run")) and missed["jobs"]:
-                words = strings(lang)
-                notes = [words["notRun"].format(jobs=", ".join(missed["jobs"]))]
-                if missed["by_hand"]:
-                    named = ", ".join(
-                        f"{x['job']} ({x['date']})" if x["date"] else x["job"]
-                        for x in missed["by_hand"]
-                    )
-                    notes.append(
-                        words["notRunOpen"].format(job=missed["failed"], jobs=named)
-                    )
-                result["skip_notes"] = [*result.get("skip_notes", []), *notes]
+            describe_skipped(result, lang)
+            if self.path == "/changes_rows":
+                for found in (result.get("before"), result.get("after")):
+                    if found and found.get("error"):
+                        found["error"] = translate_error(found["error"], lang)
+            for other in result.get("also_failed", []):
+                said = strings(lang)["alsoFailed"].format(
+                    job=other["job"], error=translate_error(other["error"], lang)
+                )
+                result["skip_notes"] = [*result.get("skip_notes", []), said]
+            if self.path == "/history_week":
+                for item in result.get("runs", []):
+                    words_of_run(item, lang)
+            past = self.path in ("/past", "/history_run", "/resume_run")
+            if past or self.path in night_server.ROUTES:
+                key = "night_view" if past else "night"
+                night = result.get(key) or {}
+                for item in [*night.get("jobs", []), *result.get("attempts", [])]:
+                    if item.get("stopped"):
+                        item["status"] = "stopped"
+                        item["error"] = strings(lang)["runStoppedStep"]
+                    elif item.get("error"):
+                        item["error"] = short_failure(item["error"], lang)
+                    if waits := item.get("retry"):
+                        waits["said"] = list_failure(waits["reason"], lang)
+                if refused := result.get("refused"):
+                    words = strings(lang)
+                    result["refused"] = {
+                        k: cannot_resume(words, v)
+                        if v in jobs.REFUSALS
+                        else translate_error(v, lang)
+                        for k, v in refused.items()
+                    }
             if self.path == "/run" and result.get("runs"):
                 last = result["runs"][0]
                 for key, step in result.get("results", {}).items():
@@ -1753,6 +2787,8 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                             )
             for job in [*result.get("jobs", []), *result.get("fileInfo", {}).values()]:
                 for key, step in (job.get("last") or {}).get("steps", {}).items():
+                    if (job.get("last") or {}).get("stopped"):
+                        continue  # Said below, for the run as a whole.
                     if step.get("status") == "failed" and step.get("error"):
                         reason = step["error"]
                         if reason == "Unknown column":
@@ -1763,12 +2799,32 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                         job["failure_reason"] = list_failure(reason, lang)
                         break
                 else:
-                    if (job.get("last") or {}).get("interrupted"):
+                    if (job.get("last") or {}).get("stopped"):
+                        job["failure_reason"] = stopped_said(job["last"], lang)
+                    elif (job.get("last") or {}).get("interrupted"):
                         job["failure_reason"] = list_failure("Interrupted", lang)
+                    elif blocked := (job.get("last") or {}).get("blocked_by"):
+                        job["failure_reason"] = held_because(blocked["name"], lang)
+                    elif waits := (job.get("last") or {}).get("retry"):
+                        job["failure_reason"] = list_failure(waits["reason"], lang)
+            if waits := (result.get("run") or {}).get("retry"):
+                waits["said"] = list_failure(waits["reason"], lang)
             for item in (result.get("run") or {}).get("steps", {}).values():
                 if item.get("error"):
                     item["short_error"] = short_failure(item["error"], lang)
                     item["error"] = translate_error(item["error"], lang)
+            for item in result.get("results", {}).values():
+                if item.get("stopped"):
+                    item["error"] = strings(lang)["runStoppedStep"]
+                elif item.get("error") and (
+                    said := reasons.columns_refused(
+                        item["error"], item.get("columns_differ")
+                    )
+                ):
+                    # The whole run's error is this one step's where it stopped there.
+                    if result.get("error") == item["error"]:
+                        result["error"] = said
+                    item["error"] = said
             for key, item in result.get("results", {}).items():
                 if item.get("error") == "Unknown column" and result.get("runs"):
                     last = result["runs"][0]
@@ -1805,18 +2861,36 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                     if "warning" in compared:
                         warning = translate_error(compared["warning"], lang)
                         item["comparison"] = {**compared, "warning": warning}
-            if self.path == "/past":
+            if self.path == "/history_run" and result.get("status") == "running":
+                # The entry of the line which Stop ends, where it can be ended.
+                mine = next(
+                    (
+                        entry
+                        for entry in line_shown(root, self.language())["running"]
+                        if entry["job"] == body.get("job") and entry.get("stoppable")
+                    ),
+                    None,
+                )
+                if mine:
+                    result["stop"] = dict(id=mine["id"], night=mine["night"])
+            if self.path == "/history_run":
                 for item in result.get("steps", {}).values():
+                    if item.get("error"):
+                        item["reason"] = list_failure(item["error"], lang)
+            if past:
+                for item in result.get("steps", {}).values():
+                    if item.get("stopped"):
+                        item["status"] = "stopped"
+                        item["reason"] = strings(lang)["runStoppedStep"]
+                        item["error"] = item["reason"]
+                        continue
                     if item.get("error") == "Interrupted":
                         item["status"] = "interrupted"
                     if item.get("error"):
                         item["error"] = translate_error(item["error"], lang)
             if "errors" in result:
                 result["errors"] = [translate_error(e, lang) for e in result["errors"]]
-            self.reply(
-                json.dumps(browser_result(result), default=str).encode(),
-                "application/json",
-            )
+            return json.dumps(browser_result(result), default=str).encode()
 
     with Server((bind, port), Handler) as server:
         browser_port = publish_port or server.server_port
@@ -1833,3 +2907,5 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             global _leaving
             _leaving = stop.code
             raise
+        finally:
+            running.close()

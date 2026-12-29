@@ -13,6 +13,7 @@ export type TableStep = {
   t: string; n: string; c: [string, string][];
   columns?: Record<string, Entry>; skip?: string[]; table_options?: Options; pendingColumns?: Pending[];
   byGroup?: boolean; removeMissing?: string | boolean; dateColumn?: string; defaultTitle?: boolean;
+  newColumns?: string;
   tableKind?: "existing" | "new"; typingTable?: boolean; repair?: boolean;
 };
 export type Incoming = { name: string; type: string; example?: unknown; into?: string[]; converted?: string[] };
@@ -94,6 +95,15 @@ export function compareTable(n: TableStep, incoming: Incoming[], table: Column[]
     byName.delete(column.name);
   }
   return [...bad, ...byName.keys()];
+}
+
+/** The incoming columns, under their table names, which the table does not have.
+ * None while a column of the table does not arrive: that looks like a rename. */
+export function gainedColumns(n: TableStep, incoming: Incoming[], table: Column[]) {
+  const held = new Set(table.map((c) => c.name));
+  const rows = mappedColumns(n, incoming), arriving = new Set(rows.filter((r) => !r.missing).map((r) => r.name));
+  if (table.some((c) => !arriving.has(c.name))) return [];
+  return rows.filter((r) => r.include && !r.missing && !held.has(r.name)).map((r) => r.name);
 }
 
 export const splitName = (value: string): [string, string] => {

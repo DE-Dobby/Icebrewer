@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import pyarrow as pa
 import pyarrow.compute as pc
-from . import files, memory, snapshots, storage, vector_store
+from . import care_lock, files, memory, snapshots, storage, vector_store
 
 TYPE = pa.list_(pa.float32())
 
@@ -469,7 +469,11 @@ def reembed(root, table, model=None, yes=False):
 
     target_name = storage.name(table)
     new_model = CHOICES[model] if model else NEW
-    with opened(root) as cat, memory.monitor(root):
+    with (
+        opened(root) as cat,
+        memory.monitor(root),
+        care_lock.writing(root, [target_name]),
+    ):
         target = cat.load_table(target_name)
         memory.step(table)
         base = target.current_snapshot()

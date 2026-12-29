@@ -13,29 +13,42 @@ Collect, transform and load data into Apache Iceberg with one YAML file. No clus
 [Korean](README.ko.md) · [Guide](docs/guide.md) · [CLI and YAML reference](docs/reference.md)
 
 <details>
-<summary>Jobs and editor screenshots</summary>
+<summary>More screenshots</summary>
 
 ![Jobs with completed runs and their run date, a weekly export in progress and a failed stock check](docs/media/jobs.png)
 ![The daily sales graph with a run date, a join, a check and two tables](docs/media/editor.png)
+![The wide Python screen: input columns, code and the result beside it](docs/media/code.png)
+![Change history of a job: the graph before above and after below](docs/media/changes.png)
+![Flow + YAML: the job file beside the graph, with the lines of the selected step marked](docs/media/flow.png)
+![Run history: seven days with their runs, and the runs of today](docs/media/runs.png)
+![A table: how it is made, its snapshots, care and first rows](docs/media/tables.png)
 
 </details>
 
 Icebrewer is a local visual editor and command-line runner for people who want
 Apache Iceberg tables from files or databases without running a cluster. It fits
 analysts and engineers who work alone, on data that fits in one machine's memory.
-DataFusion runs the transforms and PyIceberg writes the tables.
+You build a job from steps, in the editor or in YAML, with SQL or Python where the
+steps are not enough. DataFusion runs the built-in transforms and SQL, and
+PyIceberg writes the tables.
 
-0.3.0 is an Alpha release. The command line, output formats, editor and behaviour can change
+0.4.0 is an Alpha release. The command line, output formats, editor and behaviour can change
 between 0.x versions, while version 1 YAML stays readable ([compatibility](docs/maintenance.md)).
 Feedback in [GitHub issues](https://github.com/DE-Dobby/Icebrewer/issues/new/choose) is welcome.
 
 - One YAML file for the whole job. Edit it as a graph in the browser or as text.
 - Read local files, PostgreSQL, MySQL, S3 or Iceberg snapshots. Tidy columns, filter,
-  remove duplicates, join, union, aggregate or write SQL.
-- Give a job a [run date](docs/guide.md#run-date) to read one day's file and replace only that day in a table.
+  remove duplicates, join, union, aggregate, write SQL or call
+  [your own Python function](docs/python.md).
+- Give a job a [run date](docs/guide.md#run-date) to read one day's file and replace
+  only that day in a table, or [run several days](docs/guide.md#run-several-days).
 - Checks run before publishing. A table that fails them is not updated.
 - Preview row changes and trace a column back to its source before loading.
-- Resume failed runs, browse snapshot history and restore an earlier snapshot.
+- Resume failed runs, try again by itself, or run every job with one command.
+- See the runs day by day, each table's snapshots and restore an earlier one, and
+  [tidy tables](docs/care.md) which have grown.
+- Keep a [change history](docs/changes.md) of your jobs in Git, and share it through
+  GitHub if you want to.
 - [Search your documents](docs/vectors.md) with a model on your computer, also from AI tools (experimental).
 
 ## Install
@@ -160,7 +173,7 @@ icebrewer ui --port 0
 ```
 
 The new snapshot has 43 rows. Open the printed URL, and **Shop sales** if it
-shows the Jobs list. To go back, select **demo.order_lines**,
+shows the Jobs list. The run history, on the bar at the left, lists each run by day. To go back, select **demo.order_lines**,
 choose the earlier snapshot under **Snapshot**, then click **Restore snapshot**.
 Stop the server with Ctrl+C. Keep the snapshot history for future restores.
 
@@ -175,16 +188,18 @@ duplicate rows. The guide explains [what Resume reuses, changing inputs and para
 ## When to use it
 
 Use Icebrewer for local, single-user work when the inputs, intermediate
-tables and staged results fit in memory together. Runs and previews default to
-70% of machine or container memory. Use `--memory 8GB` or **Memory limit** in
-the editor. [How the limit works](docs/guide.md#memory-limit) explains when a run can exceed it.
+tables and staged results fit in memory together. All jobs of the computer share
+25% of its memory by default and wait for their turn where it is not enough. Change this
+with **Memory limit** in the editor or `icebrewer memory`.
+[How the limit works](docs/guide.md#memory-limit) explains when a run can exceed it.
 
 Look elsewhere, or plan around it, when you need one of these.
 
 - Atomic loads across tables. Each table commits independently and a run can stop after publishing only some targets.
 - Scheduling. There is no scheduler. Register [dependent jobs](docs/guide.md#register-jobs) and trigger them externally.
-  `--date` chooses the day for a job with a run date.
-- Several users or a shared server. The editor has no login.
+  `--date` chooses the day for a job with a run date. See [running on a server](docs/operations.md).
+- Several users. The editor has no login and listens on your own computer only;
+  reach a server's editor [through SSH](docs/operations.md#the-editor-on-a-server).
 - Windows. Job locking requires POSIX `fcntl`.
 - To run projects you do not trust. Read the [security notes](SECURITY.md) before opening a project from someone else.
 - Rollbacks from other tools while publishing to a [REST catalog](docs/catalog.md). A commit followed by
@@ -204,13 +219,15 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before sending a change. The project fol
 
 More guides: [ETL and ELT](docs/elt.md) · [Export tables](docs/export.md) ·
 [Connections](docs/connections.md) · [Docker](docs/docker.md) ·
+[Running on a server](docs/operations.md) · [Python steps](docs/python.md) ·
+[Change history](docs/changes.md) · [Table care](docs/care.md) ·
 [Upserts](docs/upsert.md) · [Column lineage](docs/lineage.md) ·
 [PostgreSQL and MySQL](docs/database.md) · [Document search](docs/vectors.md)
 
 ## License and trademarks
 
-Icebrewer is licensed under [Apache 2.0](LICENSE). The editor bundles IBM Plex
-Sans KR under the [SIL Open Font License 1.1](icebrewer/fonts/LICENSE.txt).
+Icebrewer is licensed under [Apache 2.0](LICENSE). The editor bundles Pretendard
+and IBM Plex Mono under the [SIL Open Font License 1.1](icebrewer/fonts/LICENSE.txt).
 
 [Apache Iceberg®](https://iceberg.apache.org/) and [Apache DataFusion™](https://datafusion.apache.org/) are [trademarks](https://www.apache.org/foundation/marks/) of the [Apache Software Foundation](https://www.apache.org/).
 Icebrewer is an independent project, neither affiliated with nor endorsed by the Foundation.

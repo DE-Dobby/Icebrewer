@@ -10,6 +10,10 @@ export interface PanelProps { step: string; n: Step }
 export interface Field {
   at: string; label: string; empty: boolean;
   message?: string; also?: string[]; optional?: boolean; head?: string; tag?: string; number?: boolean;
+  /** A second box which the step requires, marked with this one. */
+  mark?: string;
+  /** Required, but the mark is shown on another box. */
+  unmarked?: boolean;
 }
 
 export interface StepDef {
@@ -17,6 +21,12 @@ export interface StepDef {
   Panel: ComponentType<PanelProps>;
   /** An unfinished row or a value to fix. */
   problem?: (key: string, n: Step) => { selector: string; message: string } | undefined;
+  /** What Finish step has to wait for, if anything. False keeps the panel open. */
+  ready?: (n: Step) => Promise<boolean> | undefined;
+  /** Called by Finish step before the panel closes: keeps what the panel proposes. */
+  finish?: (key: string, n: Step) => void;
+  /** Whether Finish step would keep something which no edit has made yet. */
+  proposes?: (n: Step) => boolean;
   /** Replaces the frame's usual list of required settings. */
   fields?: (key: string, n: Step) => Field[];
 }

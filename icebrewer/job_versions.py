@@ -9,7 +9,7 @@ import time
 from contextlib import suppress
 from hashlib import sha256
 
-from .drafts import SECRET
+from .secret_forms import SECRET, blind_job
 from .state import state_path
 
 DAY = 24 * 60 * 60
@@ -28,7 +28,7 @@ def keep(root, text):
     """Keep what a run is made of: "kept", "secret" or "failed". It never
     raises for a folder which cannot be written, as the run goes on."""
     try:
-        if SECRET.search(text):
+        if SECRET.search(blind_job(text)):
             return "secret"
         name = revision(text)
         if read(root, name) is not None:

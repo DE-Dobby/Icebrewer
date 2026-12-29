@@ -37,7 +37,6 @@ def test_undo_of_an_added_tidy_step_raises_no_page_error(tmp_path, browser, lang
         page.on("pageerror", lambda error: errors.append(str(error)))
         source = page.locator("#cv .n").first.get_attribute("data-k")
         step = add_step(page, "cols", source, between=True)
-        page.locator("#ins [data-b='cfg']").click()
         page.wait_for_timeout(500)
         page.keyboard.press("ControlOrMeta+z")
         expect(page.locator(f"#cv .n[data-k='{step}']")).to_have_count(0)

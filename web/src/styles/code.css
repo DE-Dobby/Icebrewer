@@ -1,0 +1,207 @@
+/* The wide code screen of SQL and Python steps, and the code field in both sizes. */
+.codeArea{display:block;position:relative;min-width:0}
+.codeFoot{margin:0;padding:9px 16px;border-top:1px solid var(--ln);font-size:13px}
+.codeStrip,.codeTitle,.codeOften{display:none}
+
+/* The shade is clear: the top bar and the rail stay as they look, and a press on them closes. */
+/* What is refused or asked from the top bar is said over the wide screen, not behind it. */
+.app:has(.sqlBig) #alert:not(:empty){position:fixed;z-index:42;top:var(--codeTop,0);left:var(--codeLeft,0);right:0;box-shadow:0 6px 18px #30160626}
+.app:has(.sqlBig) :is(.mn,#menuHint){z-index:45}
+.app .sqlStep.sqlBig{position:fixed;inset:var(--codeTop,0) 0 0 var(--codeLeft,0);z-index:41;margin:0;background:#fff;gap:0;
+  display:grid;grid-template-columns:clamp(200px,19vw,290px) minmax(0,1.25fr) minmax(0,1fr);grid-template-rows:auto 56px minmax(0,1fr)}
+.sqlBig .codeStrip{display:flex;grid-area:1/1/2/-1;align-items:center;gap:12px;min-width:0;padding:8px 16px;border-bottom:1px solid var(--ln);background:#fefdfc radial-gradient(#e9e1da 1px,transparent 1px) 0 0/22px 22px}
+.codeFlow{position:relative;display:flex;flex:1;min-width:0;align-items:center;gap:clamp(16px,7vw,150px);max-height:180px;overflow:auto}
+.codeLines{position:absolute;left:0;top:0;overflow:visible;pointer-events:none;fill:none;stroke:#d8cdc5;stroke-width:2}
+.codeLines .idle{stroke-dasharray:2 4}
+.codeGroup{display:flex;flex-direction:column;gap:2px;margin:auto 0}
+.codeCard{display:grid;justify-items:center;gap:2px;flex:none;width:112px;min-height:76px;align-content:start;padding:5px 4px;border-radius:12px;font-weight:600;font-size:12.5px;text-align:center}
+.codeCard>span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.codeCard.now{background:var(--o1)}
+.codeCard.now .station{--fill:var(--o);--line:var(--o);--glyph:#fff}
+.codeBack{flex:none;align-self:flex-start}
+.sqlBig .sqlHead{grid-area:2/2;position:relative;z-index:1;flex-wrap:nowrap;min-width:0;padding:0 14px;border-bottom:1px solid var(--ln)}
+.sqlBig .codeTitle{display:block;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sqlBig .sqlBody{display:contents}
+.sqlBig .sqlColumns{grid-area:2/1/4/2;display:block;overflow:auto;min-height:0;padding:12px;background:var(--bg);border-right:1px solid var(--ln)}
+.sqlBig .sqlColumns>*{margin-bottom:8px}
+.sqlBig .sqlList{max-height:none;border:0;padding:0}
+.sqlBig .codeOften{display:grid;gap:6px;margin-top:16px;padding-top:12px;border-top:1px solid var(--ln)}
+.sqlBig .sqlMain{grid-area:2/2/4/4;display:grid;gap:0;grid-template-columns:subgrid;grid-template-rows:56px minmax(0,1fr) auto;min-height:0;align-content:stretch}
+.sqlBig .sqlWrite{grid-area:2/1;display:flex;flex-direction:column;min-height:0}
+.sqlBig .sqlWrite label{display:flex;flex:1;flex-direction:column;min-height:0;font-size:0;color:var(--tx)}
+.sqlBig .sqlWrite :is(.fieldError:empty,.req){display:none}
+.sqlBig .codeFoot{grid-area:3/1}
+.sqlBig .sqlResult{grid-area:1/2/4/3;display:flex;flex-direction:column;overflow:auto;min-height:0;border-radius:0;border-left:1px solid var(--ln);background:#fff;padding:12px}
+.sqlBig .sqlResult>*{flex:none}
+.app .sqlBig .sqlResult .sqlFix{align-self:flex-start}
+.sqlBig .sqlResult .sqlTable{flex:0 1 auto;max-height:none;min-height:120px;border:1px solid var(--ln)}
+.sqlBig .sqlDone .sqlSummary{color:var(--green)}
+
+/* The code in the wide view: numbers and colour behind the same text area. */
+.sqlBig .codeArea{flex:1;min-height:0;font-size:14px}
+.sqlBig .codeArea textarea{position:absolute;inset:0;display:block;width:100%;height:100%!important;min-height:0;margin:0;resize:none;border:0;border-radius:0;box-shadow:none;outline:0;
+  padding:12px 12px 12px var(--gutter);background:transparent;color:transparent;caret-color:var(--tx);white-space:pre;overflow:auto;
+  font:13.5px/22px var(--mono)!important;letter-spacing:0!important;tab-size:4}
+.codeArea textarea::selection{background:#f6a67b55;color:transparent}
+.codePaint,.codeNumbers{position:absolute;top:0;bottom:0;overflow:hidden;pointer-events:none;font:13.5px/22px var(--mono);letter-spacing:0;tab-size:4}
+.codePaint{left:var(--gutter);right:0;color:var(--tx);white-space:pre}
+.codeArea.sql textarea,.codeArea.sql .codePaint{tab-size:2}
+.codePaint>span,.codeNumbers>span{display:block}
+.codePaint>span>span,.codeNumbers>span>span{display:block;height:22px}
+.codePaint>span>span.at{background:var(--o1)}
+.codePaint>span>span.bad{background:var(--reds)}
+.codePaint span span span{display:inline}
+.codeNumbers{left:0;width:var(--gutter);text-align:right;color:#a99c92;border-left:3px solid transparent}
+.codeNumbers>span>span{padding-right:14px}
+.codeNumbers>span>span.at{color:var(--od);box-shadow:inset 3px 0 var(--o);background:var(--o1)}
+.codeNumbers>span>span.bad{color:var(--red);box-shadow:inset 3px 0 var(--red);background:var(--reds);font-weight:700}
+.c-key{color:#8a3b12}.c-text{color:#1f7a4d}.c-number{color:#1d5a76}.c-comment{color:#8d8178}.c-call{color:#6b3fa0}
+
+/* A narrow window: the result goes under the code. */
+@media (max-width:900px) and (min-height:521px){
+  .app .sqlStep.sqlBig{grid-template-columns:minmax(0,200px) minmax(0,1fr)}
+  .sqlBig .sqlColumns{grid-area:2/1/4/2}
+  .sqlBig .sqlHead{grid-area:2/2}
+  .sqlBig .sqlMain{grid-area:2/2/4/3;grid-template-columns:minmax(0,1fr);grid-template-rows:56px minmax(0,1fr) auto minmax(0,.8fr)}
+  .sqlBig .sqlResult{grid-area:4/1;border-left:0;border-top:1px solid var(--ln)}
+}
+@media (max-height:520px){
+  .sqlBig .codeStrip{padding:2px 8px}
+  .sqlBig .codeFlow{visibility:hidden;height:34px}
+  .app .sqlStep.sqlBig{grid-template-columns:clamp(160px,24vw,240px) minmax(0,1.25fr) minmax(0,1fr)}
+}
+
+/* The Python step. */
+.pyFile{display:block;margin-top:10px}
+.pyFile input{width:100%;font-family:var(--mono)}
+.pyUnsaved{color:#8a4b00;font-weight:600}
+.pySample{display:inline-flex;flex:none;gap:2px;padding:2px;border-radius:9px;background:#f3efec}
+.app .pySample button{border:0;background:none;padding:3px 9px;font-size:13px;white-space:nowrap}
+.app .pySample button[aria-pressed=true]{background:#fff;box-shadow:0 1px 2px #0000001c;font-weight:700}
+.pyStep:not(.sqlBig) .codeArea textarea{display:block;width:100%;height:190px;resize:vertical;margin-top:4px;border:0;box-shadow:inset 0 0 0 1px var(--ln2);border-radius:8px;padding:8px 10px;background:#fff;color:var(--tx);font:13px/1.55 var(--mono)!important;letter-spacing:0!important;tab-size:4;white-space:pre}
+.pyStep .sqlInput>b{overflow-wrap:anywhere}
+.pyStep .sqlList{max-height:160px}
+.pyPop{width:min(340px,100%)}
+.sqlPop.pyPop{max-height:280px;overflow:hidden;display:flex;flex-direction:column;padding:0}
+.sqlPop.pyPop[hidden]{display:none}
+.pyPop>[role=listbox]{display:block;overflow:auto;min-height:0;max-height:170px;padding:5px;cursor:auto}
+.sqlPop.pyPop>div{justify-content:flex-start;border-radius:0}
+.pyPop>[role=listbox]>div{display:flex;justify-content:space-between;gap:8px;padding:4px 8px;border-radius:6px;cursor:pointer}
+.sqlPop.pyPop .pyHelp{display:block;flex:none;max-height:110px;overflow:auto;border-top:1px solid var(--ln);padding:8px 10px;cursor:auto;font-size:12.5px}
+.pyHelp code{display:block;overflow-wrap:anywhere;font-weight:600}
+.sqlStep .pyHelp p{margin:4px 0 0;color:var(--mu);white-space:pre-wrap}
+.pyFoot{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pyStep:not(.sqlBig) .pyFoot{padding:0;border:0}
+.pyOff{display:grid;gap:8px;padding:12px;border:1px solid var(--o3);border-radius:10px;background:var(--o1)}
+.pyOff .bt{justify-self:start}
+.pyFiles{margin:0;padding:0;list-style:none;display:grid;gap:4px;min-width:0}
+.pyFiles li{min-width:0;overflow-wrap:anywhere}
+.pyFiles small{margin-left:8px}
+.pyFiles pre,.pyOutput,.pyOriginal pre{margin:4px 0 0;max-height:220px;overflow:auto;padding:8px 10px;border-radius:7px;background:#fff;border:1px solid var(--ln);font:12.5px/1.5 var(--mono);white-space:pre;min-width:0}
+.sqlStep .pyOn,.pyInterpreter{font-size:12.5px}
+.pyMissing code{display:block;overflow-wrap:anywhere}
+.pyOld{color:#8a4b00;font-weight:600}
+.pyFaded{opacity:.5}
+.pyAdded{font-weight:600;color:var(--od)}
+.pyNote{color:var(--mu)}
+.pyLocals{margin:0;display:grid;gap:2px;border:1px solid var(--ln);border-radius:10px;padding:8px 12px;font-family:var(--mono);font-size:12.5px}
+.pyLocals div{display:flex;gap:8px;min-width:0}
+.pyLocals dt{flex:none;font-weight:700}
+.pyLocals dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.pySettings{display:grid;gap:8px;margin-top:8px}
+.pySettings label{display:grid;gap:3px;font-family:var(--mono);font-size:12.5px}
+.pySettings :is(input,select){width:100%;min-width:0}
+.pyProblem{padding:10px}
+.sqlResult .sqlFirstNote{margin:0;padding:4px 8px;border-radius:6px;background:#fdf3e1;font-size:13px}
+.sqlResult .sqlFirstNote+.sqlTable{margin-top:6px}
+.pyPlain{display:grid;gap:4px;padding:12px 14px;border-radius:10px;background:#fbeaea;overflow-wrap:anywhere}
+.pyWhich{margin:0}
+.pyStep .sqlTable .pyAt{background:#fdf3e1}
+.pyFix{display:grid;gap:6px;padding:10px 12px;border:1px solid var(--ln);border-radius:10px;background:#fff}
+.pyFix p{margin:0}
+.pyFix code{display:block;padding:6px 8px;border-radius:6px;background:#f6f3f1;font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere}
+.app .pyFix button{justify-self:start}
+/* The description of the chosen function stays below the list. */
+.sqlPop:has(.fnHelp){width:min(340px,100%);max-height:320px}
+.sqlPop>div[role=option]{scroll-margin-bottom:110px}
+.sqlPop small{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sqlPop .fnHelp{display:block;position:sticky;bottom:-5px;margin:4px -5px -5px;padding:8px 10px;border-top:1px solid var(--ln);background:#fff;font-size:12.5px;cursor:auto}
+.fnHelp code{display:block;overflow-wrap:anywhere;font-weight:600}
+.fnHelp p{margin:4px 0;color:var(--mu)}
+.fnHelp .fnExample{font-weight:400;background:#f6f3f1;border-radius:6px;padding:4px 8px}
+.sqlPop.pyPop .pyHelp.fnHelp{position:static;margin:0;max-height:150px}
+.codeCard small{display:block;font-weight:400;font-size:12px;color:var(--mu);white-space:nowrap}
+.codeCard.bad small{color:#a02020;font-weight:700}
+.codeCard.bad{background:var(--reds)}
+.codeCard.bad .station{--fill:var(--red);--line:var(--red);--glyph:#fff}
+.codeCard.idle{color:var(--mu)}
+.codeCard.idle .station{filter:grayscale(1);opacity:.45}
+.sqlBig .codeTitle{display:flex;align-items:center;gap:8px}
+.codeTitle .station{flex:none;width:26px;height:26px}
+.codeTitle b{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.sqlStep .sqlTable th.resultNew{background:#fdf3e1}
+.sqlStep .sqlTable th em{display:inline-block;margin-left:4px;padding:0 5px;border-radius:999px;background:var(--o1);font-style:normal;font-size:11px}
+.resultTally{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin:0;font-size:13px;overflow-wrap:anywhere}
+.addInput{display:grid;gap:4px;font-size:13px}
+.pyStep input[type=search]{width:100%;margin-bottom:6px}
+.pyMore{flex:none;margin:6px 0 0}
+.sqlBig .pyMore{margin:6px 10px}
+
+/* The head over a result, level with the head of the code. */
+.resultHead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.resultHead .sp{flex:1}
+.pyShownNote{margin:6px 0 0;font-size:12.5px}
+.sqlBig .sqlResult{padding-top:0}
+.sqlBig .sqlResult>.resultHead{order:-1;position:sticky;top:0;z-index:2;flex-wrap:nowrap;height:56px;margin:0 -12px;padding:0 14px;border-bottom:1px solid var(--ln);background:#fff;overflow:hidden;white-space:nowrap}
+.sqlBig .sqlResult>.pyOn,.sqlBig .sqlResult>.pyInterpreter{order:9}
+.sqlResult .chip{display:inline-block;flex:none;border:0;border-radius:7px;background:#f3efec;padding:2px 8px;font-size:13px;font-weight:600;white-space:nowrap}
+.sqlResult .chip.old{background:var(--o1);color:var(--od)}
+.app button.chip.bad,.sqlResult .chip.bad{border:0;background:#fbeaea;color:#a02020;font-weight:700}
+.sqlTable th.num,.sqlTable td.num{text-align:right;font-variant-numeric:tabular-nums}
+.sqlTable td.pyAt.emptyCell,.pyLocals dd.emptyCell{color:var(--red);font-weight:600}
+.sqlBig .sqlResult .resultTally{margin:auto -12px -12px;padding:10px 14px;border-top:1px solid var(--ln)}
+.resultTally>span{border:1px solid var(--ln);border-radius:7px;padding:1px 8px}
+
+.pyPlain>b{color:var(--red)}
+.pyLocals p{margin:0;font-family:var(--font,inherit);color:var(--mu)}
+.pyOriginal summary{cursor:pointer;color:var(--mu);font-size:13px}
+.pyOriginal pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.runTables{display:grid;gap:10px}
+.runTable{display:flex;align-items:center;gap:10px}
+.runTable .station{flex:none;width:28px;height:28px}
+.runTable b,.runTable small{display:block}
+
+/* The left side and the run button. */
+.codeSearch{display:block;position:relative}
+.codeSearch svg{position:absolute;left:10px;top:50%;width:14px;height:14px;margin-top:-7px;fill:none;stroke:var(--mu);stroke-width:1.6;stroke-linecap:round;pointer-events:none}
+.sqlStep .codeSearch input[type=search]{width:100%;margin:0;padding-left:30px}
+.sqlBig .codeSearch input[type=search]{padding-top:8px;padding-bottom:8px}
+.sqlBig .sqlInput{margin-top:6px}
+.app .sqlBig .sqlInput .sqlChips button.sqlName,.sqlBig .codeInput{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:0 8px;border:0;background:none;box-shadow:none;padding:2px 0;font-weight:700;text-align:left}
+.codeInput small{grid-column:2;font-weight:400}
+.sqlBig .sqlInput .station,.codeInput .station{width:26px;height:26px}
+.sqlBig .codeNamed{padding-left:34px}
+.sqlBig .codeClickIn{margin-top:8px;font-size:13px}
+.app .sqlBig .codeOften .sqlChips button{border:1px solid var(--ln2);border-radius:8px;background:#fff;font-weight:600}
+.runSign{width:12px;height:12px;margin-right:6px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;vertical-align:-1px}
+.sqlHead button kbd{margin-left:8px;font:inherit;font-size:11.5px;font-weight:400;opacity:.75;background:none;border:0;color:inherit;padding:0}
+
+/* A number's thousands, drawn but not part of its text. */
+
+/* The inputs: taking one away and another. */
+.sqlBig .codeInput{grid-template-columns:auto minmax(0,1fr) auto}
+.codeInput small{grid-column:2}
+.app .sqlBig button.codeDrop{border:0;background:none;box-shadow:none;padding:0 6px;color:var(--mu);font-size:17px;line-height:1.2}
+.codeInput button.codeDrop{grid-column:3;grid-row:1}
+.sqlBig .sqlChips button.codeDrop{margin-left:auto}
+.codeInput .codeKept{grid-column:1/-1}
+.sqlBig .codeKept{width:100%;margin:2px 0 0;font-size:12.5px;font-weight:400;text-align:left}
+.sqlBig .sqlList button.on{background:var(--o1)}
+.codeAs code,.codeNamed code{color:#1d5a76;font-weight:600}
+.sqlBig .addInput.sfLink{justify-self:start;font-weight:700;margin-top:6px}
+.popNote{margin:0;padding:6px 10px;border-top:1px solid var(--ln);color:var(--mu);font-size:12.5px;cursor:auto}
+.pyPath{margin-left:4px;min-width:0;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:var(--mu)}
+.sqlResult .pyFix{grid-template-columns:minmax(0,1fr) auto;column-gap:10px;align-items:center}
+.sqlResult .pyFix>*{grid-column:1}
+.app .sqlResult .pyFix>button{grid-column:2;grid-row:1/span 3}
+@media (max-width:1100px){.codeTitle .mu{display:none}}

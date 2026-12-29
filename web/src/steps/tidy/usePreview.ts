@@ -11,6 +11,8 @@ import { decimalOk, formProblem, formResult, tidyName, tidyTokens } from "./logi
 import { ask, build, era, samples, type Data } from "./state";
 import { failureText } from "./Table";
 
+/* Said here as a sentence of its own, not after a row's number. */
+const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 function problemText(code: string) {
   const texts: Record<string, () => string> = {
     column: () => t("tidyNeedColumn"), number: () => t("condNeedNumber"), whole: () => t("condNeedWhole"), range: () => t("condOutOfRange"),
@@ -18,7 +20,8 @@ function problemText(code: string) {
     sql: () => t("tidyNeedSql"), zero: () => t("tidyZero"), separator: () => t("tidyNeedSeparator"), position: () => t("tidyNeedPosition"),
     two: () => t("tidyNeedTwo"), name: () => t("tidyNeedName"), duplicate: () => t("tidyDuplicate"),
   };
-  return texts[code]?.();
+  const found = texts[code]?.();
+  return found && capital(found);
 }
 
 const rowsOf = (data: Data) => {

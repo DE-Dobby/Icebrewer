@@ -122,7 +122,7 @@ def test_failed_chain(job, hook, tmp_path):
     )
     assert msg["step"] and msg["reason"]
     assert msg["rows_loaded"] == 1 and msg["tables_changed"]
-    assert not jobs.logs(tmp_path, "later")
+    assert [r["status"] for r in jobs.logs(tmp_path, "later")] == ["not_run"]
     assert "private-row" not in str(msg)
 
 

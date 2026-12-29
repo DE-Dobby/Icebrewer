@@ -1,44 +1,12 @@
 """Column dependencies within one DataFusion query. No physical plan or execution."""
 
 import re
-from dataclasses import dataclass
 
 import pyarrow as pa
 from datafusion import SessionContext, SQLOptions
 
-from . import run_date
-
-
-@dataclass(frozen=True)
-class Flow:
-    value: frozenset = frozenset()
-    influence: frozenset = frozenset()
-    unknown: frozenset = frozenset()
-
-    row_inputs: frozenset = frozenset()
-    # Presentation only. A projected column can pass through SQL unchanged.
-    computed: bool = False
-
-    def control(self):
-        return Flow(
-            influence=self.value | self.influence,
-            unknown=self.unknown,
-            row_inputs=self.row_inputs,
-        )
-
-
-def merge(*parts):
-    return Flow(
-        *(
-            frozenset().union(*(getattr(p, k) for p in parts))
-            for k in ("value", "influence", "unknown", "row_inputs")
-        ),
-        computed=any(p.computed for p in parts),
-    )
-
-
-def ref(step, name):
-    return Flow(frozenset([(step, name)]))
+from . import dates
+from .calculation import Flow, merge, ref
 
 
 def expression(e, fields):
@@ -164,7 +132,7 @@ def query(sql, schemas):
         .with_allow_dml(False)
         .with_allow_statements(False)
     )
-    df = run_date.plan(ctx, sql, options=options)
+    df = dates.bound_sql(ctx, sql, options=options)
     schema = df.schema()
     plan = df.logical_plan()
     # Arrow permits repeated output names. Preserve both sides of SELECT *

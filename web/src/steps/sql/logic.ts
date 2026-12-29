@@ -65,15 +65,36 @@ export function matches(context: Context, sources: Source[], say: Words): Item[]
   return items.filter((item) => rank(item) < 2).sort((a, b) => rank(a) - rank(b) || a.group - b.group);
 }
 
+/** Whether a table is named next: after FROM and JOIN, and after a comma in their list. */
+export function namesTable(before: string) {
+  const found = /\b(from|join)\s+(?:(?:"(?:[^"]|"")*"|[\p{L}\p{N}_]+)(?:\s+(?:as\s+)?[\p{L}\p{N}_]+)?\s*,\s*)*$/iu.exec(before);
+  if (!found) return false;
+  const head = before.slice(0, found.index);
+  // These say FROM before a value: IS DISTINCT FROM, and inside a few functions.
+  if (/\bdistinct\s+$/i.test(head)) return false;
+  let open = 0;
+  for (let i = head.length - 1; i >= 0; i--) {
+    if (head[i] === ")") open++;
+    else if (head[i] === "(" && !open--) return !/\b(extract|trim|substring|overlay)\s*$/i.test(head.slice(0, i));
+  }
+  return true;
+}
+
 /** The list to show at the caret, or null when there is nothing to offer. */
 export function suggest(value: string, caret: number, forced: boolean, sources: () => Source[], say: Words) {
   const context = contextAt(value, caret);
   if (!context || (!forced && !context.prefix && context.owner === null && !context.quoted)) return null;
   const word = context.prefix.toLowerCase();
   if (!forced && !context.quoted && context.owner === null && (words.has(word) || /^\d/.test(word))) return null;
-  const items = matches(context, sources(), say).slice(0, 50);
-  // Nothing to offer for a word that is already written out.
-  if (!items.length || (!forced && !context.quoted && items[0].label === context.prefix && items[0].group < 2)) return null;
+  const before = value.slice(0, context.start);
+  // A new name is being made up.
+  if (!forced && /\bas\s+$/i.test(before)) return null;
+  const inputs = sources();
+  const items = context.owner === null && namesTable(before)
+    ? inputs.filter((s) => s.step.toLowerCase().startsWith(word)).map((s) => ({ label: s.step, note: say.inputNote, insert: context.quoted ? say.quoted(s.step) : ident(say, s.step), group: 1 }))
+    : matches(context, inputs, say).slice(0, 50);
+  // Nothing to offer for a word that is already written out: a name the query knows stays.
+  if (!items.length || (!forced && !context.quoted && items.some((i) => i.group < 2 && i.label === context.prefix))) return null;
   return { items, context };
 }
 

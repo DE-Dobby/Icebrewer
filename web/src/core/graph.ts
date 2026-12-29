@@ -19,26 +19,60 @@ export function positionRows(N: Steps) {
   return m;
 }
 
-/** The tidy layout. */
+/**
+ * The tidy layout: a column by the longest way from a source, and rows in which
+ * a chain stays straight. A step takes the row of its input, several branches
+ * stand around it, and a step with several inputs stands between them.
+ */
 export function arrange(graph: Graph, B2: number) {
   const { N, E } = graph;
-  const L: Record<string, number> = Object.create(null), R: Record<string, string[]> = Object.create(null);
+  const L: Record<string, number> = Object.create(null), R: Record<number, string[]> = Object.create(null);
   const o = order(graph);
-  o.forEach((k) => (L[k] = Math.max(0, ...E.filter((e) => e[1] == k).map((e) => L[e[0]] + 1))));
   o.forEach((k) => {
     const band = bandOf(N[k].t);
-    const l = band == "collect" ? 0 : band == "serve" ? "serve" : Math.max(1, L[k]);
-    (R[l] ??= []).push(k);
+    L[k] = band == "collect" ? 0 : Math.max(1, ...E.filter((e) => e[1] == k).map((e) => L[e[0]] + 1));
   });
-  for (const l in R) {
-    const position = (k: string) =>
-      Number.isFinite(N[k].x) ? N[k].x : l == "serve" ? (N[E.find((e) => e[1] === k)?.[0]!]?.x as number) : 0;
-    R[l].sort((a, b) => position(a) - position(b));
-    const w = R[l].length * 248 - 18, s = Math.max(12, 915 - w / 2);
-    R[l].forEach((k, i) => {
-      N[k].x = s + i * 248;
-      N[k].y = l === "serve" ? B2 + 16 : l == "0" ? 18 : B1 + 16 + (Number(l) - 1) * 120;
+  // The tables end the flow, in one column behind the last transform.
+  const end = Math.max(1, ...o.filter((k) => bandOf(N[k].t) !== "serve").map((k) => L[k] + 1));
+  o.forEach((k) => {
+    if (bandOf(N[k].t) === "serve") L[k] = end;
+    (R[L[k]] ??= []).push(k);
+  });
+  // Sources keep the order they stand in; new ones come in the order the tables use them.
+  const used: string[] = [];
+  const walk = (k: string) => {
+    if (used.includes(k)) return;
+    used.push(k);
+    inputsOf(E, k).forEach(walk);
+  };
+  o.filter((k) => bandOf(N[k].t) === "serve").forEach(walk);
+  o.forEach(walk);
+  const before = (a: string, b: string) =>
+    Number.isFinite(N[a].x) && Number.isFinite(N[b].x) ? N[a].x - N[b].x : used.indexOf(a) - used.indexOf(b);
+
+  const row: Record<string, number> = Object.create(null);
+  for (let l = 0; l <= end; l++) {
+    const wanted = (R[l] ?? []).map((k) => {
+      const inputs = inputsOf(E, k);
+      if (!inputs.length) return [k, 0] as const;
+      if (inputs.length > 1) return [k, Math.floor(inputs.reduce((sum, a) => sum + row[a], 0) / inputs.length)] as const;
+      const beside = (R[l] ?? []).filter((j) => inputsOf(E, j).length === 1 && inputsOf(E, j)[0] === inputs[0]);
+      return [k, row[inputs[0]] + beside.indexOf(k) - Math.floor((beside.length - 1) / 2)] as const;
     });
+    wanted.sort((a, b) => a[1] - b[1] || before(a[0], b[0]));
+    if (l === 0) wanted.sort((a, b) => before(a[0], b[0]));
+    let free = -Infinity;
+    for (const [k, at] of wanted) {
+      row[k] = Math.max(at, free, l === 0 ? 0 : -Infinity);
+      free = row[k] + 1;
+    }
+  }
+  const top = Math.min(...o.map((k) => row[k])), height = Math.max(...o.map((k) => row[k])) - top + 1;
+  const start = Math.max(12, 915 - (height * 248 - 18) / 2);
+  for (const k of o) {
+    const band = bandOf(N[k].t);
+    N[k].x = start + (row[k] - top) * 248;
+    N[k].y = band === "serve" ? B2 + 16 : band === "collect" ? 18 : B1 + 16 + (L[k] - 1) * 120;
   }
 }
 
@@ -47,19 +81,44 @@ export const overlaps = (N: Steps) =>
   Object.values(N).some((n, i, all) =>
     !Number.isFinite(n.x) || !Number.isFinite(n.y) || all.slice(0, i).some((m) => Math.abs(n.x - m.x) < W && Math.abs(n.y - m.y) < H));
 
-/** A free place and the new step for add(). */
-export function newStep(graph: Graph, kind: Kind, x: number, y: number, from: string | undefined, B2: number, canvasW: number) {
+/** The place for a step let go on the line from a to b. Where the two stand too close
+ * for it, b and what follows it move on. */
+export function roomOnLine({ N, E }: Graph, a: string, b: string, y: number) {
+  const low = Math.max(B1 + 16, N[a].y + H);
+  const table = bandOf(N[b].t) === "serve";
+  // Tables move by themselves, behind the last transform.
+  if (table || N[b].y - H >= low) return Math.max(low, table ? y : Math.min(y, N[b].y - H));
+  const to = Math.max(B1 + 16, N[a].y + 120), by = to + 120 - N[b].y;
+  for (const k in N)
+    if (bandOf(N[k].t) === "transform" && reach(E, b, k)) N[k].y += by;
+  return to;
+}
+
+/** The x nearest to the wanted one at which a step dropped at y lies on no other. */
+function beside(N: Steps, kind: Kind, x: number, y: number) {
+  const band = bandOf(kind);
+  // Collect and serve have a column each; the tables move to theirs afterwards.
+  const near = Object.values(N).filter((n) =>
+    band === "transform" ? bandOf(n.t) !== "serve" && Math.abs(n.y - y) < H : bandOf(n.t) === band);
+  const free = (at: number) => at >= 6 && near.every((n) => Math.abs(n.x - at) >= W);
+  const places = [x, ...near.flatMap((n) => [n.x - W, n.x + W])].filter(free);
+  return places.sort((u, v) => Math.abs(u - x) - Math.abs(v - x))[0];
+}
+
+/** A free place and the new step for add(). A dropped step stays where it was let go. */
+export function newStep(graph: Graph, kind: Kind, x: number, y: number, from: string | undefined, B2: number, canvasW: number, dropped?: boolean) {
   const { N, E } = graph;
   const k = freeId(N, stepNames[kind], null), g = bandOf(kind);
-  if (from && g === "transform" && bandOf(N[from].t) === g) y = Math.max(y, N[from].y + 120);
+  if (!dropped && from && g === "transform" && bandOf(N[from].t) === g) y = Math.max(y, N[from].y + 120);
   if (g == "collect") y = 18;
   if (g == "serve") y = B2 + 16;
-  x = Math.max(6, Math.min(canvasW - W - 6, x));
+  if (!dropped) x = Math.max(6, Math.min(canvasW - W - 6, x));
   const hit = () =>
     Object.values(N).some((n) => (g == "serve" ? bandOf(n.t) == g : Math.abs(n.y - y) < H + 12) && Math.abs(n.x - x) < W + 12);
   let w = 0;
-  while (hit() && w++ < 9) x = x + 248 > canvasW - W - 6 ? 12 : x + 248;
-  if (hit()) x = Math.max(...Object.values(N).map((n) => n.x)) + 248;
+  if (dropped) x = beside(N, kind, Math.max(6, x), y);
+  else while (hit() && w++ < 9) x = x + 248 > canvasW - W - 6 ? 12 : x + 248;
+  if (!dropped && hit()) x = Math.max(...Object.values(N).map((n) => n.x)) + 248;
   const text = kindText(kind);
   const step: Step = {
     t: kind,
@@ -75,6 +134,8 @@ export function newStep(graph: Graph, kind: Kind, x: number, y: number, from: st
   };
   if (kind === "load" && from && Object.keys(N).some((x) => N[x].raw && reach(E, x, from))) step.c[1][1] = "overwrite";
   if (kind == "sql" && from) step.c[0][1] = "SELECT * FROM " + from;
+  // A file of its own, in a folder which holds code only.
+  if (kind == "py") step.c[0][1] = "code/" + k + ".py";
   return { k, step };
 }
 

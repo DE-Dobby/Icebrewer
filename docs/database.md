@@ -18,7 +18,7 @@ verification is the default except on localhost, 127.0.0.1 and ::1. Set
 plaintext on a trusted development network.
 
 Run `icebrewer test-connection shop_db` to try a read-only SELECT. In the
-editor, choose **Collect → Database** and select **shop_db**. The picker lists
+editor, press **DB** in the bar below the graph and select **shop_db**. The picker lists
 names only. Never enter credentials in YAML or SQL. Query text is saved
 with the job and query results can appear in previews.
 
@@ -65,6 +65,101 @@ The MySQL session stays in UTC, so to read one day of a `TIMESTAMP` column use
 `date_column`.
 
 This was tested against PostgreSQL 17 and MySQL 8.4 servers.
+
+## Read only changed rows
+
+Add `incremental` to a database source to read every row once and, from then
+on, only the rows whose column moved past what was read. In the editor, turn on
+**Read only changed rows** and choose the column. The result of that source then
+offers **See the rows of this run**: it reads what a run started now would read,
+shows the first of those rows with the column marked, and loads nothing.
+
+```yaml
+collect:
+  orders:
+    connection: shop_db
+    table: public.orders
+    incremental: updated_at
+serve:
+  sales.orders:
+    from: orders
+    mode: upsert
+    key: id
+```
+
+The column is a whole number, a date or a timestamp, and every row needs a
+value in it. How far the table has been read is stored in the table's own
+snapshot, in the same commit as the rows. A failed run therefore moves nothing,
+and a rollback brings the earlier position back with the earlier rows. A run
+which finds nothing to change can still write an empty snapshot, to record that
+it has read further.
+
+With `upsert`, a time column is read from `overlap` before the last value
+(10 minutes unless you write `overlap: 1h`, `2d` or `0`). For a date this is
+whole days, rounded up. A whole number has no overlap: the rows with the last
+value are read again. With `append`, only rows above the last value are read
+and `overlap` is refused.
+
+What is never read:
+
+- A row deleted in the source stays in the table. So does a row which stops
+  passing a filter or the query's `WHERE`, with its old values.
+- A change which does not move the column.
+- A row saved later than the overlap allows, with a value from before it.
+  Databases give out `updated_at` times and sequence numbers before the
+  transaction is committed, so this can happen. With `append` there is no
+  overlap: a row which gets a lower `id` and is committed after a higher one
+  has been read is lost. Use `upsert` if rows can arrive that way.
+- With a join, a change in the other table does not reach rows loaded earlier.
+- With `append`, a row which gets the same value as the last one read, after it
+  was read. Times kept to whole seconds make this likely.
+- A source which was emptied or renumbered and has since grown past the last
+  value. Read it again from the start, or load into a new table.
+- A time without a zone repeats when clocks are set back in autumn. Rows of the
+  repeated hour are lost unless `overlap` reaches back across it.
+
+To read everything again with `upsert`, run `icebrewer run orders --from-start`
+or select **Read again from the start**. Deleted rows still stay. Icebrewer
+never does this on its own. `--from-start` is refused with `append`, which
+would add every row a second time; load into a new table.
+
+A retry and a resume read again from the last mark, and `run --all` reads what
+changed for each such job. A resume keeps how the run first read, so
+`--from-start` is not taken with `--resume`, nor with `--all` or `--from`. A job
+which reads only changed rows cannot be run over a range of dates: each day would
+read what changed since the last run, not the rows of that day.
+
+A run or preview stops, and says what to do, when:
+
+- rows have no value in the column, including MySQL zero dates,
+- a value lies in the future or out of range, or the highest value went back,
+- the connection, table, query or column changed since the last read, or the
+  server or database behind the connection name, or a step between the source
+  and the table (a check or a title may change),
+- the table was overwritten by something else, or expired history hides whether
+  it was,
+- another run or a rollback changed the table while the source was read,
+- an `append` table already has rows which were not loaded this way.
+
+Only work which gives the same answer on the changed rows alone is accepted:
+
+- One database source fills one table, with `upsert` or `append`. Not with
+  `remove_missing`, `replace_by`, `date_column`, `$run_date` or `save_raw`.
+- A query, filter or SQL step works row by row: no aggregate, `DISTINCT`,
+  `LIMIT`, window function, subquery or join inside it. A function which
+  Icebrewer does not know is refused too, and so is `'now'`, `'today'`,
+  `'tomorrow'` or `'yesterday'`, which move.
+- `append` needs a whole number or a timestamp. A date is too coarse for it.
+- A split step is refused: a text which became shorter would leave its old
+  pieces in the table.
+- A join step keeps every changed row: a left join with this source first, or
+  a right join with it second.
+- A union, and keeping one row, need `upsert`. Keeping one row must use the
+  table's key and keep the latest value of the column.
+- Aggregate steps are refused.
+
+Icebrewer cannot see inside a database view. Do not use `incremental` on a view
+which aggregates, limits or joins.
 
 ## Types and limits
 

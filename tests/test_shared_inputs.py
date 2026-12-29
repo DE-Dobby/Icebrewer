@@ -1,3 +1,4 @@
+import os
 import signal
 import subprocess
 import sys
@@ -149,7 +150,8 @@ def stop(*a,**kw):
     old(*a,**kw)
     os.kill(os.getpid(),sig)
     time.sleep(.2)
-resume.Journal.loaded=stop
+if not ui:
+    resume.Journal.loaded=stop
 if ui:
     import json,http.client
     from icebrewer import memory
@@ -169,9 +171,28 @@ if ui:
 sys.argv=['icebrewer','--root',str(root)]+(['ui','--port','0'] if ui else ['run',str(root/'daily.yaml'),'--parallel','1'])
 cli.main()
 """
+    env = dict(os.environ)
+    if ui:
+        # The editor runs a job in another process, and passes the signal on.
+        folder = tmp_path / "patched"
+        folder.mkdir()
+        (folder / "sitecustomize.py").write_text(
+            "import os,time\n"
+            "from icebrewer import resume\n"
+            "old=resume.Journal.loaded\n"
+            "def stop(*a,**kw):\n"
+            "    old(*a,**kw)\n"
+            f"    os.kill(os.getppid(),{int(sig)})\n"
+            "    time.sleep(10)\n"
+            "resume.Journal.loaded=stop\n"
+        )
+        env["PYTHONPATH"] = os.pathsep.join(
+            filter(None, (str(folder), env.get("PYTHONPATH")))
+        )
     proc = subprocess.run(
         [sys.executable, "-c", script, str(tmp_path), str(int(sig)), str(int(ui))],
-        timeout=90,
+        timeout=60,
+        env=env,
     )
     assert proc.returncode == 128 + sig
     with jobs.database(tmp_path) as db:

@@ -26,6 +26,10 @@ export function reference(data: Lineage, names: (step: string) => string | undef
 export const firstColumn = (column: string | undefined, columns: object) =>
   column && Object.hasOwn(columns, column) ? column : Object.hasOwn(columns, "*") ? "*" : "";
 
-export const stamps = (data: Lineage, info: Info) => [
-  ...new Set(info.path.filter((k) => Object.hasOwn(data.recorded, k)).map((k) => data.recorded[k])),
-];
+/** Each time a schema was recorded on the way, with the steps recorded then. */
+export function stamps(data: Lineage, info: Info) {
+  const found = new Map<string, string[]>();
+  for (const k of info.path)
+    if (Object.hasOwn(data.recorded, k)) found.set(data.recorded[k], [...(found.get(data.recorded[k]) ?? []), k]);
+  return [...found];
+}

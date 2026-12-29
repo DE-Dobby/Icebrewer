@@ -8,7 +8,7 @@ import sqlite3
 import sys
 import time
 from threading import Condition
-from contextlib import closing, contextmanager, nullcontext, suppress
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
@@ -16,13 +16,34 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
-from . import connections, engine, files, job_versions, memory, notify, run_date
+from . import (
+    calculation,
+    care_lock,
+    connections,
+    engine,
+    files,
+    job_versions,
+    memory,
+    notify,
+    reasons,
+    run_date,
+    turns,
+)
 from . import resume as recovery
-from .i18n import step_names, strings
+from . import retry as retries
+from .i18n import RESUME_REASONS, step_names, strings
 from .job_versions import revision
 from .pipeline import compile_graph, parse, require
 from .schema import check_schema
-from .state import Changed, StoreError, sqlite_store, state_path, utf8_text
+from .state import (
+    Changed,
+    StoreError,
+    content,
+    sqlite_store,
+    state_path,
+    utf8_text,
+    unlocking,
+)
 
 
 @contextmanager
@@ -64,20 +85,37 @@ class AlreadyRunning(RuntimeError):
     pass
 
 
+# Why a resume is refused, before it starts anything or writes history.
+REFUSALS = frozenset(
+    "source_changed newer_run upstream_changed kept_data_missing expired not_kept".split()
+)
+
+
 @contextmanager
 def lock(root, name, *, on_wait=None):
+    """Hold the lock of a job. ``on_wait`` waits where another process has it:
+    it is given a function which tries to take it."""
     folder = state_path(root, "locks")
     folder.mkdir(parents=True, exist_ok=True)
-    with state_path(root, "locks", identifier(name) + ".lock").open(
-        "a", encoding="utf-8"
-    ) as handle:
+    # ".all" is the lock of a run of all jobs, which is no job.
+    if name != ".all":
+        identifier(name)
+    path = state_path(root, "locks", name + ".lock")
+    with path.open("a", encoding="utf-8") as handle, unlocking(handle):
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as e:
             if on_wait is None:
                 raise AlreadyRunning(f"{name} is already running") from e
-            on_wait(name)
-            fcntl.flock(handle, fcntl.LOCK_EX)
+
+            def free():
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                return True
+
+            on_wait(free)
         # macOS and a Linux VM may each grant flock on the same bind mount.
         # Publish a complete marker in one exclusive step. A kill before
         # link() can only leave an unreferenced temporary file.
@@ -91,8 +129,13 @@ def lock(root, name, *, on_wait=None):
                 owner.hardlink_to(staged.name)
             except FileExistsError:
                 # On the same platform, flock proves the old holder exited.
-                if owner.read_bytes() != sys.platform.encode():
-                    raise AlreadyRunning(f"{name} is already running") from None
+                held = owner.read_bytes()
+                if held != sys.platform.encode():
+                    said = strings("en")["ownerElsewhere"]
+                    platform = held.decode(errors="replace")
+                    raise AlreadyRunning(
+                        said.format(job=name, platform=platform, file=owner)
+                    ) from None
         try:
             yield
         finally:
@@ -208,15 +251,112 @@ def file_id(root, path):
     return job_id(path)
 
 
-def checked_graph(jobs, name):
+def left_to_an_id(root, path):
+    """What a run of this file leaves out which a run of its job would bring:
+    the ID, how many jobs, and whether the file differs from the applied one."""
+    name = file_id(root, path)
+    with database(root) as db:
+        registered = definitions(db)
+    item = registered.get(name)
+    if not item or item["path"] != str(path.resolve()):
+        return None
+    if waiting := reached(graph(registered), name):
+        return name, len(waiting), utf8_text(path) != item["version"]
+
+
+def date_unused(root, target, date, *, downstream=True):
+    """Whether a chosen date changes nothing: neither this job nor, in a run of
+    its ID, one which follows it asks for the date."""
+    if date is None:
+        return False
+    try:
+        if isinstance(target, Path):
+            texts = [utf8_text(target.resolve())]
+        else:
+            with database(root) as db:
+                registered = definitions(db)
+            names = [target]
+            if downstream:
+                names += reached(graph(registered), target)
+            texts = [registered[k]["version"] for k in names]
+        docs = [compile_graph(parse(text)) for text in texts]
+    except (KeyError, OSError, ValueError):
+        return False  # The run says what is wrong.
+    # A job without run_date refuses a date, which says more.
+    return bool(docs[0]["run_date"]) and not any(
+        doc["run_date"] and run_date.read_by(doc["steps"]) for doc in docs
+    )
+
+
+def checked_graph(jobs, name, late=()):
+    """``late`` are the jobs which are not registered yet, but may be soon."""
     deps = graph(jobs)
     for parent in deps[name]:
-        require(parent in jobs, f"Unknown job {parent} in after")
+        require(
+            parent in jobs or parent in late,
+            f"Unknown job {parent} in after. Apply the file of {parent} first",
+        )
     try:
         list(TopologicalSorter(deps).static_order())
     except CycleError as exc:
         raise ValueError("Job cycle: " + " -> ".join(exc.args[1])) from exc
     return deps
+
+
+def awaited(root, item):
+    """Of the jobs after which this one runs, those which wait or run now, and
+    those which nobody knows. A file of the jobs page is registered when its run
+    has succeeded, under the lock of its job."""
+    root = Path(root).resolve()
+    parents = [k for k in parse(item["version"]).get("after", []) if k != item["id"]]
+
+    def unknown():
+        with database(root) as db:
+            known = definitions(db)
+        return [k for k in parents if k not in known], item["id"] in known
+
+    if not parents:
+        return [], []
+    new, registered = unknown()
+    with turns.book() as entries:
+        # An ended job of a run which goes on is not waited for.
+        going = {
+            e["job"] for e in entries if e["state"] != "after" and turns.of(e, root)
+        }
+    # A registered job is run by those before it, which would wait for this run.
+    late = [
+        k
+        for k in parents
+        if (k in new or not registered) and k in going or k in new and locked(root, k)
+    ]
+    # What has ended since is registered now.
+    return late, [k for k in unknown()[0] if k not in late]
+
+
+def locked(root, name):
+    path = state_path(root, "locks", identifier(name) + ".lock")
+    try:
+        with path.open(encoding="utf-8") as handle, unlocking(handle):
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
+def follow(root, item, turn, chain=None, tell=None):
+    """Wait for the jobs before this one. Returns those which did not succeed."""
+    late, _ = awaited(root, item)
+    if late:
+        turn.follow(lambda: awaited(root, item)[0], chain and chain.deadline, tell)
+    return awaited(root, item)[1]
+
+
+def needs(parent):
+    return ValueError(
+        f"Job {parent} has to succeed first and did not. Run it before this one"
+    )
 
 
 def apply(
@@ -230,9 +370,17 @@ def apply(
     defer_update=False,
     date=None,
     on_replace=None,
+    line=None,
+    around=nullcontext,
+    late=(),
+    on_stranded=None,
 ):
     """Register ``path``. ``on_replace`` is told the ID and the other file when
-    the ID was registered for a file which is still there."""
+    the ID was registered for a file which is still there. With ``line``, the
+    options of a turn, what is calculated waits for its memory as a run does.
+    Otherwise it is done inside of ``around``. A job after one of ``late`` is
+    not registered yet, as with ``defer_update``. ``on_stranded`` is told each
+    job which now can never start by itself, and what it waits for."""
     path = path.resolve()
     if name is None:
         # The stem, as before. A name which is no ID, such as 매출.yaml, gets
@@ -251,14 +399,20 @@ def apply(
     with lock(root, name), database(root) as db:
         jobs = definitions(db)
         jobs[name] = item
-        deps = checked_graph(jobs, name)
+        for parent in awaited(root, item)[0]:
+            require(
+                parent in jobs or parent in late,
+                f"Job {parent} is registered when its run has succeeded. Try again then",
+            )
+        deps = checked_graph(jobs, name, late)
         # A downstream job may reference a table its parent has yet to create.
+        known = [dep for dep in deps[name] if dep in jobs]
         produced = {
             table
-            for dep in deps[name]
+            for dep in known
             for table in parse(jobs[dep]["version"]).get("serve", {})
         }
-        for dep in deps[name]:
+        for dep in known:
             for source in parse(jobs[dep]["version"]).get("collect", {}).values():
                 if isinstance(source, dict) and source.get("save_raw"):
                     produced.add(source["save_raw"])
@@ -268,12 +422,21 @@ def apply(
             if validate:
                 from . import memory
 
-                with (
-                    connections.project(root),
-                    memory.monitor(root, job=True),
-                    run_date.bound(doc["run_date"], date),
-                ):
-                    engine.execute(doc, path.parent, validate=True, catalog_root=root)
+                def calculate():
+                    with (
+                        connections.project(root),
+                        memory.monitor(root, job=True),
+                        run_date.bound(doc["run_date"], date),
+                    ):
+                        engine.execute(
+                            doc, path.parent, validate=True, catalog_root=root
+                        )
+
+                if line is None:
+                    with around():
+                        calculate()
+                else:
+                    in_turn(root, item, calculate, **line)
         except ValueError as exc:
             from pyiceberg.exceptions import NoSuchTableError
 
@@ -293,12 +456,17 @@ def apply(
         jobs = definitions(db)
         prior = jobs.get(name)
         jobs[name] = item
-        checked_graph(jobs, name)
+        deps = checked_graph(jobs, name, late)
+        if on_stranded:
+            for waiting, parents in stranded(deps, name):
+                # One which waits for a job still to come may yet start.
+                if set(parents) <= set(jobs):
+                    on_stranded(waiting, parents)
         if commit_editor:
             commit_editor(prior)
         # With no previous definition, register even the first attempt so
         # failures and interrupted runs are visible in Jobs.
-        if prior and defer_update:
+        if late or prior and defer_update:
             return "deferred"
         if prior == item:
             return "unchanged"
@@ -314,6 +482,78 @@ def apply(
         return "updated" if prior else "created"
 
 
+def check(root, item):
+    """Refuse a job which could not be registered, without reading its data."""
+    engine.order(compile_graph(parse(item["version"]))["steps"])
+    late, _ = awaited(root, item)
+    with database(root) as db:
+        jobs = definitions(db)
+    checked_graph({**jobs, item["id"]: item}, item["id"], late)
+
+
+def in_turn(root, item, work, tell=None, source=None, turn=None):
+    """Do the calculation of a registration with a place in the line."""
+    from . import memory
+
+    name = item["id"]
+    called = turns.title(item["version"], name)
+    with (
+        nullcontext(turn)
+        if turn
+        else turns.take(root, name, called, source=source, checks=True)
+    ) as turn:
+        turn.start(None, tell)
+        token = turns.active.set(turn)
+        try:
+            try:
+                return work()
+            except ValueError as exc:
+                # It did not get all the memory it may have, as in ``execute_one``.
+                short = isinstance(exc.__cause__, memory.LimitExceeded)
+                if not (short and turn.could_have_more()):
+                    raise
+                memory.release(exc)
+            turn.give_back(whole=True)
+            turn.start(None, tell)
+            return work()
+        finally:
+            turns.active.reset(token)
+
+
+def register(root, target, *, candidate, expected, on_wait=None, source=None):
+    """Register a file of the jobs page, if it still is what the page showed.
+    Returns the jobs which now can never start by themselves, as ``apply``
+    tells them."""
+
+    def unchanged(prior):
+        path = Path(candidate["path"])
+        if (
+            applied(prior) != expected
+            or path.is_symlink()
+            or content(path) != candidate["version"].encode()
+        ):
+            raise Changed("stateChanged")
+
+    called = turns.title(candidate["version"], target)
+    with turns.take(root, target, called, source=source, checks=True) as turn:
+        if missing := follow(root, candidate, turn, tell=on_wait):
+            raise needs(missing[0])
+        never = []
+        apply(
+            root,
+            Path(candidate["path"]),
+            target,
+            candidate["version"],
+            commit_editor=unchanged,
+            line=dict(tell=on_wait, turn=turn),
+            on_stranded=lambda *found: never.append(found),
+        )
+        from . import job_history
+
+        job_history.saved(root, target, Path(candidate["path"]))
+        return never
+
+
 def waiting_for_file(step, exc):
     return (
         step.get("type") == "file"
@@ -322,14 +562,23 @@ def waiting_for_file(step, exc):
     )
 
 
-def history_error(step, error, rule):
+def history_error(step, error, rule, checks=(), differ=None):
     """What history keeps. A missing dated file is named with its day, since
-    both come from the job itself. Anything else keeps only a category."""
+    both come from the job itself. Anything else is one of the sentences of
+    ``reasons``, or only a category."""
     if rule and waiting_for_file(step, error):
-        if found := re.search(r"No files match (.+?)(?: \(Raw tables saved: .*)?$", error):
+        if found := re.search(
+            r"No files match (.+?)(?: \(Raw tables saved: .*)?$", error
+        ):
             name = re.split(r"[/\\]", found[1])[-1]
             return f"No file for run date {rule[1]}: {name}"
-    return safe_error(error)
+    # Some sentences of safe_error are kept as they are.
+    category = safe_error(error)
+    if category.startswith(
+        ("Expected at least", "Database read", "CSV line", "CSV header only")
+    ):
+        return category
+    return reasons.reason(step, error, checks, differ) or category
 
 
 STORED_DATE = f"json_extract(sources, '$.\"{recovery.KEY}\".run_date')"
@@ -396,9 +645,7 @@ def date_info(root, name, rule, chosen=None):
     """What an editor reply says about the run date of a job."""
     if not rule:
         return None
-    day = (
-        run_date.parse_date(chosen) if chosen else run_date.today(rule)
-    ).isoformat()
+    day = (run_date.parse_date(chosen) if chosen else run_date.today(rule)).isoformat()
     return dict(date=day, **rule, previous=loaded_date(root, name, day))
 
 
@@ -409,9 +656,27 @@ def delete(root, name, *, expected=None):
         require(name in jobs, f"Unknown job {name}")
         if expected is not None and expected != applied(jobs[name]):
             raise Changed("stateChanged")
+
+        def called(job):
+            return parse(jobs[job]["version"]).get("name", job)
+
         for k, parents in graph(jobs).items():
-            require(name not in parents, f"Cannot delete {name}. Job {k} depends on it")
+            if name in parents:
+                raise ValueError(
+                    f"Cannot delete {called(name)}. Job {called(k)} depends on it"
+                )
         db.execute("DELETE FROM jobs WHERE id=?", (name,))
+
+
+def stop_said(state):
+    """What is said of a run which somebody stopped: the tables which it had
+    loaded before."""
+    if not state.get("stopped"):
+        return {}
+    return dict(
+        stopped=True,
+        stopped_loaded=[state["targets"][k] for k in state["loaded"]],
+    )
 
 
 def name_interruption(steps):
@@ -424,7 +689,7 @@ def name_interruption(steps):
             step.update(
                 status="failed",
                 error="Interrupted",
-                failure_code="retry_after_restore",
+                failure_code="interrupted",
             )
             return
 
@@ -467,10 +732,11 @@ def recover(db, name, root):
                         step.update(
                             status="failed",
                             error="Interrupted",
-                            failure_code="retry_after_restore",
+                            failure_code="interrupted",
                         )
             name_interruption(steps)
             state["interrupted"] = True
+            state.pop("retry", None)
             for step in steps.values():
                 if step.get("status") == "waiting":
                     step.update(status="skipped")
@@ -572,8 +838,18 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
             raw = r.pop("steps")
             sources = json.loads(r.pop("sources"))
             state = sources.pop(recovery.KEY, None)
-            if state and state.get("run_date"):
-                r["run_date"] = state["run_date"]
+            held = sources.pop("icebrewer:not_run", None)
+            if held:
+                r["blocked_by"] = dict(job=held["job"], name=held["name"])
+            if state:
+                if attempts := state.get("attempts"):
+                    r["attempts"] = attempts
+                if state.get("night") or (held or {}).get("night"):
+                    r["night"] = True
+                if state.get("run_date"):
+                    r["run_date"] = state["run_date"]
+            elif (held or {}).get("night"):
+                r["night"] = True
             older = r.pop("rowid") != newest
             # The peak may fall into a check, whose key nobody wrote into the job.
             if raw and (peak := (r["memory"] or {}).get("peak_step")):
@@ -587,6 +863,8 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                 tables_loaded=len(state["loaded"]) if state else 0,
                 tables_total=len(state["targets"]) if state else 0,
             )
+            if r["status"] == "running" and state and state.get("retry"):
+                r["retry"] = state["retry"]
             reason = None
             failed = r["status"] in ("failed", "partial", "interrupted")
             if failed and state:
@@ -599,6 +877,7 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                     r["needs_reconciliation"] = [
                         state["targets"][k] for k in state["uncertain"]
                     ]
+                r.update(stop_said(state))
             if failed:
                 reason = "newer_run" if older else recovery.reason(root, state)
                 if not reason:
@@ -751,6 +1030,25 @@ def last_load(root, name, targets):
     return None
 
 
+def behind(root, name):
+    """The jobs of the chain of ``name`` whose file is no longer what was
+    applied, so that a run by ID reads an older definition."""
+    if not state_path(root, "jobs.db").exists():
+        return []
+    with database(root) as db:
+        jobs = definitions(db)
+    if name not in jobs:
+        return []
+    found = []
+    # What is wrong with a file or a chain is said by the run.
+    with suppress(Exception):
+        for job in [name, *chained(graph(jobs), {name})]:
+            with suppress(OSError, ValueError):
+                if utf8_text(Path(jobs[job]["path"])) != jobs[job]["version"]:
+                    found.append(job)
+    return found
+
+
 def listing(root):
     with database(root) as db:
         jobs = definitions(db)
@@ -779,7 +1077,7 @@ def listing(root):
                 name=parse(item["version"]).get("name", name),
                 changed=changed,
                 last=last,
-                next=[k for k, v in deps.items() if name in v],
+                next=runs_next(deps, name),
             )
         )
     return result
@@ -814,8 +1112,12 @@ def safe_error(message):
         return match[1] + ". Nothing was replaced"
     if engine.database.localized_failure(message):
         return message
+    if match := re.fullmatch(r"Job ([\w-]+) has to succeed first .+", message):
+        return str(needs(match[1]))
     if re.fullmatch(r"Expected at least [0-9]+ rows, found [0-9]+", message):
         return message
+    if match := re.search(r"CSV header only\. Add rows or set types: for .+", message):
+        return match[0]
     if match := re.search(r"CSV line ([0-9]+) has ", message):
         return "CSV line " + match[1]
     # The sentence is ours and holds only the folder, which is what to fix.
@@ -823,7 +1125,16 @@ def safe_error(message):
         r"Cannot read the folder .+?\. Check its permissions", message
     ):
         return match[0]
-    if "Schema error: No field named " in message:
+    # It names columns of the job's header setting, not of the file.
+    if match := re.search(
+        r"Stopped because the (?:header has no column|first [0-9]+ lines have no header)"
+        r".+\. Choose the header again in the file step",
+        message,
+        re.S,
+    ):
+        return match[0]
+    said = calculation.errors()
+    if said.schema + said.no_field in message:
         return "Unknown column"
     for expression in (
         "Duplicate key",
@@ -855,7 +1166,11 @@ def step_record(step, value, rule, observed=None):
     if "warnings" in account:
         # Column names are no data, and say what to look at.
         account["warnings"] = [
-            {f: w[f] for f in ("kind", "columns") if f in w}
+            {
+                f: w[f]
+                for f in ("kind", "columns", "table", "rows", "snapshot")
+                if f in w
+            }
             for w in account["warnings"]
         ]
     record = dict(
@@ -878,17 +1193,25 @@ def step_record(step, value, rule, observed=None):
         started=value.get("started"),
         finished=value.get("finished"),
         blocked_by=value.get("blocked_by"),
-        file_counts={
-            key: len(paths) for key, paths in value.get("files", {}).items()
-        },
+        file_counts={key: len(paths) for key, paths in value.get("files", {}).items()},
         rows=value.get("rows"),
         duration=value.get("duration", 0),
-        error=history_error(step, error, rule) if error else None,
+        error=history_error(
+            step, error, rule, value.get("checks", ()), value.get("columns_differ")
+        )
+        if error
+        else None,
     )
     record.update(changes(value))
     if error:
         record["failure_code"] = value.get("failure_code", "unknown")
+    if value.get("stopped"):
+        record["stopped"] = True
     for field in (
+        # How many columns it gave, which the run history draws.
+        "columns",
+        "added_columns",
+        "widened_columns",
         "raw",
         "raw_status",
         "raw_rows",
@@ -938,9 +1261,7 @@ def fixed_date(db, name, doc, run_id, chain, *, state=None):
         if zone_changed(doc, state):
             raise ValueError(run_date.ZONE_CHANGED)
         if rule and not stored:
-            raise ValueError(
-                "The job gained run_date after this run. Start a new run"
-            )
+            raise ValueError("The job gained run_date after this run. Start a new run")
         chain.handed[name] = stored or state.get("handed_date")
         if not rule:
             return None
@@ -974,25 +1295,60 @@ def fixed_date(db, name, doc, run_id, chain, *, state=None):
                     "Use a new run ID for another date"
                 )
             chosen = row["day"]
-    day = chosen or inherited or run_date.today(rule, chain.now).isoformat()
+    # A run of all jobs has decided its dates before it began.
+    day = (
+        chosen
+        or chain.days.get(name)
+        or inherited
+        or run_date.today(rule, chain.now).isoformat()
+    )
     chain.handed[name] = day
     return rule, day
 
 
 def chained(deps, done):
-    """The jobs which a chain runs once these have succeeded, in order."""
+    """The jobs which a chain runs once these have succeeded, in order. A job
+    which waits for one still to be registered is not in ``deps`` itself."""
     done, found = set(done), []
     for k in TopologicalSorter(deps).static_order():
-        if k not in done and deps[k] and set(deps[k]) <= done:
+        if k not in done and deps.get(k) and set(deps[k]) <= done:
             found.append(k)
             done.add(k)
     return found
 
 
-def left_out(jobs, deps, done, failed, chain):
-    """What a failure keeps from running, and which of it Resume of the failed
-    job does not reach, with the run date the chain would have given."""
-    missed = chained(deps, done | {failed})
+def reached(deps, name):
+    """The jobs which a run of this one alone brings along."""
+    return chained(deps, {name})
+
+
+def runs_next(deps, name):
+    """The jobs which wait for this one and which a run of it starts."""
+    found = set(reached(deps, name))
+    return [k for k, parents in deps.items() if name in parents and k in found]
+
+
+def followed(root, name):
+    """Whether a run of this job goes on with others."""
+    with database(root) as db:
+        return bool(chained(graph(definitions(db)), {name}))
+
+
+def stranded(deps, name):
+    """Of this job and those which come after it, the ones which no run of one
+    job starts: what they wait for never succeeds in the same run."""
+    after = {name}
+    for k in TopologicalSorter(deps).static_order():
+        if after & set(deps.get(k, ())):
+            after.add(k)
+    every = set().union(*(reached(deps, job) for job in deps))
+    return [(k, deps[k]) for k in deps if k in after and deps[k] and k not in every]
+
+
+def left_out(jobs, deps, missed, failed, chain):
+    """What a failure keeps from running (``missed``, in order), and which of it
+    Resume of the failed job does not reach, with the run date the chain would
+    have given."""
     covered = set(chained(deps, {failed}))
     handed, by_hand = dict(chain.handed), []
     for k in missed:
@@ -1015,7 +1371,113 @@ def left_out(jobs, deps, done, failed, chain):
     )
 
 
-def execute_one(root, item, run_id, results, chain):
+def earlier(row):
+    """What history keeps of a run of a row which is about to go on."""
+    failed = next(
+        (
+            (k, v["error"])
+            for k, v in json.loads(row["steps"] or "{}").items()
+            if v.get("error")
+        ),
+        (None, None),
+    )
+    return dict(
+        started=row["started"],
+        status=row["status"],
+        duration=row["duration"],
+        step=failed[0],
+        error=failed[1],
+    )
+
+
+def _say_stopped(root, name):
+    """Record a Stop which was pressed where the run had its row and could not
+    yet record how it ended. Whoever calls holds the lock of the job, so a row
+    which says running is of this run."""
+    with suppress(sqlite3.Error, StoreError):
+        with turns.writing(note=True), database(root) as db:
+            for row in db.execute(
+                "SELECT rowid,sources FROM runs WHERE job=? AND status='running'",
+                (name,),
+            ).fetchall():
+                sources = json.loads(row["sources"])
+                state = sources.setdefault(recovery.KEY, {})
+                state.update(interrupted=True, stopped=True)
+                db.execute(
+                    "UPDATE runs SET status=?,sources=? WHERE rowid=?",
+                    (
+                        "partial" if state.get("loaded") else "failed",
+                        json.dumps(sources),
+                        row["rowid"],
+                    ),
+                )
+
+
+def _execute_noting_stop(root, item, run_id, results, chain, turn, **more):
+    try:
+        return _execute(root, item, run_id, results, chain, turn, **more)
+    except (SystemExit, KeyboardInterrupt, InterruptedError):
+        if turn.stopped():
+            _say_stopped(root, item["id"])
+        raise
+
+
+def execute_one(root, item, run_id, results, chain, turn):
+    """Run one job with the memory of its turn."""
+    try:
+        return _execute_noting_stop(root, item, run_id, results, chain, turn)
+    except ValueError as exc:
+        # Another job had the rest of the memory, or this one never got all it
+        # may have. That must not fail it, so it goes on from what it kept once
+        # it can have the whole.
+        report = getattr(exc, "memory", None)
+        if not (report and report.get("short") and turn.could_have_more()):
+            raise
+        if not (hasattr(exc, "resume") and exc.resume["available"]):
+            raise
+        first, run_id = exc, exc.run_id
+        memory.release(exc)
+    noted, kept, others = chain.jobs.pop(), dict(results), len(chain.jobs)
+    results.clear()
+    # It has started, so the longest wait for that is over.
+    chain.deadline = None
+    turn.give_back(whole=True)
+    try:
+        return _execute_noting_stop(
+            root, item, run_id, results, chain, turn, again=kept
+        )
+    except BaseException as exc:
+        if len(chain.jobs) > others:
+            raise  # It ran again, and says how that went.
+        # Taken out of the line, or a file changed meanwhile. What the first try
+        # did still stands.
+        chain.jobs.append(noted)
+        results.clear()
+        results.update(kept)
+        if isinstance(exc, turns.NotStarted):
+            raise first from None
+        if isinstance(exc, ValueError):
+            vars(exc).update(vars(first))
+            if str(exc) in RESUME_REASONS:
+                exc.resume = dict(available=False, reason=str(exc))
+        raise
+
+
+def keep_first(results, first):
+    """What the first try of a run did and said is part of its result."""
+    for k, old in first.items():
+        new = results.get(k, {})
+        if (old.get("status"), new.get("outcome")) == ("done", "already_loaded"):
+            results[k] = old
+        elif (old.get("raw_status"), new.get("raw_status")) == ("rawSaved", "rawUsed"):
+            # It was read from the raw table, which knows nothing of the file.
+            new.update(raw_status="rawSaved", raw_rows=old["raw_rows"])
+            notes = [*old.get("account", {}).get("warnings", []), *old.get("notes", [])]
+            said = new.setdefault("account", {}).setdefault("warnings", [])
+            said += [note for note in notes if note not in said]
+
+
+def _execute(root, item, run_id, results, chain, turn, again=None):
     from . import memory
 
     name = item["id"]
@@ -1034,24 +1496,28 @@ def execute_one(root, item, run_id, results, chain):
         if chain.on_unkept:
             chain.on_unkept()
             chain.on_unkept = None
-    # The caller holds the lock of this job.
+    # The caller holds the lock of this job. Its memory comes last, so whoever
+    # has memory never waits for a lock.
+    turn.start(chain.deadline, chain.tell)
     with database(root) as live:
         started = datetime.now(timezone.utc).isoformat()
-        retry = chain.resume and name == chain.target
+        resuming = again is not None or chain.resume and name == chain.target
+        policy = retries.policy(doc["retry"], chain.retry)
         with live:
             recover(live, name, root)
-            if retry:
+            if resuming:
                 previous = live.execute(
                     "SELECT rowid,* FROM runs WHERE job=? ORDER BY rowid DESC LIMIT 1",
                     (name,),
                 ).fetchone()
                 require(previous, "No failed run to resume")
-                if chain.requested and previous["run_id"] != chain.requested:
+                requested = chain.requested if again is None else run_id
+                if requested and previous["run_id"] != requested:
                     older = live.execute(
                         "SELECT 1 FROM runs WHERE job=? AND run_id=?",
-                        (name, chain.requested),
+                        (name, requested),
                     ).fetchone()
-                    require(older, f"Unknown run {chain.requested} for {name}")
+                    require(older, f"Unknown run {requested} for {name}")
                     raise ValueError("newer_run")
                 require(
                     previous["status"] in ("partial", "failed", "interrupted"),
@@ -1062,6 +1528,7 @@ def execute_one(root, item, run_id, results, chain):
                 state = json.loads(previous["sources"]).get(recovery.KEY)
                 require(state, "not_kept")
                 state.pop("interrupted", None)
+                state.pop("stopped", None)
                 require(
                     state.get("job_file")
                     == recovery.job_file(root, Path(item["path"])),
@@ -1083,11 +1550,28 @@ def execute_one(root, item, run_id, results, chain):
                 )
                 state["job_file"] = recovery.job_file(root, Path(item["path"]))
                 state["append_targets"] = append_targets(doc["steps"])
+                if chain.from_start and name == chain.target:
+                    state["from_start"] = True
                 state["definition"] = definition
                 if rule:
                     state.update(run_date=rule[1], run_timezone=rule[0]["timezone"])
                 elif day := chain.handed.get(name):
                     state["handed_date"] = day
+                if chain.night:
+                    state["night"] = True
+                # The row which said that the job was held back becomes the
+                # first attempt of this one.
+                held = live.execute(
+                    "SELECT rowid,started,sources FROM runs WHERE job=? AND run_id=?"
+                    " AND status='not_run'",
+                    (name, run_id),
+                ).fetchone()
+                if held:
+                    said = json.loads(held["sources"]).get("icebrewer:not_run", {})
+                    state["attempts"] = [
+                        dict(said, started=held["started"], status="not_run")
+                    ]
+                    live.execute("DELETE FROM runs WHERE rowid=?", (held["rowid"],))
                 row = live.execute(
                     "INSERT INTO runs(job,run_id,started,status,duration,steps,sources,revision) VALUES (?,?,?,'running',0,'{}',?,?)",
                     (
@@ -1098,7 +1582,7 @@ def execute_one(root, item, run_id, results, chain):
                         revision(item["version"]),
                     ),
                 ).lastrowid
-        if not retry:
+        if not resuming:
             recovery.sweep(root, live, name)
         with run_date.bound(*(rule or (None,))):
             start = time.monotonic()
@@ -1110,16 +1594,26 @@ def execute_one(root, item, run_id, results, chain):
                         (json.dumps({recovery.KEY: state}), row),
                     )
 
-            journal = recovery.Journal(
-                root, Path(item["path"]).parent, state, save, doc["steps"]
-            )
+            def keep_journal():
+                return recovery.Journal(
+                    root, Path(item["path"]).parent, state, save, doc["steps"]
+                )
 
-            if retry:
+            def prepare(journal):
                 with connections.project(root):
                     journal.remaining = journal.prepare(
                         engine.storage.catalog(root), run_id, results
                     )
                 state["append_targets"] = append_targets(doc["steps"])
+
+            journal = keep_journal()
+            if resuming:
+                prepare(journal)
+                # A run which goes on only for want of memory is no new attempt.
+                if again is None:
+                    state.setdefault("attempts", []).append(earlier(previous))
+                if chain.night:
+                    state["night"] = True
                 state["definition"] = definition
                 now = revision(item["version"])
                 # The row keeps one hash. What it said before stays beside it.
@@ -1141,9 +1635,7 @@ def execute_one(root, item, run_id, results, chain):
                 for k in dict.fromkeys([*execution_order, *results, *unneeded]):
                     step = steps.get(k, doc["steps"].get(k, {}))
                     value = (
-                        dict(outcome="already_loaded")
-                        if k in unneeded
-                        else results[k]
+                        dict(outcome="already_loaded") if k in unneeded else results[k]
                     )
                     plan[k] = dict(
                         title=step.get("name") or step.get("table") or k,
@@ -1176,6 +1668,11 @@ def execute_one(root, item, run_id, results, chain):
 
             def record():
                 """Write how the run ended. Return what its steps said."""
+                if chain.unused_date and name == chain.target:
+                    for k, value in results.items():
+                        if doc["steps"].get(k, {}).get("type") == "load":
+                            account = value.setdefault("account", {})
+                            account["unused_date"] = chain.unused_date
                 mark_checks(doc["steps"], results)
                 unneeded = unneeded_steps(doc["steps"], results)
                 steps = {}
@@ -1187,7 +1684,8 @@ def execute_one(root, item, run_id, results, chain):
                         doc["steps"].get(k, {}), value, rule, observations.get(k)
                     )
                 chain_steps.update(steps)
-                with database(root) as db:
+                # A Stop which comes now waits for how the run ended.
+                with turns.writing(note=True), database(root) as db:
                     db.execute(
                         "UPDATE runs SET status=?,duration=?,steps=?,sources=?,memory=? WHERE rowid=?",
                         (
@@ -1202,11 +1700,81 @@ def execute_one(root, item, run_id, results, chain):
                         ),
                     )
 
-            chain_steps = {}
-            try:
+            def settle():
+                """A catalog can commit and lose the reply, or the SQLite write
+                can fail. All workers have stopped before we inspect receipts."""
+                for k, value in results.items():
+                    if not value.pop("publishing", False):
+                        continue
+                    if "committed" in value:
+                        state["loaded"][k] = value["committed"]
+                    else:
+                        try:
+                            with connections.project(root):
+                                recovery.reconcile(
+                                    engine.storage.catalog(root), state, run_id, only=k
+                                )
+                        except Exception:
+                            state.setdefault("uncertain", []).append(k)
+                            value["outcome"] = "needs_reconciliation"
+                    if k in state["loaded"]:
+                        value["committed"] = state["loaded"][k]
+
+            # What the last attempt made of the steps, and what it used.
+            last_results = {}
+            # The failed attempt which history gets once another one begins.
+            # Until then it is what the row itself says.
+            failed_attempt = None
+            attempt_start = start
+
+            def attempt(previous):
+                nonlocal journal, meter, report, started, attempt_start
+                if previous is not None:
+                    last_results.clear()
+                    last_results.update(results)
+                    results.clear()
+                    journal = keep_journal()
+                    try:
+                        prepare(journal)
+                    except Exception as exc:
+                        results.clear()
+                        results.update(last_results)
+                        # A resume which is refused keeps the failure which
+                        # led to it.
+                        if retries.transient(exc):
+                            raise
+                        previous.transient = False
+                        raise previous from previous.__cause__
+                    state.setdefault("attempts", []).append(failed_attempt)
+                    started = datetime.now(timezone.utc).isoformat()
+                    attempt_start = time.monotonic()
+                    # In one write, so that a kill leaves it once and only once.
+                    with suppress(sqlite3.Error, StoreError), database(root) as db:
+                        db.execute(
+                            "UPDATE runs SET started=?,sources=? WHERE rowid=?",
+                            (started, json.dumps({recovery.KEY: state}), row),
+                        )
+                    # What an earlier attempt loaded keeps what was said of it.
+                    for k, value in last_results.items():
+                        if k in results and value.get("committed") is not None:
+                            results[k] = value
                 try:
-                    with connections.project(root), memory.monitor(root, job=True) as meter:
-                        result = engine.execute(
+                    with (
+                        connections.project(root),
+                        care_lock.named(name),
+                        memory.monitor(root, job=True) as meter,
+                    ):
+                        if again is not None:
+                            meter.published += [
+                                state["targets"][k] for k in state["loaded"]
+                            ]
+                        if chain.missing:
+                            error = needs(chain.missing)
+                            results[next(iter(doc["steps"]))] = dict(
+                                status="failed", error=str(error)
+                            )
+                            raise error
+                        return engine.execute(
                             doc,
                             Path(item["path"]).parent,
                             run_id,
@@ -1215,9 +1783,10 @@ def execute_one(root, item, run_id, results, chain):
                             progress=progress,
                             published_rows=chain.published,
                             transform_only=chain.transform_only,
+                            from_start=state.get("from_start", False),
                             observations=observations,
                             journal=journal,
-                            retry=retry,
+                            retry=resuming or previous is not None,
                             job=state["job_file"],
                             parallel=chain.parallel,
                             on_repeat=chain.on_repeat,
@@ -1225,6 +1794,60 @@ def execute_one(root, item, run_id, results, chain):
                 finally:
                     if meter is not None:
                         report = meter.report()
+                        meter = None
+                    if again:
+                        keep_first(results, again)
+
+            def pause(exc, waiting):
+                """Keep the row running with what it waits for, then wait."""
+                nonlocal status, failed_attempt
+                settle()
+                if recovery.reason(root, state):
+                    return False
+                key, failed = next(
+                    ((k, v["error"]) for k, v in results.items() if v.get("error")),
+                    (None, str(exc)),
+                )
+                reason = history_error(
+                    doc["steps"].get(key, {}),
+                    failed,
+                    rule,
+                    differ=results.get(key, {}).get("columns_differ"),
+                )
+                # Resting before it is said, so that a Stop which follows finds
+                # the run in the line.
+                memory.release(exc)
+                turn.rest(run_id)
+                state["retry"] = dict(waiting, reason=reason)
+                status = "running"
+                with suppress(sqlite3.Error, StoreError):
+                    record()
+                failed_attempt = earlier(
+                    dict(
+                        started=started,
+                        status="partial" if state["loaded"] else "failed",
+                        duration=time.monotonic() - attempt_start,
+                        steps=json.dumps(chain_steps, default=str),
+                    )
+                )
+                if chain.on_retry:
+                    chain.on_retry(name, waiting, str(exc))
+                try:
+                    go = retries.wait(
+                        turn, run_id, waiting["wait"], exc, chain.tell, check_stop
+                    )
+                finally:
+                    del state["retry"]
+                    status = "failed"
+                if go:
+                    with suppress(sqlite3.Error, StoreError):
+                        save()
+                return go
+
+            chain_steps = {}
+            token = turns.active.set(turn)
+            try:
+                result = retries.attempts(policy, attempt, pause)
                 journal.prune()
                 result.update(
                     memory=report,
@@ -1241,51 +1864,48 @@ def execute_one(root, item, run_id, results, chain):
                 return result
             except (Exception, SystemExit, KeyboardInterrupt) as exc:
                 status = "failed"
-                # A catalog can commit and lose the reply, or the SQLite write
-                # can fail. All workers have stopped before we inspect receipts.
-                for k, value in results.items():
-                    if not value.pop("publishing", False):
-                        continue
-                    if "committed" in value:
-                        state["loaded"][k] = value["committed"]
-                    else:
-                        try:
-                            with connections.project(root):
-                                recovery.reconcile(
-                                    engine.storage.catalog(root), state, run_id, only=k
-                                )
-                        except Exception:
-                            state.setdefault("uncertain", []).append(k)
-                            value["outcome"] = "needs_reconciliation"
-                        if k in state["loaded"]:
-                            value["committed"] = state["loaded"][k]
+                settle()
                 if state["loaded"]:
                     status = "partial"
                 if isinstance(exc, (KeyboardInterrupt, SystemExit, InterruptedError)):
                     for k, value in results.items():
                         if value.get("status") == "running":
                             if k in state["loaded"]:
-                                value.update(status="done", committed=state["loaded"][k])
+                                value.update(
+                                    status="done", committed=state["loaded"][k]
+                                )
                             else:
                                 value.update(
                                     status="failed",
                                     error="Interrupted",
-                                    failure_code="retry_after_restore",
+                                    failure_code="interrupted",
                                 )
                     name_interruption(results)
                     state["interrupted"] = True
+                    if turn.stopped():
+                        # Somebody pressed Stop: nothing failed or has to be put
+                        # right.
+                        state["stopped"] = True
+                        for value in results.values():
+                            if value.get("error") == "Interrupted":
+                                value["stopped"] = True
                     for value in results.values():
                         if value.get("status") == "waiting":
                             value["status"] = "skipped"
                     if not isinstance(exc, Exception):
+                        exc.resume_target = name if name != chain.target else None
+                        reason = recovery.reason(root, state)
+                        exc.resume = dict(available=reason is None, reason=reason)
                         raise
                 loc = doc.get("locations", {}).get(str(exc).partition(":")[0], name)
                 saved = [
-                    v["raw"] for v in results.values() if v.get("raw_status") == "rawSaved"
+                    v["raw"]
+                    for v in results.values()
+                    if v.get("raw_status") == "rawSaved"
                 ]
                 suffix = f" (Raw tables saved: {', '.join(saved)})" if saved else ""
                 text = f"{exc}{suffix}"
-                if not isinstance(exc, engine.Several):
+                if not isinstance(exc, engine.Several) and not chain.missing:
                     text = f"{loc}: {text}"
                 failure = ValueError(text)
                 failure.status = status
@@ -1302,10 +1922,13 @@ def execute_one(root, item, run_id, results, chain):
                 failure.steps = results
                 failure.run_id = run_id
                 failure.memory = report
+                if getattr(exc, "stopped_waiting", False):
+                    failure.stopped_waiting = True
                 if rule:
                     failure.run_date = rule[1]
                 raise failure from exc
             finally:
+                turns.active.reset(token)
                 # A history which cannot be written must not take the place of
                 # the report. The row stays running, and the next command reads
                 # from the catalog what happened. After a success this is the
@@ -1351,6 +1974,10 @@ def check_stop():
         raise InterruptedError("Interrupted")
 
 
+# A job which waits in the line stops as one which runs does.
+turns.check_stop = check_stop
+
+
 @active_run()
 def run(
     root,
@@ -1366,9 +1993,32 @@ def run(
     candidate=None,
     on_wait=None,
     on_repeat=None,
+    on_unused_date=None,
     on_unkept=None,
     date=None,
+    stop_on_failure=False,
+    retry=None,
+    on_retry=None,
+    wait=None,
+    skip=False,
+    now=None,
+    source=None,
+    from_start=False,
 ):
+    """Run a job and those which wait for it, each in its turn.
+
+    ``on_wait`` is told where the job is in the line for as long as it waits.
+    Without it a job which another process runs is an error. ``wait`` is the
+    longest time to wait in seconds, and ``skip`` leaves a job alone which
+    waits already."""
+    if retry is not None:
+        retries.times(retry)
+    if from_start and resume:
+        # What it had loaded is skipped, so nothing says it would be read again.
+        raise ValueError(
+            "--from-start cannot be used with --resume. A resumed run reads as it "
+            "first did. Run without --resume"
+        )
     if date is not None:
         date = run_date.parse_date(date).isoformat()
     if parallel is not None:
@@ -1378,21 +2028,35 @@ def run(
     # Editor counts give way until this run and the ones after it have ended.
     with memory.running():
         chain = notify.Chain()
+        chain.retry = retry
+        chain.on_retry = on_retry
         chain.resume = resume
         chain.parallel = parallel
         chain.on_repeat = on_repeat
         chain.on_unkept = on_unkept
         chain.requested = run_id
         # One instant, so that jobs which run next agree about today.
-        chain.now = datetime.now(timezone.utc)
+        chain.now = now or datetime.now(timezone.utc)
+        chain.deadline = None if wait is None else time.monotonic() + wait
+        chain.skip, chain.source, chain.tell = skip, source, on_wait
         chain.chosen = date
+        chain.unused_date = None
+        chain.stop_on_failure = stop_on_failure
         chain.target = file_id(root, target) if isinstance(target, Path) else target
         chain.transform_only = transform_only
-        success = False
+        chain.from_start = from_start
+        chain.missing = None
+        if date_unused(root, target, date, downstream=not only):
+            chain.unused_date = date
+            if on_unused_date:
+                on_unused_date(date)
+        success = started = False
         try:
             # Keep the editor job locked through its downstream runs. Never hold
             # a database write transaction while executing a pipeline.
-            with lock(root, target) if candidate else nullcontext():
+            # A Stop is obeyed while jobs run, and not while the last of them
+            # is only being registered.
+            with ExitStack() as held, turns.span() as whole:
                 result = _run(
                     root,
                     target,
@@ -1402,30 +2066,93 @@ def run(
                     chain,
                     expected,
                     candidate,
-                    on_wait,
+                    held,
                 )
+                if whole:
+                    if whole.halted():
+                        result["stop_asked"] = True
+                    whole.end()  # No job is left which a Stop could end.
+                if chain.unused_date:
+                    result["unused_date"] = chain.unused_date
                 if candidate:
                     with database(root) as db:
                         db.execute("BEGIN IMMEDIATE")
                         current = definitions(db)
-                        if applied(current.get(target)) != expected:
+                        if not still(current.get(target), expected, candidate):
                             raise Changed("stateChanged")
                         current[target] = candidate
-                        checked_graph(current, target)
+                        deps = checked_graph(current, target)
+                        never = [
+                            (k, parents)
+                            for k, parents in stranded(deps, target)
+                            if set(parents) <= set(current)
+                        ]
+                        if never:
+                            result["stranded"] = never
                         keep_replaced(
                             root, db, definitions(db).get(target), candidate["version"]
                         )
                         db.execute(
-                            "UPDATE jobs SET path=?, version=? WHERE id=?",
-                            (candidate["path"], candidate["version"], target),
+                            "INSERT OR REPLACE INTO jobs VALUES (?,?,?)",
+                            (target, candidate["path"], candidate["version"]),
                         )
-            success = True
+            success = started = True
             return result
+        except turns.NotStarted:
+            # Nothing ran, so there is no failure to tell anyone about.
+            raise
+        except BaseException:
+            started = True
+            raise
         finally:
-            chain.finish(success)
+            if started:
+                chain.finish(success)
 
 
-def _run(root, target, run_id, only, results, chain, expected, candidate, on_wait):
+@contextmanager
+def follower(root, name, text, parents, chain):
+    """The turn of a job which runs after others, as ``(turn, on_wait)``."""
+    days = {chain.handed.get(parent) for parent in parents}
+    asks = turns.asks(
+        text,
+        chain.chosen or (days.pop() if len(days) == 1 else None),
+        chain.now,
+        transform_only=chain.transform_only,
+        repeats=turns.repeated(root, name, chain.requested),
+    )
+    with turn_of(root, name, turns.title(text, name), chain, asks) as found:
+        yield found
+
+
+@contextmanager
+def turn_of(root, name, called, chain, asks):
+    """The place of a job in the line, and its lock."""
+    with turns.take(
+        root,
+        name,
+        called,
+        source=chain.source,
+        skip=chain.skip,
+        asks=asks,
+        night=chain.night,
+    ) as turn:
+        # Those which follow wait as long as it takes: their data is there.
+        yield (
+            turn,
+            chain.tell
+            and (lambda free: turn.wait_until(free, chain.deadline, chain.tell)),
+        )
+
+
+def still(item, expected, candidate):
+    """Whether a job is registered as the page showed it, or has meanwhile been
+    registered as what the page runs."""
+    return applied(item) == expected or candidate is not None and item == candidate
+
+
+def _run(root, target, run_id, only, results, chain, expected, candidate, held):
+    from . import chains
+
     if run_id is None:
         run_id = uuid4().hex
     require(bool(run_id.strip()), "Expected a nonempty run id")
@@ -1434,55 +2161,150 @@ def _run(root, target, run_id, only, results, chain, expected, candidate, on_wai
     # A timer must read the definition promoted by the preceding run.
     # Release its lock before following downstream jobs.
     name = file_id(root, target) if isinstance(target, Path) else target
-    with nullcontext() if candidate else lock(root, name, on_wait=on_wait):
+    if candidate:
+        text = candidate["version"]
+        called = turns.title(text, name)
+    else:
+        _, called, text = turns.named(root, target) or (name, name, "")
+    asks = turns.asks(
+        text,
+        chain.chosen,
+        chain.now,
+        file=isinstance(target, Path),
+        only=only,
+        transform_only=chain.transform_only,
+        resume=chain.resume,
+        repeats=turns.repeated(root, name, chain.requested),
+    )
+    with (
+        turn_of(root, name, called, chain, asks) as (turn, on_wait),
+        nullcontext() if candidate else lock(root, name, on_wait=on_wait),
+    ):
+        missing = ()
+        if candidate:
+            # Before its lock, so that it can be registered meanwhile.
+            missing = follow(root, candidate, turn, chain, chain.tell)
+            # Until it is registered, after the jobs which follow it.
+            held.enter_context(lock(root, name, on_wait=on_wait))
         if isinstance(target, Path):
             path = target.resolve()
-            item = dict(
-                id=name, path=str(path), version=utf8_text(path)
-            )
-            return execute_one(root, item, run_id, results, chain)
+            item = dict(id=name, path=str(path), version=utf8_text(path))
+            return execute_one(root, item, run_id, results, chain, turn)
         with database(root) as db:
             jobs = definitions(db)
-        require(target in jobs, f"Unknown job {target}")
-        if expected is not None and expected != applied(jobs[target]):
+        require(candidate or target in jobs, f"Unknown job {target}")
+        if expected is not None and not still(jobs.get(target), expected, candidate):
             raise Changed("stateChanged")
         if candidate:
             jobs[target] = candidate
-        deps = checked_graph(jobs, target) if candidate else graph(jobs)
+        # Its history says why it did not run.
+        missing = [k for k in missing if k not in jobs]
+        chain.missing = missing[0] if missing else None
+        deps = checked_graph(jobs, target, missing) if candidate else graph(jobs)
+        if missing:
+            deps[target] = [k for k in deps[target] if k not in missing]
+        failed = None
         try:
-            result = execute_one(root, jobs[target], run_id, results, chain)
-        except Exception as exc:
-            if not only:
-                exc.not_run = left_out(jobs, deps, set(), target, chain)
+            result = execute_one(root, jobs[target], run_id, results, chain, turn)
+        except turns.NotStarted:
             raise
+        except Exception as exc:
+            if only:
+                raise
+            failed = exc
+    chain.deadline, chain.skip = None, False
+    after = [] if only else reached(deps, target)
+    if failed:
+        exc = failed
+        exc.not_run = left_out(jobs, deps, after, target, chain)
+        exc.waiting = beyond(deps, {target, *after})
+        # A refusal ran nothing, so nothing was held back by it.
+        if hasattr(exc, "status") and not isinstance(exc, InterruptedError):
+            chain.failed.append(target)
+            for k in after:
+                chain.held[k] = target
+                chains.write_held(
+                    root, k, run_id, jobs[target], item=jobs[k], night=False
+                )
+        raise exc
     run_id = result.get("run_id", run_id)
     done = {target}
-    if not only:
-        for k in TopologicalSorter(deps).static_order():
-            if k not in done and deps[k] and set(deps[k]) <= done:
-                chain.current = (
-                    k  # Notify the correct job even if lock acquisition fails.
-                )
-                with lock(root, k, on_wait=on_wait):
-                    with database(root) as db:
-                        current = definitions(db).get(k)
-                    parents = (
-                        parse(current["version"]).get("after", []) if current else []
-                    )
-                    if not parents or not set(parents) <= done:
-                        result.setdefault("skipped_downstream", {})[k] = (
-                            "removed" if not current else "dependencies_changed"
-                        )
-                        continue
-                    try:
-                        result.setdefault("downstream", {})[k] = execute_one(
-                            root, current, run_id, {}, chain
-                        )
-                    except Exception as exc:
-                        # The caller ran another job, and must not take this
-                        # failure for one of its own steps.
-                        exc.downstream = k
-                        exc.not_run = left_out(jobs, deps, done, k, chain)
-                        raise
-                    done.add(k)
+    if only:
+        return result
+
+    def run_one(current, turn):
+        result.setdefault("downstream", {})[current["id"]] = execute_one(
+            root, current, run_id, {}, chain, turn
+        )
+
+    try:
+        failures, skipped = chains.walk(
+            root,
+            jobs,
+            deps,
+            after,
+            run_id,
+            chain,
+            run_one,
+            done=done,
+            bad={},
+            stop_on_failure=chain.stop_on_failure,
+        )
+    except (SystemExit, KeyboardInterrupt, InterruptedError) as exc:
+        # The caller ran another job, and must not take this stop for one of
+        # its own steps.
+        # The one which was at work, else the next: this job's own tables are in.
+        k = chain.current
+        if k not in after or k in done:
+            k = next((x for x in after if x not in done), None)
+        if k:
+            exc.downstream = k
+            missed = [x for x in after if x not in done and x != k]
+            exc.not_run = left_out(jobs, deps, missed, k, chain)
+        raise
+    if failures:
+        # The caller ran another job, and must not take this failure for one
+        # of its own steps. The first is the one to report.
+        first, exc = next(iter(failures.items()))
+        exc.downstream = first
+        missed = [k for k in after if chain.held.get(k) == first]
+        if chain.stop_on_failure:
+            missed = [k for k in after if k not in done and k != first]
+        exc.not_run = left_out(jobs, deps, missed, first, chain)
+        exc.also_failed = [
+            dict(
+                job=job,
+                error=str(other),
+                not_run=[k for k in after if chain.held.get(k) == job],
+            )
+            for job, other in failures.items()
+            if job != first
+        ]
+        exc.waiting = beyond(deps, {target, *after})
+        raise exc
+    if skipped:
+        for k in chained(deps, done | set(skipped)):
+            skipped.setdefault(k, "not_reached")
+        result["skipped_downstream"] = skipped
+    # Waiting for this run and for something else: say that it did not run.
+    told = result.get("skipped_downstream", {})
+    if waiting := {
+        k: [parent for parent in parents if parent not in done]
+        for k, parents in deps.items()
+        if k not in done
+        and k not in told
+        and set(parents) & done
+        and not set(parents) <= done
+    }:
+        result["waiting_downstream"] = waiting
     return result
+
+
+def beyond(deps, scope):
+    """The jobs which wait for one of this run and for something else, so that
+    they are no part of it, with what else they wait for."""
+    return {
+        k: [p for p in parents if p not in scope]
+        for k, parents in deps.items()
+        if k not in scope and set(parents) & scope
+    }

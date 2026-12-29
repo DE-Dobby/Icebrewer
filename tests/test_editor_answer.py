@@ -297,14 +297,17 @@ def test_a_run_elsewhere_takes_the_found_pieces_away(tmp_path, browser, lang):  
     source = tmp_path / "docs" / "a.md"
     source.write_text("# A\n\nold text.\n", encoding="utf-8")
     with editor(tmp_path, browser, lang, RUNS) as page:
+        # A Run chooses no step: the copies are under the one the person pressed.
+        page.locator("#cv .n").last.click()
         page.click("#go")
-        expect(page.locator(".sn[data-s]")).to_have_count(1)
+        expect(page.locator(".sn[data-s]")).to_have_count(1, timeout=30000)
         open_search(page)
         ask(page)
         expect(page.locator("#hits")).to_contain_text("old text")
         source.write_text("# A\n\nnew text.\n", encoding="utf-8")
         other = page.context.new_page()
         other.goto(page.url)
+        other.locator("#cv .n").last.click()
         other.click("#go")
         other.locator(".sn[data-s]").nth(1).wait_for(state="attached")
         expect(page.locator(".sn[data-s]")).to_have_count(0)

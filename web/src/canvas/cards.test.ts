@@ -15,6 +15,7 @@ const words: CardWords = {
   stepName: (k) => k.toUpperCase(),
   database: () => "postgres",
   warning: (_, w) => String(w),
+  notes: () => [],
 };
 const step = (t: string, c: string[], more: Partial<CardStep> = {}): CardStep => ({
   t,

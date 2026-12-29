@@ -1,0 +1,265 @@
+/* The work screen: the flow from left to right, the steps without boxes, the
+   step bar below, the settings on the right and the result under the canvas. */
+
+/* ---- the shapes: a bean collects, a dripper transforms, an ice cube loads ---- */
+.station{flex:none;pointer-events:none;width:30px;height:30px;overflow:visible}
+.station:is(.tile,.cross,.written){color:var(--glyph)}
+.station .shape{fill:var(--fill);stroke:var(--line);stroke-width:1.3}
+.station.co{--fill:#f1e8e2;--line:#d8c5b9;--glyph:#6e4430}
+.station.tr{--fill:#fbefe7;--line:#eccbb7;--glyph:#b8440f}
+.station.sv{--fill:#e6f2f7;--line:#bbd9e5;--glyph:#1d5a76}
+#cv .n.s .station{--fill:var(--o);--line:var(--o);--glyph:#fff}
+#cv .n:is(.failed,.need) .station{--fill:var(--red);--line:var(--red);--glyph:#fff}
+#cv .n:is(.waiting,.skipped,.blocked) .station{--fill:#f4f1ee;--line:#e3dcd6;--glyph:#b3a79d}
+
+/* ---- the top bar ---- */
+.top{min-height:56px;padding:8px 16px;gap:8px;flex-wrap:nowrap}
+.top .wf{font-weight:700;font-size:15px;border:0;padding:0;max-width:22vw}
+.top .home{font-weight:500}
+#st{font-weight:600;color:var(--green);font-size:13px}
+#st.problem{color:var(--red)}#st.busy{color:var(--od)}#st.quiet{color:var(--mu)}
+.app .top .bt{min-height:36px;border-radius:8px;box-shadow:none;border:1px solid var(--ln2);padding:6px 13px;font-size:14px}
+.app .top .bt.p{background:var(--o);border-color:var(--o);color:#fff;padding:6px 18px}
+.app .top .bt.p:hover:not(:disabled){background:#b93a06}
+.app .top #save:enabled{border-color:var(--o);color:var(--od);box-shadow:none}
+#saveState{background:none;padding:0 2px;color:var(--mu);font-weight:500}
+#saveState:not(.clean){background:#fff3dc;color:#8a4b00;padding:2px 10px}
+#saveState.clean{background:none;color:var(--mu)}
+@media(max-width:1079px){.top{flex-wrap:wrap}}
+
+/* ---- the areas ---- */
+.mid{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:minmax(0,1fr) auto;grid-template-areas:"v s" "b s";order:2}
+#ins{display:contents}
+/* The switch by the title, and the YAML it opens between the flow and the step. */
+#flowView{display:inline-flex;flex:none;gap:2px;padding:2px;border:1px solid var(--ln);border-radius:8px;background:var(--bg)}
+#flowView button{border:0;border-radius:6px;background:none;padding:2px 10px;font:inherit;font-size:13px;color:var(--mu);white-space:nowrap;cursor:pointer}
+#flowView button[aria-pressed=true]{background:#fff;color:#222;font-weight:600;box-shadow:0 1px 2px #0002}
+.app:is(.gone,.unopened) :is(#flowView,#yamlColumn){display:none}
+.mid:has(>#yamlColumn){grid-template-columns:minmax(0,1fr) auto auto;grid-template-areas:"v y s" "b y s"}
+#yamlColumn{grid-area:y;width:clamp(260px,28vw,440px);min-width:0;min-height:0;display:flex;flex-direction:column;border-left:1px solid var(--ln);background:#fff}
+#ins[hidden]{display:none!important}
+.setPane,#ins>[data-connection-form],.mid>#live{grid-area:s;width:340px;min-height:0;overflow:auto;border-left:1px solid var(--ln);padding:10px 16px 12px;background:#fff;overflow-wrap:anywhere}
+.mid>#live[hidden]{display:none}
+.resPane{grid-area:b;min-width:0;display:flex;flex-direction:column;height:clamp(180px,34vh,340px);border-top:1px solid var(--ln);background:#fff}
+.resPane.shut{height:auto}
+.resHead{display:flex;align-items:center;gap:12px;min-height:42px;padding:0 14px;flex:none;white-space:nowrap}
+.resHead>p{margin:0;overflow:hidden;text-overflow:ellipsis}
+.resHead .resName{min-width:0;overflow:hidden;text-overflow:ellipsis;max-width:30%}
+.resHead .tabs{margin:0;border:0;flex:none}
+.resHead .fold{border:0;background:none;padding:2px 4px;font-size:16px;line-height:1}
+.resBody{flex:1;min-height:0;overflow:auto;padding:4px 14px 28px;mask-image:linear-gradient(#000 calc(100% - 28px),transparent);border-top:1px solid var(--ln);overflow-wrap:anywhere}
+.resBody[hidden]{display:none}
+.resBody :is(th){background:var(--bg)}
+.vb{grid-area:v;position:relative;min-width:0;min-height:0;overflow:hidden}
+.vw{overflow:auto;height:100%;background:#fefdfc radial-gradient(#e9e1da 1px,transparent 1px) 0 0/22px 22px}
+#cardMessages{order:3;height:auto;max-height:96px;min-height:38px;border-top:1px solid var(--ln);flex:none;overflow:auto}
+#receipt{min-height:37px;padding:2px 16px;max-height:none}
+#lastRun{margin-left:auto;color:var(--mu);white-space:nowrap}
+#lastRun.good b{color:var(--green)}
+#lastRun.bad b{color:var(--red)}
+@media(min-width:1080px){.app{overflow:clip;height:100vh;height:100dvh;display:flex;flex-direction:column}.mid{flex:1;min-height:0}}
+@media(max-width:1079px){
+  .app{display:flex;flex-direction:column}
+  .mid{display:flex;flex-direction:column}
+  #ins{display:flex;flex-direction:column;overflow:visible}
+  .vw{height:455px}
+  #yamlColumn{width:auto;border-left:0;border-top:1px solid var(--ln);height:70vh}
+  .setPane,#ins>[data-connection-form],.mid>#live{width:auto;border-left:0;border-top:1px solid var(--ln);min-height:262px;overflow:visible}
+  .resPane{height:auto;min-height:0;max-height:none}
+  .resBody{overflow:auto;max-height:60vh}
+  #overview{height:520px}
+}
+
+/* ---- the settings column ---- */
+#ins .ih{display:flex;gap:10px;align-items:center}
+#ins .ih>.station{width:34px;height:34px}
+#ins .ih>.sp{display:none}
+#ins .ih input{font-weight:700;font-size:15px;border:0;border-radius:6px;padding:2px 6px;margin-left:-4px;background:none;min-width:0;min-height:32px;flex:1;text-overflow:ellipsis}
+#ins .ih input:hover{background:var(--o1)}
+.tabs{display:flex;gap:16px;border-bottom:1px solid var(--ln);margin:4px 0 10px}
+.tabs button{background:none;border:0;border-radius:0;padding:5px 0 7px;color:var(--mu);border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs [aria-selected=true]{color:var(--tx);border-color:var(--o);font-weight:600}
+.resHead .tabs button{margin:0}
+#previewStep{position:static;padding:4px 0}
+.fs label{color:var(--tx);font-weight:600;font-size:13.5px}
+.app .fs :is(input,textarea,select){border:1.5px solid #bfb1a6;box-shadow:none;border-radius:9px;min-height:40px;font-weight:500;margin-top:6px}
+.app .fs textarea{font:12.5px/1.6 var(--mono);height:96px}
+.app .fs input[type=checkbox]{min-height:0}
+
+/* ---- a step on the canvas ---- */
+#sz{position:relative;overflow:hidden}
+#cv{position:absolute;left:0;top:0;transform-origin:0 0}
+#cv>svg{position:absolute;left:0;top:0;width:100%;height:100%}
+.n{position:absolute;width:132px;height:84px;text-align:center;cursor:pointer;touch-action:none;user-select:none;border-radius:12px;outline-offset:1px}
+.n:is(:focus-visible,:hover){z-index:5}
+#cv .n:focus-visible,.cells button:focus-visible{outline:3px solid #522e1c;outline-offset:3px}
+#cv .station{position:absolute;left:50%;top:3px;width:40px;height:40px;transform:translateX(-50%)}
+#cv .station.working{top:-14px;width:54px;height:62px}
+#cv .n:hover .station.tile{filter:brightness(.97)}
+#cv .n.traced:not(.s) .station,#cv .n.tied .station{filter:drop-shadow(0 0 3px #b8774f)}
+#cv .n.aim .station{filter:drop-shadow(0 0 4px var(--o))}
+#cv .n:is(.failed,.need):after{content:"!";position:absolute;left:calc(50% + 12px);top:-3px;width:16px;height:16px;border-radius:50%;border:2px solid #fff;background:var(--red);color:#fff;font:700 11px/12px var(--sans)}
+.n .l{position:absolute;left:0;right:0;top:44px;display:block}
+.n b,.n small{display:block;text-shadow:0 0 3px #fefdfc,0 0 3px #fefdfc,0 0 3px #fefdfc}
+/* A name takes two lines before it loses its middle (canvas/names.ts). */
+/* The box around a chosen card holds a name on two lines with its counts, too. */
+#cv .n{height:auto;min-height:84px;padding-bottom:3px}
+#cv .n .l{position:relative;top:0;padding-top:44px}
+#cv .n b{font-size:14px;font-weight:600;line-height:18px;max-height:36px;overflow:visible;overflow-wrap:anywhere}
+#cv .n b wbr{display:inline}
+#cv .n small{font-size:12.5px;line-height:16px;color:var(--mu);font-variant-numeric:tabular-nums}
+/* What the step does stands in the title of the step and is read out, not drawn. */
+#cv .n small span:first-child{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#cv .n small span:last-child{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#cv .n.s small span:last-child{font-weight:600}
+#cv .n :is(.unfinished,.failed) small,#cv .n small span.unfinished,#cv .n.need small span:last-child{color:var(--red);font-weight:700}
+#cv .n.failed small span:last-child{color:var(--red);font-weight:600}
+/* All of the reason, however wide the font is: the server cuts it at 70 characters. */
+#cv:not(.far) .n.failed small span:last-child{white-space:normal;overflow:visible;overflow-wrap:anywhere;margin:0 -24px}
+#cv .n small .delta{font-style:normal;color:var(--mu)}
+#cv .n small span.mark.good{color:var(--green)}
+#cv .n small span.mark.caution{color:#9a4b00}
+#cv .n small span.mark.bad{color:var(--red)}
+#cv .n.already small span:last-child,#cv.live .n[data-phase=ok] small span:last-child{color:var(--green)}
+#cv .n.blocked small span:last-child{color:var(--red)}
+#cv:not(.live):has(.failed) .n.blocked small span:last-child{font-weight:700}
+#cv .n:is(.waiting,.skipped,.blocked) b{color:#8f847b}
+#cv .n.ok.warned:not(.failed) small span:last-child:not(:empty,.caution):before{content:"⚠ "}
+#cv:not(.live) .n[data-warning]:focus-visible:after{content:attr(data-warning);position:absolute;left:0;bottom:calc(100% + 8px);width:max-content;max-width:230px;padding:4px 8px;font-size:12px;font-weight:600;color:var(--od);background:var(--o1);border:1px solid var(--o3);border-radius:8px;overflow-wrap:anywhere;text-align:left}
+#cv.live .n.running b,#cv.live .n.running small span:last-child{color:var(--od)}
+/* No wider than the room beside the shape, whatever the font. */
+#cv .n .changed{position:absolute;right:0;top:0;max-width:calc(50% - 23px);overflow:hidden;text-overflow:ellipsis;font-size:8.5px;line-height:11px;font-weight:600;letter-spacing:-.04em;color:#8a4b00;white-space:nowrap;pointer-events:none}
+/* The dot is drawn: as a letter it is wider in some fonts and reaches the tile. */
+#cv .n .changed::before{content:"";display:inline-block;width:4px;height:4px;margin-right:2px;vertical-align:1px;border-radius:50%;background:currentColor}
+#cv.live .n .changed{display:none}
+.rawBadge{position:absolute;left:50%;transform:translateX(-50%);top:-17px;background:var(--o1);border:1px solid var(--o3);border-radius:7px;color:var(--od);font-size:11px;line-height:14px;padding:0 6px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#cv.far .n b{font-size:calc(12.5px / var(--z));line-height:calc(15px / var(--z));max-height:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:0 -24px}
+#cv.far .n b wbr{display:none}
+#cv.far .n small{font-size:calc(11.5px / var(--z));line-height:calc(13px / var(--z))}
+#cv.far .n small span:empty,#cv.tiny .n small{display:none}
+
+/* The dots a line starts and ends on: seen where the pointer or the keyboard is. */
+.pt{position:absolute;top:11px;width:26px;height:22px;display:grid;place-items:center;touch-action:none}
+.pt:after{content:"";width:7px;height:7px;border-radius:50%;background:#fff;box-shadow:0 0 0 1.5px var(--o3);opacity:0}
+.pt.in{left:calc(50% - 37px);pointer-events:none}
+.pt.out{left:calc(50% + 11px);cursor:crosshair}
+.pt.out:not(.end){pointer-events:none}
+.pt.out:not(.end):after{pointer-events:auto}
+.pt.out:after{content:"+";width:18px;height:18px;display:grid;place-items:center;font:600 14px/1 var(--sans);color:transparent;transform:scale(.45)}
+.n:is(:hover,:focus-visible,.aim) .pt:after{opacity:1}
+.pt.out.end:after,.n:is(:hover,:focus-visible) .pt.out:after{transform:none;color:var(--o);opacity:1}
+.n:not(:hover,:focus-visible,.s) .pt.out.end:after{transform:scale(.45);color:transparent}
+.pt.out:hover:after{background:var(--o);color:#fff}
+
+/* ---- the lines ---- */
+.e{fill:none;stroke:#d9cec6;pointer-events:none;stroke-linecap:round}
+#cv .e{stroke-width:2px!important}
+#cv .e.over{stroke:#b98b70}
+#cv .e.on,#cv .e.drop{stroke:var(--o);stroke-width:3.5px!important}
+#cv .e.go{stroke:var(--o);stroke-dasharray:3 7;animation:m .45s linear infinite}
+#cv.live .e:not(.finished){stroke:#ddd4cc;stroke-dasharray:1 6}
+#cv.live .e.go{stroke:var(--o);stroke-dasharray:3 7}
+@keyframes m{to{stroke-dashoffset:-10}}
+.pl{opacity:0}
+
+/* ---- the step bar ---- */
+/* Where the room is short the longer names take two lines, so that every button stays in sight. */
+#lbs{position:absolute;left:12px;right:12px;margin-inline:auto;width:fit-content;bottom:12px;z-index:3;display:flex;align-items:stretch;gap:2px;overflow-x:auto;background:#fffffff5;border:1px solid var(--ln);border-radius:16px;box-shadow:0 1px 2px #4a2a1412,0 10px 30px #4a2a141f;padding:6px}
+#lbs button{flex:none;white-space:nowrap;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:48px;padding:3px 4px;border:0;border-radius:10px;background:none;font-size:12px;line-height:15px;word-break:keep-all;text-align:center}
+#lbs button:hover:not(:disabled){background:var(--o1)}
+#lbs .dk{cursor:grab;touch-action:none}
+#lbs .lb:not(.dk){min-width:24px;padding:3px 2px;color:var(--mu);letter-spacing:-1px}
+#lbs .lb i{font-style:normal;font-size:12px}
+#lbs .sep{width:1px;margin:4px 3px;background:var(--ln);flex:none}
+#lbs button[hidden]{display:none}
+#lbs.tight{gap:0;padding:4px}
+#lbs.tight button{min-width:40px;padding:3px 2px}
+#lbs.tight .lb:not(.dk){min-width:22px}
+#lbs.tight .sep{margin:4px 1px}
+.dragged{position:fixed;z-index:40;pointer-events:none;transform:translate(-50%,-22px);display:flex;flex-direction:column;align-items:center;gap:8px}
+.dragged .station{width:44px;height:44px;filter:drop-shadow(0 6px 10px #4a2a1433)}
+.dragged [role=status]{background:var(--ink2);color:#fff;font-weight:600;font-size:13px;border-radius:8px;padding:6px 12px;white-space:nowrap}
+
+/* ---- search, layout, zoom and the small map ---- */
+.topLeft{position:absolute;top:10px;left:12px;right:12px;bottom:12px;z-index:6;display:flex;align-items:flex-start;gap:8px;pointer-events:none}
+.topLeft>*{pointer-events:auto}
+.topLeft>#finder{width:220px;min-width:0;padding:0;display:block}
+#filesButton{display:flex;align-items:center;gap:7px;min-height:36px;background:#fff;border:1px solid var(--ln);border-radius:9px;box-shadow:0 1px 3px #4a2a1414;padding:0 11px;font-weight:600;white-space:nowrap}
+#filesButton svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}
+/* The drawer lies over the flow, under its button. */
+#filesDrawer{position:absolute;top:44px;left:0;bottom:0;width:300px;display:grid;grid-template-rows:auto auto auto minmax(0,1fr);gap:8px;padding:10px;background:#fff;border:1px solid var(--ln);border-radius:12px;box-shadow:0 6px 22px #4a2a1424}
+#filesDrawer>.codeLater{grid-row:1/-1;align-content:start}
+.topLeft>#finder input{width:100%;min-height:36px;background:#fff;border:1px solid var(--ln);border-radius:9px;box-shadow:0 1px 3px #4a2a1414}
+.topLeft>#finder #longest,#found:empty{display:none}
+.topLeft>#finder #found{margin-top:4px}
+.zm{position:absolute;right:12px;top:10px;z-index:3;display:flex;gap:8px}
+.zm>button,.zm .zoom{display:flex;align-items:center;background:#fff;border:1px solid var(--ln);border-radius:9px;box-shadow:0 1px 3px #4a2a1414;min-height:36px}
+.zm>button{padding:4px 12px;font-weight:600}
+.zm .zoom button{border:0;background:none;padding:4px 10px;align-self:stretch;border-radius:8px}
+.zm .zoom button:hover,.zm>button:hover:not(:disabled){background:var(--o1);color:var(--od)}
+.zm #zf{border-left:1px solid var(--ln);border-radius:0 8px 8px 0;font-weight:600}
+.zm #zp{min-width:42px;text-align:center;font-weight:600;font-variant-numeric:tabular-nums}
+/* Beside the YAML the result's head goes on a second line where it has to. */
+.mid:has(>#yamlColumn) .resHead{flex-wrap:wrap}
+/* Beside the YAML a narrower flow has no room for both rows of controls in one. */
+@media(min-width:1080px) and (max-width:1599px){.mid:has(>#yamlColumn) .zm{top:56px}}
+@media(max-width:700px){.topLeft>#finder{width:130px}.zm>button{display:none}}
+#minimap{position:absolute;right:12px;z-index:2;background:#ffffffee;border:1px solid var(--ln);border-radius:9px;cursor:pointer;touch-action:none}
+#minimap circle{fill:#cbbfb6}
+#minimap rect{fill:#d9480f14;stroke:var(--o);stroke-width:1.5px}
+
+/* ---- an empty job ---- */
+#emptySteps{z-index:1;position:absolute;inset:0;display:flex;flex-wrap:wrap;gap:24px;align-content:center;justify-content:center;align-items:center;pointer-events:none;padding:16px}
+#emptySteps button{pointer-events:auto;display:flex;align-items:center;gap:10px;border:1.5px dashed var(--o3);border-radius:14px;padding:16px 20px;background:#fff;color:var(--od);font-weight:600}
+#emptySteps button:disabled{opacity:.45}
+#emptySteps[hidden]{display:none}
+.vb:has(#emptySteps:not([hidden])) :is(.zm,#sz,#minimap,#finder){display:none}
+.vb.overview :is(#vw,.zm,#lbs,#minimap){display:none}
+
+/* What a failed run did and how to go on, under its error. */
+.failNote{background:var(--reds);border-radius:10px;padding:10px 12px;margin:0 0 12px;font-size:13.5px}
+.failNote p{margin:0}
+.failNote p+p{margin-top:6px}
+.failNote p:empty{display:none}
+.failNote .dupAdd{margin-top:4px}
+
+/* ---- the controls of the settings: large and clear ---- */
+#ins .setPane :is(input:not([type=checkbox],[type=radio],[type=range],[type=file],#nm),select,.sfCombo){min-height:42px;font-size:15px;border:1.5px solid #bfb1a6;border-radius:9px;background-color:#fff}
+#ins .setPane select:not([multiple],[size]){padding-right:44px;background-image:linear-gradient(45deg,transparent 50%,var(--mu) 50%),linear-gradient(-45deg,transparent 50%,var(--mu) 50%),linear-gradient(var(--ln2),var(--ln2));background-position:right 18px top 50%,right 13px top 50%,right 34px top 0;background-size:5px 5px,5px 5px,1px 100%;background-repeat:no-repeat}
+#ins .setPane .sfCombo{padding:0 0 0 10px;align-items:stretch;gap:6px}
+#ins .setPane .sfCombo>span{display:flex;align-items:center}
+#ins .setPane .sfCombo>span:first-child{display:block;align-self:center}
+#ins .setPane .sfCombo>span.mu:last-child{flex:none;width:30px;justify-content:center;border-left:1px solid var(--ln2)}
+#ins .setPane :is(small,.mu,.hint,.tx,summary,label,legend,th,td,li,.chip){font-size:max(13.5px,.93em)}
+
+/* The line above the rows of a result. The lineage, once opened, takes the next lines. */
+.resChips{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+.resChips:empty{display:none}
+.resChips>.chip{font-size:13.5px;padding:4px 10px}
+.resChips>button.resPick{border:0;border-radius:7px;background:#f3efec;color:inherit;font-weight:600;cursor:pointer;opacity:.65}
+.resChips>button.resPick.r{background:#fbeaea;color:#a02020}
+.resChips>button.resPick[aria-pressed=true]{opacity:1;box-shadow:inset 0 0 0 1.5px currentColor}
+.resChips>#lineage{margin:0 0 0 auto}
+.resChips>#lineage:not(:has(>div>button:only-child,>button:only-child)){flex-basis:100%}
+.resBody>*>.sc:first-of-type{margin-top:0}
+
+/* A step is taken by its shape and its words. Beside the shape the box lets the
+ * pointer through, so that a line can be taken right up to its end. */
+#cv .n{pointer-events:none}
+#cv .n :is(.station,b,small,.pt,.rawBadge){pointer-events:auto}
+
+/* Column lineage: the steps and lines a value goes through, those which only
+ * sway it, and the rest faded. */
+#cv .n.influences .station{outline:2px dashed var(--o3);outline-offset:2px;border-radius:8px}
+.eg.traced .e{stroke:var(--o);stroke-width:3px!important}
+.eg.influences .e{stroke:var(--o3);stroke-dasharray:5 5}
+.n.faded,.eg.faded{opacity:.35}
+#cv.live .n small span:last-child:before{display:none}
+#cv.live .n.running:not(:focus-visible) .station{filter:drop-shadow(0 0 5px var(--o))}
+/* A type list in a narrow column keeps its longest name whole. */
+#ins .setPane select.tidyType:not(#nm){font-size:13.5px;padding-right:22px;background-position:right 11px top 50%,right 6px top 50%,right 0 top -100px}
+/* Numbers and missing values look alike in every table of rows. */
+.grp::before{content:","}
+.emptyCell{color:var(--mu)}
+/* The icons of the head stand beside their words. */
+.top .bt .ic{width:15px;height:15px;margin-right:6px;vertical-align:-2px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}

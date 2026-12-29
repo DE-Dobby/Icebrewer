@@ -1,6 +1,8 @@
 import { t } from "../../core/i18n";
+import { reachesOut } from "../../core/server";
+import { state, use } from "../../core/store";
 import type { TableHost } from "./host";
-import { compareTable, keyNames, mappedColumns, notArriving } from "./model";
+import { compareTable, gainedColumns, keyNames, mappedColumns, notArriving } from "./model";
 
 type Props = { host: TableHost; stepKey: string; exists: boolean | undefined; openColumns: () => void; retried: () => void };
 
@@ -26,18 +28,30 @@ export function Status({ host, stepKey, exists, openColumns, retried }: Props) {
   const columnsButton = (label: string) => (
     <button type="button" className="bt" id="openColumns" onClick={openColumns}>{label}</button>
   );
-  const gone = incoming?.data ? notArriving(n, incoming.data) : [];
+  // Not read while the step is only looked at, or without the run of its code.
+  const waiting = state.looking && reachesOut("incoming") && !incoming?.data;
+  const arrived = incoming?.deferred ? undefined : incoming?.data;
+  const gone = arrived ? notArriving(n, arrived) : [];
   // With the catalog down, one message and one Retry say enough.
   const blocked = !!(incoming?.error && host.blocked(stepKey));
 
   let table = null;
   if (!name) table = null;
   else if (exists === undefined && !catalog.error && !catalog.data) table = <span className="mu">{t("tbChecking")}</span>;
+  else if (waiting)
+    table = (
+      <>
+        {exists === false ? <span className="mu">{t("tbNewNote")}</span> : null}
+        <button type="button" className="bt" id="readIncoming" onClick={use}>{t("tbReadIncoming")}</button>
+      </>
+    );
   else if (exists) {
     if (detail?.error) table = failed(detail.error, "detail");
     else if (!detail?.data || (incoming && !incoming.data && !incoming.error)) table = <span className="mu">{t("tbLoading")}</span>;
-    else if (incoming?.data) {
-      const bad = compareTable(n, incoming.data, detail.data.columns);
+    else if (incoming?.deferred) table = columnsButton(t("tbColumns"));
+    else if (arrived) {
+      const gained = gainedColumns(n, arrived, detail.data.columns);
+      const bad = compareTable(n, arrived, detail.data.columns).filter((c) => !gained.includes(c));
       table = (
         <>
           {bad.length ? (
@@ -45,7 +59,7 @@ export function Status({ host, stepKey, exists, openColumns, retried }: Props) {
               {"⚠ " + t(bad.length === 1 ? "tbMismatchOne" : "tbMismatch", { count: num(bad.length) }) + " · " +
                 bad.slice(0, 4).join(", ") + (bad.length > 4 ? " …" : "")}
             </div>
-          ) : gone.length ? null : (
+          ) : gone.length || gained.length ? null : (
             <div className="tsOk">{"✓ " + t("tbAllMatch", { count: num(detail.data.columns.length) })}</div>
           )}
           {columnsButton(bad.length || gone.length ? t("tbMatch") : t("tbColumns"))}
@@ -56,8 +70,8 @@ export function Status({ host, stepKey, exists, openColumns, retried }: Props) {
   else if (exists === false) table = <span className="mu">{t("tbNewNote")}</span>;
 
   let summary = "";
-  if (incoming?.data) {
-    const rows = mappedColumns(n, incoming.data), keys = keyNames(n, host);
+  if (arrived) {
+    const rows = mappedColumns(n, arrived), keys = keyNames(n, host);
     const changed = rows
       .filter((r) => !r.missing && r.include)
       .reduce((sum, r) => sum + Number(r.name !== r.source) + Number(r.type !== r.incoming) +

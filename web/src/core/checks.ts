@@ -5,7 +5,7 @@ import { duplicateRule, columnsFrom, integerFields, tokens } from "./model.ts";
 import { kindText, schema } from "./kinds.ts";
 import { fill, t } from "./i18n.ts";
 import { num } from "./values.ts";
-import { state } from "./store.ts";
+import { state, strayName } from "./store.ts";
 import type { Step } from "./types.ts";
 
 /** Filled by editor/registry.ts. */
@@ -13,13 +13,23 @@ export const checkDefs: Partial<Record<string, Pick<StepDef, "problem" | "fields
 
 export function requiredFields(n: Step): number[] {
   return ({ file: [0], db: [0], ice: [0], split: [0], embed: [0], filt: [0], join: [1],
-    agg: [1], dd: [0], sql: [0], load: n.c[1]?.[1] === "upsert" ? (n.byGroup ? [0, 2, 3] : [0, 2]) : [0] } as Record<string, number[]>)[n.t] || [];
+    agg: [1], dd: [0], sql: [0], py: [0], load: n.c[1]?.[1] === "upsert" ? (n.byGroup ? [0, 2, 3] : [0, 2]) : [0] } as Record<string, number[]>)[n.t] || [];
 }
 
 export const ruleLabel = (kind: string) =>
-  ({ unique: t("unique"), min_rows: t("minimum"), not_null: t("not_null"), values: t("values"), range: t("range"), exists_in: t("exists_in"), search: t("searchCheck") } as Record<string, string>)[kind];
+  ({ unique: t("checksKindUnique"), min_rows: t("checksKindMinRows"), not_null: t("checksKindNotNull"), values: t("checksKindValues"), range: t("checksKindRange"), exists_in: t("checksKindExists"), search: t("checksKindSearch") } as Record<string, string>)[kind];
 
 /** [selector, message, "number"?] of a value which cannot be saved. */
+/** Whether the lower bound of "low, high" stands above the upper one. */
+export function reversed(arg: string) {
+  const [low = "", high = ""] = arg.split(",").map((x) => x.trim());
+  if (!low || !high) return false;
+  // Only two numbers or two dates say which is larger here: a run date or a text is left to the run.
+  const date = /^\d{4}-\d\d-\d\d$/;
+  if (date.test(low) && date.test(high)) return low > high;
+  return Number(low) > Number(high);
+}
+
 export function invalidDraft(key: string, n: Step): [string, string, string?] | undefined {
   const quoted = (x: string) => {
     if (!x.includes('"')) return false;
@@ -46,11 +56,15 @@ export function invalidDraft(key: string, n: Step): [string, string, string?] | 
       }
     }
   }
+  const stray = strayName(key);
+  if (stray) return ['[data-c="0"]', stray];
   if (n.pendingColumns) return ["#openColumns", t("tbFixColumns")];
   for (const [i, { kind, col, arg }] of (n.rules || []).entries()) {
     const field = (role: string) => `[data-rule="${i}"][data-field="${role}"]`;
     if (!col.trim()) return [field("col"), t("requiredValue")];
     if (kind !== "not_null" && !arg.trim()) return [field("arg"), t("requiredValue")];
+    if (kind === "values" && arg.split(",").every((x) => !x.trim())) return [field("arg"), t("requiredValue")];
+    if (kind === "range" && reversed(arg)) return [field("arg"), t("checksReversed")];
     if (kind === "not_null" ? badList(col) : kind !== "exists_in" && badQuote(arg))
       return [field(kind === "not_null" ? "col" : "arg"), t("badString").replace("{key}", ruleLabel(kind))];
   }
@@ -64,15 +78,19 @@ function frameDefault(key: string, n: Step): Field[] {
   const problem = checkDefs[n.t]?.problem?.(key, n);
   const required = n.t === "db" ? [0] : requiredFields(n);
   // A filter has no rows while its input cannot be read: its heading still says it is required.
-  const list = required.map((i) => field(i, { ...(problem && { empty: false }), ...(n.t === "filt" && { head: "#conditions" }) }));
+  const list = required.map((i) => field(i, { ...(problem && n.t !== "file" && { empty: false }), ...(n.t === "filt" && { head: "#conditions" }) }));
   for (const i of frameOptional[n.t] || []) list.push(field(i, { optional: true }));
-  if (problem) list.unshift({ at: problem.selector, label: n.t === "filt" ? t("condition") : kindText(n.t)[1], empty: true, message: problem.message,
+  // Of a file only the path is required. Its header is a value to fix.
+  if (problem && n.t !== "file") list.unshift({ at: problem.selector, label: n.t === "filt" ? t("condition") : kindText(n.t)[1], empty: true, message: problem.message,
     head: n.t === "filt" ? "#conditions" : undefined });
   if (n.t === "filt" && !problem) list.push({ at: '[data-cond="0"]', label: t("condition"), empty: false, head: "#conditions" });
   if (n.t === "db") {
     const empty = !n.c[1][1].trim() && !n.c[2][1].trim(), message = t("chooseDbInput");
-    list.push({ at: at(1), label: n.c[1][0] + " / " + n.c[2][0], empty, message, also: [at(2)] },
-      { at: at(2), label: n.c[2][0], empty: false, message });
+    // One of the two is enough, so only one of them is marked: the query where it
+    // is what is used, else the table.
+    const query = !n.c[1][1].trim() && !!n.c[2][1].trim();
+    list.push({ at: at(1), label: n.c[1][0] + " / " + n.c[2][0], empty, message, also: [at(2)], unmarked: query },
+      { at: at(2), label: n.c[2][0], empty: false, message, unmarked: !query });
   }
   return list;
 }

@@ -73,6 +73,7 @@ function build(path: string, table: string) {
   state.sel = split;
   state.es = null;
   state.tab = "main";
+  state.looking = true;
   placeBuilt();
   checkpoint();
   flushSync(redraw);

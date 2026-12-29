@@ -1,7 +1,7 @@
-// How the canvas is looked at: zoom, row stretch, cards or icons, the search.
-// The canvas writes its own sizes to the elements, so that what follows on the
-// next line can measure them.
-import { bandY, B1, buttonTops, canvasSize, fitBox, fitZoom, MAX_ZOOM, MIN_ZOOM, clamp, rowStretch, showScroll, viewY, W, H, zoomStyle, type Point } from "./layout.ts";
+// How the canvas is looked at: zoom, cards or icons, the search. The canvas
+// writes its own sizes to the elements, so that what follows on the next line
+// can measure them. All places here are places as they are seen (layout.ts).
+import { canvasSize, fitBox, fitZoom, FREE, fromView, MAX_ZOOM, MIN_ZOOM, clamp, showScroll, NW, NH, zoomStyle, type Point } from "./layout.ts";
 import { fitNames, isLong, wrapParts } from "./names.ts";
 
 export interface Elements {
@@ -9,15 +9,13 @@ export interface Elements {
   vw: HTMLElement;
   sz: HTMLElement;
   cv: HTMLElement;
-  lbs: HTMLElement;
 }
 
 export function createView() {
   let version = 0;
-  const listeners = new Set<() => void>();
+  const listeners = new Set<() => void>(), placed = new Set<() => void>();
   const view = {
     z: 1,
-    rowScale: 1,
     autoFit: true,
     expanded: true,
     large: false,
@@ -27,9 +25,10 @@ export function createView() {
     fromFinder: false,
     elements: null as Elements | null,
     spots: [] as Point[],
-    b2: 386,
     live: false,
     selected: null as string | null,
+    /** Told when the view moves the canvas by itself, which is not the user scrolling it away. */
+    moved: () => {},
     subscribe: (f: () => void) => (listeners.add(f), () => void listeners.delete(f)),
     read: () => version,
     changed() {
@@ -37,7 +36,22 @@ export function createView() {
       listeners.forEach((f) => f());
     },
 
-    size: () => canvasSize(view.spots, view.b2, view.rowScale),
+    /** The room the canvas keeps after a drop, so that no scroll is cut off. */
+    room: { width: 0, height: 0 },
+    size() {
+      const { width, height } = canvasSize(view.spots);
+      return { width: Math.max(width, view.room.width), height: Math.max(height, view.room.height) };
+    },
+    /** Keeps what is seen where it is, also when the panes around the canvas make it larger. */
+    hold() {
+      const el = view.elements!;
+      view.autoFit = false;
+      view.room = { width: (el.vw.scrollLeft + innerWidth) / view.z, height: (el.vw.scrollTop + innerHeight) / view.z };
+      el.vw.style.overflowX = "auto";
+      view.apply();
+    },
+    /** Told when the canvas is scrolled or changes size: what the small map follows. */
+    onPlace: (f: () => void) => (placed.add(f), () => void placed.delete(f)),
     /** Writes the sizes, the zoom and the classes of the canvas. */
     apply() {
       const el = view.elements;
@@ -51,9 +65,6 @@ export function createView() {
       style.setProperty("--z", String(view.z));
       el.sz.style.width = width * view.z + "px";
       el.sz.style.height = height * view.z + "px";
-      // Paint all three bands together so fractional zoom cannot leave seams.
-      style.setProperty("--transform-y", bandY(B1, view.rowScale) + "px");
-      style.setProperty("--serve-y", bandY(view.b2, view.rowScale) + "px");
       el.box.classList.toggle("overview", view.large && !view.expanded);
       el.cv.classList.toggle("live", view.live);
       el.cv.classList.toggle("far", far);
@@ -88,15 +99,9 @@ export function createView() {
     place() {
       const el = view.elements;
       if (!el) return;
-      const buttons = [...el.lbs.children] as HTMLElement[];
-      const tops = buttonTops(
-        [0, B1, view.b2].map((y) => bandY(y, view.rowScale)),
-        buttons.map((b) => b.offsetHeight),
-        view.z,
-        el.vw.scrollTop,
-        el.vw.clientHeight,
-      );
-      buttons.forEach((b, i) => (b.style.top = tops[i] + "px"));
+      const percent = el.box.querySelector("#zp");
+      if (percent) percent.textContent = Math.round(view.z * 100) + "%";
+      placed.forEach((f) => f());
     },
 
     zoom(v: number) {
@@ -115,34 +120,32 @@ export function createView() {
     fitBox() {
       const el = view.elements;
       if (!el || !view.spots.length || !el.vw.clientWidth) return;
-      const gutter = Math.max(...[...el.lbs.children].map((b) => (b as HTMLElement).offsetLeft + (b as HTMLElement).offsetWidth)) + 10;
-      return fitBox(view.spots, el.vw.clientWidth, el.vw.clientHeight, gutter);
+      return fitBox(view.spots, el.vw.clientWidth, el.vw.clientHeight);
     },
     fit() {
       view.autoFit = true;
+      view.room = { width: 0, height: 0 };
+      view.apply();
       const box = view.fitBox(),
         el = view.elements;
       if (!box || !el) return;
-      const { gutter, x, y, X, scale } = box;
+      const { x, y, X, Y, scale } = box;
       view.zoom(fitZoom(scale, view.large));
-      const stretch = rowStretch(box, view.z);
-      if (stretch !== view.rowScale) {
-        view.rowScale = stretch;
-        view.apply();
-        view.changed();
-      }
       // Keep horizontal scrolling if the minimum zoom still clips the graph.
-      if ((X - x) * view.z + gutter <= el.vw.clientWidth) el.vw.style.overflowX = "hidden";
+      if ((X - x) * view.z <= el.vw.clientWidth) el.vw.style.overflowX = "hidden";
+      // In the middle of what the controls leave; from the first column where it does not fit.
+      const free = el.vw.clientHeight - FREE.top - FREE.bottom;
       el.vw.scrollTo(
-        x * view.z - Math.max(gutter, (el.vw.clientWidth - (X - x) * view.z) / 2),
-        viewY(y, view.rowScale) * view.z - 20,
+        x * view.z - Math.max(FREE.side, (el.vw.clientWidth - (X - x) * view.z) / 2),
+        y * view.z - FREE.top - Math.max(0, (free - (Y - y) * view.z) / 2),
       );
+      view.moved();
     },
-    /** Scrolls a card into view, clear of the zoom buttons. */
+    /** Scrolls a card into view, clear of the controls. */
     show(spot: Point | undefined) {
       const el = view.elements;
       if (!el || !spot) return;
-      const to = showScroll(spot, view.z, view.rowScale, {
+      const to = showScroll(spot, view.z, {
         left: el.vw.scrollLeft,
         top: el.vw.scrollTop,
         width: el.vw.clientWidth,
@@ -150,10 +153,7 @@ export function createView() {
       });
       el.vw.scrollLeft = to.left;
       el.vw.scrollTop = to.top;
-      const control = el.box.querySelector(".zm")?.getBoundingClientRect();
-      const card = el.cv.querySelector(".n.s")?.getBoundingClientRect();
-      if (card && control?.width && card.right >= control.left && card.bottom >= control.top)
-        el.vw.scrollLeft += card.right - control.left + 10;
+      view.moved();
     },
     selectedSpot: null as Point | null,
     keepVisible() {
@@ -163,7 +163,7 @@ export function createView() {
       const el = view.elements;
       if (!el) return;
       view.zoom(1);
-      el.vw.scrollTo(spot.x + W / 2 - el.vw.clientWidth / 2, viewY(spot.y, view.rowScale) + H / 2 - el.vw.clientHeight / 2);
+      el.vw.scrollTo(spot.x + NW / 2 - el.vw.clientWidth / 2, spot.y + NH / 2 - el.vw.clientHeight / 2);
     },
     focusSelected() {
       view.elements?.cv.querySelector<HTMLElement>(".n.s")?.focus({ preventScroll: true });
@@ -175,6 +175,11 @@ export function createView() {
     point(e: { clientX: number; clientY: number }): Point {
       const r = view.elements!.cv.getBoundingClientRect();
       return { x: (e.clientX - r.left) / view.z, y: (e.clientY - r.top) / view.z };
+    },
+    /** The job's x of a new step which should appear in the middle of the screen. */
+    middle(): number {
+      const el = view.elements!;
+      return fromView({ x: 0, y: (el.vw.scrollTop + el.vw.clientHeight / 2) / view.z - NH / 2 }).x;
     },
   };
   return view;

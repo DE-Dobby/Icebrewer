@@ -5,6 +5,7 @@ import { registerFile } from "./file";
 import { registerTable } from "./table";
 import "./filter";
 import "./sql";
+import "./python";
 import "./tidy";
 import "./combine";
 import "./summary";

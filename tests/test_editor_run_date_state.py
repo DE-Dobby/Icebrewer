@@ -1,12 +1,12 @@
 """The run date as an unsaved edit: drafts, undo, two tabs and leaving.
 Then a date column chosen on a database step, through a real run."""
 
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
 from icebrewer import i18n, storage
-from editor_core import browser, editor  # noqa: F401  (browser is a fixture)
+from editor_core import browser, editor, until  # noqa: F401  (browser is a fixture)
 from test_editor_run_date import run, yesterday
 
 JOB = """collect:
@@ -16,9 +16,16 @@ serve:
 """
 EN = i18n.strings("en")
 OFF = EN["rdUse"]
-ON = f"{EN['rdName']}: {EN['rdYesterday']} (D-1)"
 
 pytestmark = pytest.mark.usefixtures("one_day")
+
+
+def on():
+    """What the chip says. Read in the test: the module may be loaded the day
+    before. A date turned on here counts in the time zone of the browser, which
+    is that of this computer."""
+    day = date.today() - timedelta(1)
+    return f"{EN['rdName']} {str(day)[5:]} ({EN['rdYesterday']})"
 
 
 def job(tmp_path):
@@ -55,12 +62,12 @@ def test_a_draft_keeps_the_run_date(tmp_path, browser):  # noqa: F811
         with page.expect_response(kept):
             turn_on(page)
         page.reload()
-        page.locator("#rdChip", has_text=ON).wait_for()
+        page.locator("#rdChip", has_text=on()).wait_for()
         assert page.locator("#save").is_enabled()
         assert "run_date" not in (tmp_path / "orders.yaml").read_text()
         save(page)
         page.reload()
-        page.locator("#rdChip", has_text=ON).wait_for()
+        page.locator("#rdChip", has_text=on()).wait_for()
         assert page.locator("#save").is_disabled()
         assert "run_date" in (tmp_path / "orders.yaml").read_text()
 
@@ -69,12 +76,12 @@ def test_undo_and_redo_the_run_date(tmp_path, browser):  # noqa: F811
     job(tmp_path)
     with editor(tmp_path, browser, "en") as page:
         turn_on(page)
-        assert chip(page) == ON
+        assert chip(page) == on()
         page.keyboard.press("Control+z")
         assert chip(page) == OFF
         assert page.locator("#save").is_disabled()
         page.keyboard.press("Control+Shift+Z")
-        assert chip(page) == ON
+        assert chip(page) == on()
         assert page.locator("#save").is_enabled()
 
 
@@ -115,18 +122,18 @@ def test_leaving_at_once_asks_and_keeps_the_run_date(tmp_path, browser):  # noqa
         with page.expect_event("dialog"):
             page.close(run_before_unload=True)
         assert asked == ["beforeunload"]
-        assert chip(page) == ON
+        assert chip(page) == on()
         page.remove_listener("dialog", stay)
         editor_url = page.url
         page.click('a[href="/jobs"]')
         page.locator("#leave[open]").wait_for()
         page.click("#stay")
-        assert chip(page) == ON
+        assert chip(page) == on()
         page.click('a[href="/jobs"]')
-        page.click("#discard")  # "Leave as draft"
+        page.click("#keepLeave")  # "Keep draft and leave"
         page.wait_for_url("**/jobs**")
         page.goto(editor_url)
-        page.locator("#rdChip", has_text=ON).wait_for()
+        page.locator("#rdChip", has_text=on()).wait_for()
         assert "run_date" not in (tmp_path / "orders.yaml").read_text()
 
 
@@ -197,12 +204,24 @@ def test_a_date_column_chosen_on_screen_loads_only_that_day(
     with editor(tmp_path, browser, "en", setup=SQLITE) as page:
         turn_on(page)
         page.locator(".n[data-k=orders]").click()
-        page.click('[data-b="cfg"]')
-        page.locator("#rdColumn option[value=day]").wait_for(state="attached")
-        page.select_option("#rdColumn", "day")
+        # One press opens the list, which says that it reads and then fills.
+        page.click('[data-f="rdColumn"]')
+        page.locator('#rdRange .sfOption[data-name="day"]').click()
         page.click("#stepFinish")
         save(page)
         assert "date_column: day" in (tmp_path / "orders.yaml").read_text()
         run(page, chosen)
         loaded = storage.catalog(tmp_path).load_table("shop.daily").scan()
         assert sorted(loaded.to_arrow()["id"].to_pylist()) == [2, 3]
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (1280, 800)])
+def test_the_settings_stay_in_the_window_when_switched_on(tmp_path, browser, width, height):  # noqa: F811
+    job(tmp_path)
+    with editor(tmp_path, browser, "en") as page:
+        page.set_viewport_size({"width": width, "height": height})
+        page.click("#rdChip")
+        page.click("#rdOn")
+        page.locator("#rdBody").wait_for()
+        box = page.locator("#rdPanel").bounding_box()
+        assert box["y"] >= 0 and box["y"] + box["height"] <= height, box

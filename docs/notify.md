@@ -59,21 +59,31 @@ digit. Icebrewer uppercases the name after `ICEBREWER_WEBHOOK_`.
 Use HTTPS. HTTP is accepted only for 127.0.0.1 and ::1 in local tests.
 Spaces and newlines around the value are ignored.
 
+A run which [adds a column](reference.md#new-columns) to a table is a warning.
+The message names the table and the column.
+
 Run `icebrewer notify test team_slack` to send a test. Slack incoming
 webhooks on hooks.slack.com and hooks.slack-gov.com receive a plain-text
 block. Other targets receive JSON. For example, a downstream check could
 fail after a parent published two rows.
 
+A failure which holds jobs back, a run with several failures and a failed
+`run --all` also list the job IDs as `failed` and `not_run`.
+
 ```json
-{"root_job":"raw","job":"summary","result":"failure","step":"verify","reason":"Duplicate key","rows_loaded":2,"tables_changed":true,"duration_seconds":1.23}
+{"root_job":"raw","job":"summary","result":"failure","step":"verify","reason":"Duplicate values in the key id","rows_loaded":2,"tables_changed":true,"duration_seconds":1.23}
 ```
 
 The first job with notification settings in execution order controls the
-whole chain. Configure the starting job for predictable routing. A failure
+whole chain. Configure the starting job for predictable routing. `run --all`
+instead tells every hook which one of its jobs names, once each. A failure
 takes precedence over a warning, then success. The event must match
 `on`. Only one summary is sent, after history is saved. Previews never
 send. A run which cannot start, because the job file has an error, sends
-nothing. Messages use job IDs and short reasons without samples or raw errors.
+nothing. Messages use job IDs and short reasons without samples or raw errors. A reason
+names what to look at, such as the file path as written in the job, a column, a
+connection variable or a broken check with its number of rows. History keeps the
+same sentence, so `logs` shows it later.
 Counts include newly published input rows across all targets, excluding
 replays. Changes mean published data, excluding empty table creation.
 
@@ -86,6 +96,11 @@ status. It does not send again after a missing answer, because the message may
 have arrived. A retry after a 5xx answer can still produce a duplicate.
 A killed process cannot send.
 The next run, a history lookup or `icebrewer list` for registered jobs checks publication receipts. An unfinished run with a journal becomes `partial` if any table was published and `failed` otherwise. A run without a journal becomes `interrupted`. Check any uncertain publication before starting over because append can duplicate rows. No notification is replayed.
+
+A load which replaces a table that has rows by no rows is a `warning`. The
+message names the table, the rows it had and the `icebrewer rollback` command
+which brings them back, and the JSON payload also lists them under `emptied`.
+A failed run lists them there too.
 
 A job with no new files still succeeds. Its contribution is zero rows and
 no changed tables. Eligible downstream jobs still run. Use overwrite for a

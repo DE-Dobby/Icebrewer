@@ -11,7 +11,9 @@ icebrewer lineage summaries reports.by_grade.total --json
 The last command assumes the raw and summaries examples have been applied
 under the same root. In the editor, choose a step or target and open
 **Column lineage**. Pick a column, or select a result column heading.
-The highlighted cards show the path for the current draft. A target describes
+The **Tables** page has the same trace in a table's **Column trace** tab, over
+the job as it is registered.
+The highlighted steps show the path for the current draft. A target describes
 the incoming batch, including when the snapshot tab shows older data.
 
 For the daily total, the value comes from orders.amount. The amount filter,

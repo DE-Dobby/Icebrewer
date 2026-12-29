@@ -46,7 +46,6 @@ def project(tmp_path, tidy=None, rows=None, header=None):
 
 def settings(page, key="tidy"):
     page.locator(f".n[data-k={key}]").click()
-    page.click('[data-b="cfg"]')
     page.locator("#tidy").wait_for()
 
 
@@ -542,6 +541,55 @@ def test_one_of_picks_values_with_counts(tmp_path, browser, lang):  # noqa: F811
         assert page.locator("#tidy label.sfOption input:checked").count() == 2
 
 
+@pytest.mark.parametrize("wide", [False, True])
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_unchecking_a_vanished_column_lets_go_of_it(tmp_path, browser, lang, wide):  # noqa: F811
+    t = i18n.strings(lang)
+    tidy = "    columns: {gone_col: {type: long}, qty: {type: string}}\n"
+
+    def let_go(folder, press):
+        folder.mkdir()
+        project(folder, tidy)
+        with editor(folder, browser, lang) as page:
+            settings(page)
+            row = page.locator('.tidyRow[data-from="gone_col"]')
+            row.locator(".wrong").wait_for()
+            page.locator("#stepBar.need").wait_for()
+            if wide:
+                field(page, "wide").click()
+                page.locator("#tidyDlg[open]").wait_for()
+            press(page)
+            row.wait_for(state="detached")
+            page.locator("#stepBar.need").wait_for(state="hidden")
+            if press is uncheck:
+                # The focus stays in the list, on the row beside it.
+                assert page.evaluate("document.activeElement.dataset.f") == "keep:select"
+            if wide:
+                field(page, "wide:close").click()
+                page.locator("#tidyDlg").wait_for(state="detached")
+            effect(page, lang, 3, 8)
+            # One step of Undo brings the settings back, and Redo drops them.
+            page.evaluate("document.activeElement.blur()")
+            page.keyboard.press("ControlOrMeta+z")
+            row.locator(".wrong").filter(has_text=t["tidyGone"].format(column="gone_col")).wait_for()
+            assert field(page, "keep:gone_col").is_checked()
+            assert field(page, "type:gone_col").input_value() == "long"
+            page.keyboard.press("ControlOrMeta+Shift+z")
+            row.wait_for(state="detached")
+            page.click("#stepFinish")
+            page.click("#save")
+            page.locator("#saveState.clean").wait_for()
+        return (folder / "orders.yaml").read_text(encoding="utf-8")
+
+    def uncheck(page):
+        field(page, "keep:gone_col").press("Space")
+
+    written = let_go(tmp_path / "unchecked", uncheck)
+    assert "gone_col" not in written and "qty" in written
+    back = let_go(tmp_path / "back", lambda page: field(page, "back:gone_col").click())
+    assert written == back
+
+
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_wide_list(tmp_path, browser, lang):  # noqa: F811
     names = [f"{LONG}{i:03}" for i in range(30)]
@@ -560,8 +608,8 @@ def test_wide_list(tmp_path, browser, lang):  # noqa: F811
         dialog.wait_for()
         assert dialog.locator(".tidyRow").count() == 30
         name = dialog.locator(".tidyName").nth(1)
-        # Beside the panel an English name already has the whole line.
-        assert name.bounding_box()["width"] > (2 if lang == "ko" else 1.2) * narrow
+        # Beside the panel a name already has the whole line, in both languages.
+        assert name.bounding_box()["width"] > 1.2 * narrow
         assert page.evaluate(
             "[...document.querySelectorAll('#tidyDlg,#tidyDlg .tidyList')]"
             ".every(e=>e.scrollWidth-e.clientWidth<=1)"
@@ -805,3 +853,19 @@ def test_typing_before_the_focus_settled_loses_no_click(tmp_path, browser, lang)
         keep = field(page, "keep:day")
         keep.click()
         assert not keep.is_checked()
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_finish_waits_while_a_value_cannot_be_converted(tmp_path, browser, lang):  # noqa: F811
+    project(tmp_path, "    columns:\n      quantity: {from: qty}\n")
+    with editor(tmp_path, browser, lang) as page:
+        settings(page)
+        field(page, "type:code").select_option("long")
+        # Pressed before the answer about the new type is back.
+        page.click("#stepFinish")
+        page.locator('.tidyRow[data-from="code"] .wrong').wait_for()
+        page.wait_for_timeout(1000)
+        assert page.locator("#tidy").is_visible()
+        field(page, "type:code").select_option("")
+        page.click("#stepFinish")
+        page.locator("#stepBar").wait_for(state="hidden")

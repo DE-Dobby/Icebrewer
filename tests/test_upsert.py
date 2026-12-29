@@ -123,7 +123,7 @@ def test_keys_and_schema(tmp_path):
     original = pa.table({"id": [1, 2], "points": [10, 20]})
     load(tmp_path, original)
     for data, message in [
-        (pa.table({"id": [1, None], "points": [10, 20]}), "Null key.*None"),
+        (pa.table({"id": [1, None], "points": [10, 20]}), "Null key.*column id"),
         (pa.table({"id": [5, 5], "points": [10, 20]}), "Duplicate key.*5"),
         (original.drop(["points"]), "missing.*points"),
         (original.append_column("extra", pa.array([0, 1])), "new.*extra"),
@@ -296,7 +296,7 @@ serve:
     for broken in ["[]", "[id, id]", "id"]:
         with pytest.raises(ValueError, match="key"):
             pipeline.compile_graph(pipeline.parse(text.replace("[region, id]", broken)))
-    with pytest.raises(ValueError, match="Null key.*None"):
+    with pytest.raises(ValueError, match="Null key.*column id"):
         load(tmp_path, pa.table({"id": [None]}))
 
 

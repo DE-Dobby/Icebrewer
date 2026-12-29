@@ -2,7 +2,7 @@
 // tidy.html tidySummary, table-step.html loadWords, index.html warningText,
 // assist.html pairRows).
 import { fill, t } from "../core/i18n.ts";
-import { num } from "../core/values.ts";
+import { num, sqlName } from "../core/values.ts";
 
 export function condWords(sql: string) {
   const col = '"((?:[^"]|"")*)"',
@@ -55,9 +55,17 @@ export function joinedWords(pairs: [string, string][]) {
 
 export function warningText(account: any, w: any): string {
   if (w.kind === "rawAppend") return t("rawAppend");
+  if (w.kind === "emptied") return t("emptied").replace(/\{(\w+)\}/g, (_, name) => w[name]);
   if (w.kind === "tableOptionsIgnored") return t("tableOptionsIgnored");
+  if (w.kind === "addedColumns") return t("addedColumns") + " · " + w.columns.join(", ");
+  if (w.kind === "widenedColumns") return t("widenedColumns") + " · " + w.columns.join(", ");
+  if (w.kind === "emptyColumns") return t("emptyColumns") + " · " + w.columns.join(", ");
   if (w.kind === "filledNull") return t("filledNull") + " · " + w.columns.join(", ");
+  if (w.kind === "newColumns") return t("newColumns") + " · " + w.columns.join(", ");
+  if (w.kind === "newColumnsLeftOut") return t("newColumnsLeftOut") + " · " + w.columns.join(", ");
   if (w.kind === "manyPartitions") return t("manyPartitions") + " · " + num(w.count);
+  // A kind of a newer server, said as it is and not as rows which multiplied.
+  if (w.kind !== "dropped" && w.kind !== "multiplied") return t("warning") + " · " + w.kind;
   const rows = (n: number) => num(n) + (n === 1 ? t("row") : t("rows"));
   const parts: string[] =
     w.kind === "dropped"
@@ -70,4 +78,16 @@ export function warningText(account: any, w: any): string {
         ];
   if (w.keys?.length) parts.push(t("exampleKeys"), w.keys.map(String).join(", "));
   return parts.join(" · ");
+}
+
+/** What a record says of the file a step read. `key` is the step. */
+export function fileNotes(account: any, key: string): string[] {
+  const said: string[] = [];
+  if (account?.unreadable_ignored) said.push(t("unreadableIgnored"));
+  const name: string | undefined = account?.wrapped_list;
+  if (name) {
+    const quoted = /^[a-z_][a-z_0-9]*$/.test(name) ? name : sqlName(name);
+    said.push(t("wrappedList", { field: name, query: `SELECT unnest(${quoted}) AS item FROM ${key}` }));
+  }
+  return said;
 }

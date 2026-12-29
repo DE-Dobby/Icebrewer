@@ -696,7 +696,11 @@ def test_other_settings_are_noted_and_left(tmp_path):
     assert warnings(run(tmp_path, text)) == ["tableOptionsIgnored"]
     after = load(tmp_path)
     assert after.sort_order() == before.sort_order()
-    assert after.properties == before.properties
+    # The second commit of a table also says how many metadata files to keep.
+    kept = {"icebrewer.metadata-kept", "write.metadata.previous-versions-max"}
+    assert {k: v for k, v in after.properties.items() if k not in kept} == (
+        before.properties
+    )
     assert all([r["id"] for r in f[2]] == [1, 2, 3] for f in files(after))
     same = pipeline("a.parquet", "table: {sort: [id], compression: zstd}")
     assert warnings(run(tmp_path, same)) == []

@@ -1,17 +1,21 @@
 // The one state of the editor. The objects in it are changed in place, then
 // every listener is told at once; `version` tells React that something changed.
 // Nothing here may touch the page.
+import { renameTable, tableNames } from "./sql-names.ts";
 import { bandOf, kindText } from "./kinds.ts";
 import { arrange, checkBefore, connect, inputsOf, linkProblem, newStep, overlaps, positionRows, rawAppends, reach, vacate } from "./graph.ts";
 import { fill, t } from "./i18n.ts";
 import { freeId, openGraph, serialize as write, sourceTitle, suggestedId } from "./model.ts";
 import { nameMap, parseData } from "./values.ts";
 import type { Edge, Kind, RunDate, Step, Steps } from "./types.ts";
+import type { Line } from "../api/types.ts";
 
-export type Tab = "main" | "cfg" | "search";
+export type Tab = "main" | "search";
 
 export interface State {
   job: string | { filename: string; fresh?: boolean } | null;
+  /** The job as the run history knows it. */
+  historyJob: string;
   revision: string | null;
   /** The graph key of the saved job; null until it is opened. */
   baseline: string | null;
@@ -34,6 +38,11 @@ export interface State {
   B2: number;
   /** Set by the canvas. */
   canvasW: number;
+  /** The chosen step was only clicked: nothing is read for it from a database
+   * or a server until its settings are touched. */
+  looking: boolean;
+  /** The tables are kept by a server, not in the project folder. */
+  remoteCatalog: boolean;
   /** Finish was pressed: required settings show their messages. */
   validating: boolean;
   connections: string[];
@@ -47,13 +56,17 @@ export interface State {
   title: string;
   /** The first open failed: the page is inert. */
   unopened: boolean;
+  /** The job is long in opening: said, with what the reader can do. */
+  openSlow: boolean;
   /** A request of the user is under way; the canvas and the settings are inert. */
   inert: boolean;
   /** The file is gone and nothing is left to save: the sentence. */
   gone: string;
   /** Sentences of the draft: the bar, its error state, the button, the top bar. */
-  draft: { message: string; error: boolean; discard: boolean; kept: string; stored: boolean };
-  conflict: { detail: string; loadDisabled: boolean } | null;
+  draft: { message: string; error: boolean; discard: boolean; kept: string; stored: boolean; who: string };
+  conflict: { detail: string; loadDisabled: boolean; draft: boolean; by: string; differs: any } | null;
+  /** Said where the file on disk is no longer the one shown. */
+  changed: string | null;
   /** The file was read again: Run waits for a review of these destinations. */
   review: { destinations: string } | null;
   rawConflict: string;
@@ -63,12 +76,27 @@ export interface State {
   liveRun: any;
   localRun: boolean;
   following: boolean;
+  /** This job is loaded, and the run goes on with the jobs after it. */
+  after: boolean;
+  /** The line of this computer, and the ID of this job in it. */
+  line: Line | null;
+  lineJob: string | null;
+  /** The entry of the line which was cancelled and has not left it yet. */
+  leaving: string;
+  /** A run of this page has taken the file, and goes on by itself. */
+  apart: boolean;
+  /** The user edits while the job runs. */
+  editing: boolean;
   runs: any[];
+  /** The run recorded last when a run was asked for here. */
+  runBefore: string;
   /** The last run's outcome box, and the step it failed on. */
   outcome: any;
   lastFailure: any;
   /** What the last run of this page wrote, by step. */
   receipt: Record<string, any> | null;
+  /** How many steps the latest run had: only the progress answer lists them. */
+  counted: { run: string; steps: number } | null;
   written: Set<string>;
   /** The progress shown is of this very graph. */
   liveMatched: boolean;
@@ -77,16 +105,16 @@ export interface State {
 }
 
 export const state: State = {
-  job: null, revision: null, baseline: null,
+  job: null, historyJob: "", revision: null, baseline: null,
   N: Object.create(null), E: [], S: Object.create(null),
-  sel: null, es: null, tab: "main", pick: null,
+  sel: null, es: null, tab: "main", pick: null, looking: true, remoteCatalog: false,
   runDate: null, savedRunDate: null,
   busy: false, msg: "", B2: 386, canvasW: 2000, validating: false, connections: [], connectionKinds: {},
-  alert: "", alertTitle: "", notice: "", title: "", unopened: false, inert: false, gone: "",
-  draft: { message: "", error: false, discard: false, kept: "", stored: false },
-  conflict: null, review: null, rawConflict: "", removed: "", checkingInsert: false,
-  liveRun: null, localRun: false, following: false, runs: [],
-  outcome: null, lastFailure: null, receipt: null, written: new Set(), liveMatched: false, inspectLive: null,
+  alert: "", alertTitle: "", notice: "", title: "", unopened: false, openSlow: false, inert: false, gone: "",
+  draft: { message: "", error: false, discard: false, kept: "", stored: false, who: "" },
+  conflict: null, changed: null, review: null, rawConflict: "", removed: "", checkingInsert: false,
+  liveRun: null, localRun: false, following: false, after: false, line: null, lineJob: null, leaving: "", apart: false, editing: false, runs: [], runBefore: "",
+  outcome: null, lastFailure: null, receipt: null, counted: null, written: new Set(), liveMatched: false, inspectLive: null,
 };
 
 // One which fails is reported, and the others are still told: the draft is
@@ -124,6 +152,7 @@ export type Event =
   | "added"    // detail: the new step's key, to scroll to it
   | "selected" // detail: the key of a step which the page chose for the user
   | "removed"  // detail: the sentence which offers the undo
+  | "typed"    // code in a file of its own differs from its file, or no longer does
   | "opened" | "arranged" | "undone";
 const hooks = new Map<Event, Set<(detail?: any) => void>>();
 export function on(event: Event, hook: (detail?: any) => void) {
@@ -145,10 +174,17 @@ export function stepId(n: Step) {
 
 export const serialize = (draft = false) => write(state, draft);
 
+/** What a run or a preview says of a step. Everything else on a step is the
+    user's, so that a new setting cannot be left out of what counts as an edit. */
+export const RAN = ["record", "v", "r", "h", "error", "sn", "cur", "previousError"];
+/** How a panel shows a step: what is open in it, and what it offers. */
+const VIEW = ["sqlMode", "opened", "beforeDate", "suggestedKey", "tableKind", "typingTable", "repair"];
+
 /** Everything the user can edit, as one text: what undo keeps. */
 export function configuration() {
-  const nodes = Object.entries(state.N).map(([k, { t, c, n, s, x, y, rules, insert, pairs, listKey, mappedKey, raw, read, types, overwriteRaw, autoRaw, defaultTitle, suggestId, columns, skip, table_options, pendingColumns, byGroup, build, take, groupMap, metricMap, keep, dateColumn, autoTitle, removeMissing, unreadable, search, parts, vacant, placing }]) =>
-    [k, { t, c, n, s: t === "chk" ? null : s, x, y, rules, insert, pairs, listKey, mappedKey, raw, read, types, overwriteRaw, autoRaw, defaultTitle, suggestId, columns, skip, table_options, pendingColumns, byGroup, build, take, groupMap, metricMap, keep, dateColumn, autoTitle, removeMissing, unreadable, search, parts, vacant, placing }]);
+  const nodes = Object.entries(state.N).map(([k, step]) =>
+    [k, Object.fromEntries(Object.keys(step).filter((name) => !RAN.includes(name) && !VIEW.includes(name)).sort()
+      .map((name) => [name, name === "s" && step.t === "chk" ? null : step[name]]))]);
   return JSON.stringify(state.runDate ? [nodes, state.E, state.runDate] : [nodes, state.E]);
 }
 
@@ -175,11 +211,40 @@ export function resetHistory() {
 /** A field lost focus: the next edit of it is a new undo step. */
 export const endTyping = () => void (typing = null);
 
+/** A step put before a SQL step, or taken out from before it: the SQL reads
+ * the new input by its name, where the name can be changed for certain. */
+function followNames(before: Edge[]) {
+  for (const [key, n] of Object.entries(state.N)) {
+    if (n.t !== "sql") continue;
+    const was = inputsOf(before, key), is = inputsOf(state.E, key);
+    const gone = was.filter((k) => !is.includes(k)), came = is.filter((k) => !was.includes(k));
+    if (gone.length !== 1 || came.length !== 1) continue;
+    const [old] = gone, [next] = came;
+    // Put in between, or taken out: not a line drawn to something else.
+    if (!(state.N[old] ? reach(state.E, old, next) : reach(before, next, old))) continue;
+    const sql = renameTable(n.c[0][1], old, next);
+    if (sql !== null) n.c[0][1] = sql;
+  }
+}
+
+/** What to change where a SQL step still reads another step of the job which is
+ * none of its inputs: a run has only the inputs, so it would fail there. Any
+ * other word is left to the engine, which says what is wrong with the SQL. */
+export function strayName(key: string): string {
+  const n = state.N[key];
+  if (n?.t !== "sql") return "";
+  const inputs = inputsOf(state.E, key);
+  const name = inputs.length ? tableNames(n.c[0][1]).find((name) => state.N[name] && !inputs.includes(name)) : undefined;
+  return name ? fill(t("sqlNotInput"), { name, inputs: inputs.join(", ") }) : "";
+}
+
 /** Call after a change of the user. Edits of one `field` are one undo step. */
 export function checkpoint(field?: unknown) {
   if (state.busy || present === null) return false;
   // As the old draw() did before it looked for a change.
   state.B2 = positionRows(state.N);
+  // Part of the same edit, so that one undo takes both back.
+  followNames(JSON.parse(present)[1]);
   const now = configuration();
   if (now === present) return false;
   if (!field || typing !== field) previousEdits.push(present);
@@ -240,22 +305,41 @@ export function undoEdit(redo = false) {
 
 // ---- choosing ----
 /** How often a card or a tab was opened. A read which failed is asked again then. */
-export const opens = { count: 0 };
-/** Choose a card. With no result yet, a step opens on its settings. */
+/** How often a step was opened, and how often when Run was last pressed. */
+export const opens = { count: 0, atRun: 0 };
+// Reads which wait until the user turns from looking at a step to its settings.
+let held: { go: () => void; drop: () => void }[] = [];
+/** ``drop`` where another step is chosen first. */
+export const untilUsed = () => new Promise<void>((go, drop) => held.push({
+  go,
+  // Never asked, which is no failure to tell of.
+  drop: () => drop(Object.assign(Error(t("tbNoAnswer")), { name: "NotAsked" })),
+}));
+function release(go: boolean) {
+  const was = held;
+  held = [];
+  for (const h of was) go ? h.go() : h.drop();
+}
+/** The user turned to the settings of the chosen step. */
+export function use() {
+  state.looking = false;
+  release(true);
+}
+
+/** Choose a card. */
 export function choose(k: string) {
   forgetRefusal();
   if (state.sel != k) {
     state.tab = "main";
     state.pick = null;
+    state.looking = true;
+    release(false);
   }
-  const n = state.N[k];
-  if (n && !(n.record || n.sn?.length || n.v || n.error)) state.tab = "cfg";
   state.sel = k;
   state.es = null;
 }
-export function selectStep(k: string, settings = false) {
+export function selectStep(k: string) {
   choose(k);
-  if (settings) state.tab = "cfg";
   state.validating = false;
   opens.count++;
   redraw();
@@ -274,21 +358,31 @@ export function setTab(tab: Tab) {
 }
 
 // ---- the graph ----
-export function add(kind: Kind, x: number, y: number, from?: string, between?: Step["insert"], placing?: Step["placing"]) {
-  const { k, step } = newStep(state, kind, x, y, from, state.B2, state.canvasW);
+/** `set` writes what a new step is added with, so that one undo takes both back. */
+export function add(kind: Kind, x: number, y: number, from?: string, between?: Step["insert"], placing?: Step["placing"], dropped?: { line?: number }, set?: (step: Step) => void) {
+  const { k, step } = newStep(state, kind, x, y, from, state.B2, state.canvasW, !!dropped);
   state.N[k] = step;
   if (between) step.insert = between;
   if (placing) step.placing = placing;
   state.S[k] = "new";
   if (from) state.E.push([from, k]);
+  // Let go on a line, it stands there at once: the next step reads it, in the same place.
+  if (dropped?.line !== undefined) state.E[dropped.line] = [k, state.E[dropped.line][1]];
   state.sel = k;
   state.es = null;
-  state.tab = "cfg";
+  state.tab = "main";
+  // A step which was just added is being set.
+  use();
   state.msg = "";
+  if (set) {
+    set(step);
+    // The card and its ID take the name of what it reads, which changes the key.
+    followSource();
+  }
   checkpoint();
   redraw();
-  emit("added", k);
-  return k;
+  emit("added", state.sel!);
+  return state.sel!;
 }
 
 /** Why the last line was refused. It goes with the next thing the user does. */
@@ -374,9 +468,17 @@ export function tidy() {
 }
 
 /** After the name or a setting of a new source: the card and its ID follow the file or table. */
+/** The title of a source, with a number where another source is called so already. */
+function freeTitle(title: string, mine: Step) {
+  const taken = new Set(Object.values(state.N).filter((o) => o !== mine && bandOf(o.t) === "collect").map((o) => o.n.toLowerCase()));
+  let free = title;
+  for (let i = 2; taken.has(free.toLowerCase()); i++) free = `${title} ${i}`;
+  return free;
+}
+
 export function followSource() {
   const n = state.N[state.sel!];
-  if (bandOf(n.t) === "collect" && (n.n === kindText(n.t)[1] || n.n === n.autoTitle) && sourceTitle(n)) n.n = n.autoTitle = sourceTitle(n);
+  if (bandOf(n.t) === "collect" && (n.n === kindText(n.t)[1] || n.n === n.autoTitle) && sourceTitle(n)) n.n = n.autoTitle = freeTitle(sourceTitle(n), n);
   if (!n.suggestId || state.E.some(([a]) => a === state.sel)) return;
   const key = freeId(state.N, suggestedId(n), state.sel);
   if (key === state.sel) return;

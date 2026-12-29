@@ -10,9 +10,9 @@ import pytest
 
 PACKAGE = Path(__file__).resolve().parents[1] / "icebrewer"
 FILES = [
-    f"IBMPlexSansKR-{weight}.woff2"
+    f"Pretendard-{weight}.subset.woff2"
     for weight in ("Regular", "Medium", "SemiBold", "Bold")
-]
+] + [f"IBMPlexMono-{weight}.woff2" for weight in ("Regular", "Medium")]
 
 
 @pytest.fixture(scope="module")
@@ -88,10 +88,10 @@ def test_pages_use_the_bundled_font(address, route):
     assert status == 200
     assert headers["Cache-Control"] == "no-store"
     assert "font-src 'self'" in headers["Content-Security-Policy"]
-    assert page.count('--sans:"IBM Plex Sans KR", Pretendard, system-ui') == 1
+    assert page.count('--sans:"Pretendard", system-ui') == 1
     preloads = re.findall(r'rel="preload" href="([^"]+)"[^>]+crossorigin', page)
     faces = re.findall(r'@font-face [^}]*url\("([^"]+)"\)', page)
-    assert len(faces) == 4 and len(preloads) == 3 and set(preloads) < set(faces)
+    assert len(faces) == 6 and len(preloads) == 3 and set(preloads) < set(faces)
     # Nothing the browser loads by itself may name another host.
     loaded = re.findall(r'(?:url\(|<link [^>]*href=|\ssrc=)\s*["\']?([^"\')\s>]+)', page)
     assert not [u for u in loaded if re.match(r"(https?:)?//", u)]
@@ -103,7 +103,8 @@ def test_one_font_stack_and_real_weights():
         text = path.read_text(encoding="utf-8")
         if path.name != "fonts.html":
             assert "system-ui" not in text, path.name
-            assert "Pretendard" not in text, path.name
+            # A page may name a shipped file in its preload, not the family.
+            assert "Pretendard" not in re.sub(r'"/fonts/[^"]+"', "", text), path.name
         weights = re.findall(r"font-weight:\s*([\w-]+)", text)
         weights += re.findall(r"\bfont:\s*(\d{3})\b", text)
         assert set(weights) <= {"400", "500", "600", "700", "bold", "normal"}, path.name

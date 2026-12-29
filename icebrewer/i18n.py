@@ -1,5 +1,6 @@
 """Localize presentation only. Machine reports and pipeline data stay untouched."""
 
+import ast
 import json
 import os
 import re
@@ -166,14 +167,6 @@ _DIAGNOSTICS = (
     ),
     (r"Tab in YAML on line (?P<line>\d+), column (?P<col>\d+)", "yamlTab"),
     (r"Invalid YAML on line (?P<line>\d+), column (?P<col>\d+)", "yamlProblem"),
-    (
-        r"Schema error: No field named (?P<field>.+?)\.(?: Did you mean [\s\S]*?)?\s+Valid fields are (?P<fields>.+)",
-        "sqlField",
-    ),
-    (
-        r"SQL error: ParserError\(.*?Line: (?P<line>\d+), Column: (?P<col>\d+).*",
-        "sqlParse",
-    ),
     (r"Duplicate key: incoming (?P<keys>\[.*\])", "upsertBatch"),
     (
         r"Union input (?P<name>\w+) column (?P<column>.+?) has type .+, expected .+",
@@ -228,7 +221,25 @@ RESUME_REASONS = dict(
 )
 
 
+def cannot_resume(words, reason):
+    """Why a run cannot be resumed, saying once that it cannot."""
+    said = words[RESUME_REASONS[reason]]
+    # The sentence about a changed source says so itself.
+    return said if reason == "source_changed" else f"{words['cannotResume']} {said}"
+
+
 _SAFETY_KO = (
+    (
+        r"((?:.+?: )?)The file is one object which holds a list in (.+), written over "
+        r"several lines, which is not read\. Write it on one line, or save the list "
+        r"itself as the file",
+        "{0}파일이 {1}에 목록을 담은 객체 하나인데 여러 줄로 쓰여 있어 읽지 않아요. "
+        "한 줄로 쓰거나 목록만 파일로 저장해 주세요",
+    ),
+    (
+        r"((?:.+?: )?)exists_in takes one column for each reference, not several together",
+        "{0}exists_in에는 참조 하나에 열 하나만 적을 수 있어요. 여러 열을 함께 적을 수 없어요",
+    ),
     (
         r"Table does not exist: (.+)",
         "{0} 테이블이 없어요. 이름을 확인하거나 먼저 작업을 실행하세요",
@@ -250,6 +261,60 @@ _SAFETY_KO = (
         r"Unknown time zone (.+)\. Use an IANA name such as Asia/Seoul",
         "알 수 없는 시간대예요: {}. Asia/Seoul 같은 IANA 이름을 사용하세요.",
     ),
+    (
+        r"retry accepts times and wait, such as \{times: 3, wait: 5m\}",
+        "retry에는 times와 wait만 쓸 수 있어요. 예: {{times: 3, wait: 5m}}",
+    ),
+    (
+        r"retry: times must be a whole number from 1 to 10",
+        "retry의 times는 1부터 10까지의 정수여야 해요.",
+    ),
+    (
+        r"retry: wait must be from 10s to 1h, such as 30s or 5m",
+        "retry의 wait는 30s, 5m처럼 10초에서 1시간까지예요.",
+    ),
+    (
+        r"Several days cannot be run with an append load\. Rows could be added twice",
+        "여러 날 실행은 추가(append) 적재를 할 수 없어요. 두 번 쌓일 수 있어요.",
+    ),
+    (
+        r"This job uses no run date, so it cannot be run over several days",
+        "이 작업은 기준일자를 쓰지 않아서 여러 날로 실행할 수 없어요.",
+    ),
+    (
+        r"The first day (.+) is after the last day (.+)",
+        "첫 날 {0}이(가) 마지막 날 {1}보다 뒤예요.",
+    ),
+    (
+        r"The last day (.+) is in the future\. Today is (.+)",
+        "마지막 날 {0}은(는) 아직 오지 않은 날이에요. 오늘은 {1}이에요.",
+    ),
+    (
+        r"A range takes at most 92 days, not (\d+)",
+        "여러 날 실행은 한 번에 92일까지예요. {0}일을 골랐어요.",
+    ),
+    (
+        r"(?:.+: )?several days are already being run",
+        "이 작업은 여러 날 실행이 이미 진행 중이에요.",
+    ),
+    (
+        r"The job changed while the range was running\. Run the range again",
+        "여러 날을 실행하는 동안 작업이 바뀌었어요. 다시 실행해 주세요.",
+    ),
+    (
+        r"Several days cannot be run: (.+) reads only changed rows, not the rows "
+        r"of a day\. Run the job once, or remove incremental",
+        "여러 날을 실행할 수 없어요. {0}은(는) 날짜의 행이 아니라 바뀐 행만 읽어요. "
+        "작업을 한 번만 실행하거나 incremental을 지워 주세요.",
+    ),
+    (
+        r"--from-start cannot be used with --resume\. A resumed run reads as it "
+        r"first did\. Run without --resume",
+        "--from-start는 --resume과 함께 쓸 수 없어요. 이어서 하는 실행은 처음 읽던 대로 "
+        "읽어요. --resume을 빼고 실행해 주세요.",
+    ),
+    (r"--from and --to are written together", "--from과 --to는 함께 써요."),
+    (r"--from cannot be used with (.+)", "--from은 {0}와 함께 쓸 수 없어요."),
     (
         r"run_date accepts days_ago and timezone",
         "run_date에는 days_ago와 timezone만 쓸 수 있어요.",
@@ -273,6 +338,18 @@ _SAFETY_KO = (
     (
         r"date_column needs a table\. In a query, use \$run_date",
         "date_column은 table과 함께 써요. query에서는 $run_date를 사용하세요.",
+    ),
+    (
+        r"Expected a moment with a time zone",
+        "시각에는 시간대가 있어야 해요.",
+    ),
+    (
+        r"Expected the beginnings of seven days",
+        "7일의 시작 시각이 필요해요.",
+    ),
+    (
+        r"Expected a day of the week",
+        "그 주 안의 날짜를 골라 주세요.",
     ),
     (
         r"Expected a column name for date_column",
@@ -379,7 +456,7 @@ _SAFETY_KO = (
         "{} 이름이 너무 길어요. 네임스페이스와 테이블 이름의 길이를 각각 UTF-8 255바이트 이하로 줄이세요.",
     ),
     (
-        r"Null key in (?:incoming|existing) column (.+) \(None\)\. Supply a value for every key",
+        r"Null key in (?:incoming|existing) column (.+?)(?: \(None\))?\. Supply a value for every key",
         "{} 열의 키가 비어 있어요. 모든 키에 값을 입력하세요.",
     ),
     (
@@ -442,6 +519,14 @@ _COUNTS = re.compile(
 )
 
 
+# Why a job which follows another did not run.
+SKIPPED = dict(
+    removed="skippedRemoved",
+    cancelled="skippedCancelled",
+    not_reached="skippedAfter",
+)
+
+
 def number(value):
     """Thousands separators for a computed number; every digit is kept."""
     if isinstance(value, str) and (
@@ -453,13 +538,76 @@ def number(value):
     return cell(value)
 
 
+def _new_columns(message, sentences, said):
+    """The refusals of ``new_columns: add``, which may follow a file's name."""
+    for key in ("newRenamed", "newAlike", "newText", "newRenamedKept",
+                "newAlikeKept", "newTextKept",
+                "newPartition", "newPartitionKept"):
+        pattern = re.escape(sentences[key])
+        pattern = re.sub(r"\\\{(\w+)\\\}", r"(?P<\1>.*?)", pattern)
+        found = re.fullmatch(r"(?P<_file>.+?: )??" + pattern, message, re.S)
+        if not found:
+            continue
+        names = found.groupdict()
+        file = names.pop("_file") or ""
+        for kind in ("Whole", "Decimal", "Bool", "Date", "Time", "Stamp"):
+            if names.get("kind") == sentences["newKind" + kind]:
+                names["kind"] = said["newKind" + kind]
+        if example := names.get("example"):
+            value = example.removeprefix(sentences["newExample"].format(value=""))
+            names["example"] = said["newExample"].format(value=value)
+        return file + said[key].format(**names)
+
+
+def _python_error(message, lang):
+    """An error in the user's own code. Its words stay as Python said them."""
+    # Said already, and then translated once more on its way to the screen.
+    if lang == "ko" and re.search(
+        r"\.py(?: \d+번째 줄)?에서 Python 오류: |\.py \d+번째 줄 문법 오류: ", message
+    ):
+        return message
+    found = re.fullmatch(
+        r"(?:(?:transform\.)?([\w-]+)(?: \(line \d+\))?: )?"
+        r"Python error in (.+?)(?: line (\d+))?: (.*)\. Inputs: (.*)",
+        message,
+        re.S,
+    )
+    if not found:
+        return None
+    step, file, line, what, inputs = found.groups()
+    t = strings(lang)
+    if what == "the code called exit()":
+        what = t["pyExit"]
+    given = re.sub(
+        r"(\S+) \((\d+) rows, (\d+) columns\)",
+        lambda m: t["pyInput"].format(name=m[1], rows=m[2], columns=m[3]),
+        inputs,
+    )
+    if lang == "ko":
+        place = f"{file} {line}번째 줄" if line else file
+    else:
+        place = f"{file} line {line}" if line else file
+    said = t["pyError"].format(place=place, what=what, inputs=given)
+    return f"{step}: {said}" if step else said
+
+
+def _names(value):
+    """A list of names as Python writes it, as the names alone."""
+    try:
+        found = ast.literal_eval(value)
+    except (SyntaxError, ValueError):
+        return value
+    return ", ".join(map(str, found)) if isinstance(found, list) else value
+
+
 def translate_error(message, lang, names=None):
     from .database import localized_failure
     from .run_date import ZONE_CHANGED
     from .privacy import diagnostic
 
     message = diagnostic(message)
-    if not message:
+    # A step which was stopped is said already: no advice about the data goes before it.
+    if not message or message == strings(lang)["runStoppedStep"]:
         return message
     message = _COUNTS.sub(lambda m: f"{int(m[0]):,}", message)
     if lang == "ko":
@@ -473,11 +621,16 @@ def translate_error(message, lang, names=None):
                     return f"{job}: {translation.format(*match.groups())}"
     if localized := localized_failure(message, lang):
         return localized
+    if said := _python_error(message, lang):
+        return said
+    from .calculation import errors
+
+    engine = errors()
     en = strings("en")
     sentences = raised("en")
     t = strings(lang)
     if match := re.fullmatch(
-        r"(Column|Group) (.+?): ((?:Schema error|SQL error|Error during planning)[\s\S]*)",
+        rf"(Column|Group) (.+?): ((?:{engine.wrapped})[\s\S]*)",
         message,
     ):
         where = t["stepAt" + match[1]].format(name=match[2])
@@ -497,11 +650,23 @@ def translate_error(message, lang, names=None):
         )
     if message == "Interrupted":
         return t["interruptedReason"]
+    if message == en["careTaken"]:
+        return t["careTaken"]
+    gone = re.escape(en["careRawGone"]).replace(r"\{table\}", "(.+?)")
+    if match := re.fullmatch(r"([\w.-]+: )??" + gone, message):
+        return (match[1] or "") + t["careRawGone"].format(table=match[2])
+    if said := _new_columns(message, en, t):
+        return said
     # A sentence added to another one.
     for added in ("rawAsItIs", "rawKeepsColumns"):
         if message.endswith(en[added]):
             first = message.removesuffix(en[added])
             return translate_error(first, lang, names) + t[added]
+    # What a send which failed had put into the folder already.
+    left = re.escape(sentences["changesJoinLeft"]).replace(r"\{files\}", "(.+)")
+    if match := re.fullmatch(r"([\s\S]+?) " + left, message):
+        first = translate_error(match[1], lang, names)
+        return f"{first} {t['changesJoinLeft'].format(files=match[2])}"
     if message in RESUME_REASONS:
         return t[RESUME_REASONS[message]]
     if message == ZONE_CHANGED:
@@ -537,24 +702,32 @@ def translate_error(message, lang, names=None):
         return t["memTotal"].format(total=f"{int(match[1]) / 1e9:,.2f} GB")
     pattern = r"Memory limit (\d+) bytes reached (outside a job )?at (.+)"
     if match := re.fullmatch(pattern, message):
-        step, _, tables = match[3].partition(". Already published ")
+        rest, advice = match[3], ""
+        for key in ("memBusy", "memRaiseRun", "memRaiseJob", "memRaiseShared"):
+            sentence = r"(.*)\. " + re.escape(en[key]).replace(r"\{size\}", r"(\d+GB)")
+            if found := re.fullmatch(sentence, rest):
+                rest = found[1]
+                advice = " " + t[key].format(size=found[2] if found.lastindex > 1 else "")
+        step, _, tables = rest.partition(". Already published ")
         said = t["memLimit"].format(
             limit=f"{int(match[1]) / 1e9:,.9f}".rstrip("0").rstrip(".") + " GB",
             step=step,
         )
         if match[2]:  # A search or an eval publishes nothing to speak of.
-            return said
+            return said + advice
         detail = (
             t["memPublished"].format(tables=tables) if tables else t["memUnpublished"]
         )
-        return said + " " + detail
+        return said + " " + detail + advice
     for key in ("csvWidth", "csvQuotes"):
         pattern = re.sub(r"{(\w+)}", r"(?P<\1>[0-9,]+)", en[key].replace(".", r"\."))
         if match := re.fullmatch(pattern, message):
             return t[key].format(**match.groupdict())
-    for pattern, key in _DIAGNOSTICS:
+    for pattern, key in (*engine.diagnostics, *_DIAGNOSTICS):
         if match := re.fullmatch(pattern, message):
             values = match.groupdict()
+            if key in ("extraColumns", "restoreColumns", "sourceDiff"):
+                values = {name: _names(value) for name, value in values.items()}
             if key == "availableKey" and values["source"] in ("incoming", "existing"):
                 values["source"] = t[
                     "table" if values["source"] == "existing" else "incoming"
@@ -606,7 +779,9 @@ def translate_error(message, lang, names=None):
             else re.escape(v)
             for i, v in enumerate(parts)
         )
-        if match := re.fullmatch(pattern, message):
+        # Excel puts line breaks into the names of columns.
+        flags = re.S if key in ("headerMissing", "headerNone") else 0
+        if match := re.fullmatch(pattern, message, flags):
             found.append((len("".join(parts[::2])), key, match, hint))
     if found:
         _, key, match, hint = max(found, key=lambda item: item[0])
@@ -635,7 +810,7 @@ def translate_error(message, lang, names=None):
         return message
     if "No such file" in message or "FileNotFound" in message:
         return t["badFile"] + " · " + message
-    if "SQL" in message or "DataFusion" in message:
+    if "SQL" in message or engine.name in message:
         return t["badSQL"] + " · " + message
     return t["badData"] + " · " + message
 
@@ -833,6 +1008,58 @@ def show_eval(data, t):
             said(f"{expected} · {moved}", "    ")
 
 
+def new_column_lines(step, t):
+    """What a preview says of the columns ``new_columns: add`` will change."""
+    words = dict(
+        int="typeInt", long="typeLong", float="typeDecimal", double="typeDecimal",
+        string="typeText", date="typeDate", timestamp="typeTime",
+        timestamptz="typeTime", boolean="typeBool",
+    )
+
+    def said(kind):
+        return t[words[kind]] if kind in words else kind
+
+    lines = []
+    if added := step.get("new_columns"):
+        columns = ", ".join(f"{c['name']} ({said(c['type'])})" for c in added)
+        line = t["ncNew" if len(added) == 1 else "ncNewMany"].format(columns=columns)
+        if rows := step.get("empty_rows"):
+            key = "ncEarlierOne" if rows == 1 else "ncEarlier"
+            line += "; " + t[key].format(rows=f"{rows:,}")
+        lines.append(line)
+    for c in step.get("widened_columns", ()) if "new_table" in step else ():
+        lines.append(
+            t["ncWidened"].format(
+                column=c["column"], before=said(c["before"]), after=said(c["after"])
+            )
+        )
+    if (empty := step.get("empty_columns")) and "new_table" in step:
+        lines.append(t["emptyColumnsAhead"].format(columns=", ".join(empty)))
+    return lines
+
+
+def with_subject(name, lang):
+    """A name as the subject of a sentence: Korean marks it by its last sound."""
+    if lang != "ko":
+        return name
+    last = name[-1:]
+    if "가" <= last <= "힣":
+        return name + ("이" if (ord(last) - ord("가")) % 28 else "가")
+    return name + "이(가)"
+
+
+def stopped_said(run, lang):
+    """What is said of a run which somebody stopped."""
+    t = strings(lang)
+    if tables := run.get("stopped_loaded"):
+        return t["runStoppedAfter"].format(tables=", ".join(tables))
+    return t["runStoppedNone"]
+
+
+def held_because(name, lang):
+    return strings(lang)["heldBecause"].format(job=with_subject(name, lang))
+
+
 def display(data, cmd, lang):
     t = strings(lang)
 
@@ -908,6 +1135,8 @@ def display(data, cmd, lang):
         print(t["deleteDone"].format(job=data))
         return
     if cmd == "list":
+        # Only where some job has a record, so that else nothing changes.
+        numbered = any("version" in j for j in data)
         print(
             t["jobId"],
             t["jobName"],
@@ -917,14 +1146,18 @@ def display(data, cmd, lang):
             t["nextJobs"],
             t["memoryPeak"],
             t["fileStatus"],
+            *([t["versionColumn"]] if numbered else []),
             sep="\t",
         )
         for j in data:
             r = j["last"] or {}
+            state = label(r.get("status", "never"))
+            if blocked := r.get("blocked_by"):
+                state += " (" + held_because(blocked["name"], lang) + ")"
             print(
                 j["id"],
                 j["name"],
-                label(r.get("status", "never")),
+                state,
                 format_time(r.get("started"), lang),
                 f"{r['duration']:,.3f}" + t["sec"] if "duration" in r else "—",
                 ", ".join(j["next"]),
@@ -932,6 +1165,7 @@ def display(data, cmd, lang):
                 if (r.get("memory") or {}).get("peak_bytes") is not None
                 else "",
                 t["changed"] if j["changed"] else "",
+                *([f"v{j['version']}" if "version" in j else ""] if numbered else []),
                 sep="\t",
             )
         return
@@ -958,11 +1192,22 @@ def display(data, cmd, lang):
             else:
                 print(
                     r["run_id"],
-                    label(r["status"]),
+                    t["runStopped"] if r.get("stopped") else label(r["status"]),
                     format_time(r["started"], lang),
                     f"{r['duration']:,.3f}" + t["sec"],
                     memory_summary(r),
-                    *([t["interruptedReason"]] if r.get("interrupted") else []),
+                    *(
+                        [stopped_said(r, lang)]
+                        if r.get("stopped")
+                        else [t["interruptedReason"]]
+                        if r.get("interrupted")
+                        else []
+                    ),
+                    *(
+                        [held_because(r["blocked_by"]["name"], lang)]
+                        if r.get("blocked_by")
+                        else []
+                    ),
                     *([t["runDate"] + " " + r["run_date"]] if r.get("run_date") else []),
                     *unconfirmed(r),
                     *(
@@ -972,6 +1217,23 @@ def display(data, cmd, lang):
                     ),
                     sep="\t",
                 )
+                # What happened before the run went on, the newest first.
+                for a in reversed(r.get("attempts", [])):
+                    said = (
+                        held_because(a["name"], lang)
+                        if a["status"] == "not_run"
+                        else " · ".join(
+                            filter(
+                                None,
+                                [
+                                    label(a["status"]),
+                                    a.get("error")
+                                    and translate_error(a["error"], lang),
+                                ],
+                            )
+                        )
+                    )
+                    print("", "", format_time(a["started"], lang), said, sep="\t")
         return
     from .comparison_view import blocks, display_types
 
@@ -1134,10 +1396,26 @@ def display(data, cmd, lang):
                     ),
                     f"{a[key]:,}",
                 )
+        # The run itself says it on stderr. A record of it says it here.
+        if cmd == "logs" and a.get("unused_date"):
+            emit("⚠", t["unusedDate"].format(date=a["unused_date"]))
+        for note in a.get("python_notes", ()):
+            emit(translate_error(note, lang))
+        if a.get("unreadable_ignored"):
+            emit("⚠", t["unreadableIgnored"])
+        if name := a.get("wrapped_list"):
+            quoted = name if re.fullmatch("[a-z_][a-z_0-9]*", name) else (
+                '"' + name.replace('"', '""') + '"'
+            )
+            query = f"SELECT unnest({quoted}) AS item FROM {k}"
+            emit("⚠", t["wrappedList"].format(field=name, query=query))
         for original, alias in a.get("renamed", {}).items():
             emit(t["renamedColumns"], original, "→", alias)
         for w in warnings:
             kind = w["kind"]
+            if kind == "emptied":
+                emit("⚠", t[kind].format(**w))
+                continue
             parts = [label(kind)]
             if kind == "dropped":
                 parts[0] += f" · {a['dropped']:,}"
@@ -1199,6 +1477,8 @@ def display(data, cmd, lang):
                     [[f"{s[f]:,}" for f, _ in metrics]],
                     range(len(metrics)),
                 )
+            for line in new_column_lines(s, t):
+                emit(line)
             if (differences := s.get("differences")) and not s.get(
                 "comparison", {}
             ).get("schema"):
@@ -1262,8 +1542,7 @@ def display(data, cmd, lang):
         if not failed_preview and s.get("error") and "locations" not in data:
             emit(translate_error(s["error"], lang))
     for job, reason in data.get("skipped_downstream", {}).items():
-        key = "skippedRemoved" if reason == "removed" else "skippedParents"
-        emit(t[key].format(job=job))
+        emit(t[SKIPPED.get(reason, "skippedParents")].format(job=job))
     for job, result in data.get("downstream", {}).items():
         emit(job)
         display(result, cmd, lang)

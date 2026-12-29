@@ -1,12 +1,12 @@
 // How the preview window says what it knows of a step.
-import { condWords, joinedWords, tidyWords, warningText } from "../canvas/words.ts";
+import { condWords, fileNotes, joinedWords, tidyWords, warningText } from "../canvas/words.ts";
 import { frameCheck, ruleLabel } from "../core/checks.ts";
 import { unwired } from "../core/graph.ts";
 import { fill, t } from "../core/i18n.ts";
 import { numRows } from "../core/outcome.ts";
 import { loadWords } from "../core/session.ts";
 import { state } from "../core/store.ts";
-import { num } from "../core/values.ts";
+import { num, typeName } from "../core/values.ts";
 import type { Step } from "../core/types.ts";
 import { flow, groups, HEAD, type FlowStep, stepOf } from "./state.ts";
 
@@ -94,6 +94,7 @@ export function describe(key: string): string {
     case "db": return [values[0], values[1] || values[2]].filter(Boolean).join(" · ");
     case "filt": return values[0] ? fill(t("flowDoesFilter"), { condition: condWords(values[0]) }) : "";
     case "cols": return tidyWords(n as any);
+    case "py": return values[0];
     case "union": return fill(t("flowDoesUnion"), { names: inputs.join(", ") });
     case "join": {
       const pairs = joinedWords(n.pairs ?? [[values[1], values[1]]]);
@@ -131,6 +132,19 @@ export function left(key: string): string {
   return (first ? first.message || fill(t("emptyField"), { field: first.label }) : bad?.message) || t("requiredValue");
 }
 
+/** What the load will change in the columns of an existing table, in one sentence. */
+export function columnNews(step: FlowStep): string {
+  const added = step.new_columns || [], widened = step.widened_columns || [], empty = step.empty_columns || [];
+  const rows = step.empty_rows;
+  const said = [
+    added.length ? fill(t(added.length === 1 ? "ncNew" : "ncNewMany"), { columns: added.map((c) => `${c.name} (${typeName(c.type)})`).join(", ") }) : "",
+    rows ? fill(t(rows === 1 ? "ncEarlierOne" : "ncEarlier"), { rows: num(rows) }) : "",
+    ...widened.map((c) => fill(t("ncWidened"), { column: c.column, before: typeName(c.before), after: typeName(c.after) })),
+    empty.length ? fill(t("emptyColumnsAhead"), { columns: empty.join(", ") }) : "",
+  ].filter(Boolean);
+  return said.length ? said.join(". ") + "." : "";
+}
+
 /** One thing to look at before a run, and where it is seen. */
 export interface Alert { text: string; tone: "bad" | "caution"; step?: string; view?: string }
 
@@ -157,8 +171,11 @@ export function alerts(): Alert[] {
         tone: "caution", step: key, view: views.find((v) => v.startsWith("unmatched")),
       });
     }
+    const news = n.t === "load" && step.state === "ok" ? columnNews(step) : "";
+    if (news) caution.push({ text: `${name} · ${news}`, tone: "caution", step: key });
     for (const w of a.warnings || [])
       if (!["dropped", "multiplied"].includes(w.kind)) caution.push({ text: `${name} · ${warningText(a, w)}`, tone: "caution", step: key });
+    for (const note of fileNotes(a, key)) caution.push({ text: `${name} · ${note}`, tone: "caution", step: key });
     if (step.comparison?.warning && step.state === "ok") caution.push({ text: `${name} · ${step.comparison.warning}`, tone: "caution", step: key });
     if (step.repeated) caution.push({ text: `${name} · ${t("previewRepeated")}`, tone: "caution", step: key });
     const lost = step.documents?.unreadable || step.unreadable?.length;

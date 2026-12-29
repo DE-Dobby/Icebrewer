@@ -1,0 +1,19 @@
+#line[hidden] { display: none; }
+#line:not([hidden]) { display: flex; }
+#line { position: relative; flex-wrap: wrap; gap: 6px 11px; align-items: center; padding: 8px 18px;
+  background: #2b2420; color: white; font-size: 14px; }
+#line b { font-weight: 600; }
+#line .mark { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font: 600 12.5px/1 inherit; font-style: normal; }
+#line.waits .mark { background: #f6e3bd; color: #5a3b00; }
+#line.runs .mark { border: 3px solid #6b574d; border-top-color: #ff9a66; animation: lineTurning 1.1s linear infinite; }
+#line .said { min-width: 0; overflow-wrap: anywhere; }
+#line .kept { color: #f6e3bd; font-size: 13px; }
+#line .acts { margin-left: auto; display: flex; gap: 6px; }
+#line .bt { background: none; border: 1px solid #8a776c; color: white; border-radius: 8px; padding: 4px 13px; }
+#line .bt:hover { background: #41362f; }
+#line :focus-visible { outline: 2px solid #ffb68f; outline-offset: 2px; }
+#line .done { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: #54463f; }
+#line .done i { display: block; height: 100%; background: #ff8648; }
+@keyframes lineTurning { to { transform: rotate(360deg); } }
+@media (max-width: 580px) { #line { padding: 8px 12px; } #line .said { flex: 1; } #line .acts { margin-left: 33px; width: 100%; } }
+@media (prefers-reduced-motion: reduce) { #line .mark { animation: none !important; } }

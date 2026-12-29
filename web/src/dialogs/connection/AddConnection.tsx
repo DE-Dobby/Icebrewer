@@ -139,7 +139,7 @@ function Form({ onSelect, onCancel }: Props) {
   const shown = (k: Field) =>
     databaseFields.includes(k) && (layout.manual || (k !== "port" && !at[k] && !!at.address));
   const text = (k: Field, more: React.InputHTMLAttributes<HTMLInputElement> = {}) => (
-    <input id={k} value={v[k]} required={databaseFields.includes(k) && k !== "port"} onInput={(e) => change({ [k]: e.currentTarget.value })} {...more} />
+    <input id={k} value={v[k]} required={shown(k) && k !== "port"} onInput={(e) => change({ [k]: e.currentTarget.value })} {...more} />
   );
   const labels: Record<Field, React.ReactNode> = {
     host: t("fieldhost"), port: t("fieldport"), user: <span id="userLabel">{t("fielduser")}</span>,

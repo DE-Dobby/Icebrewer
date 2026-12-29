@@ -1,8 +1,9 @@
 // Requests of the editor: replies keyed by names of the user, the sentences for
 // a silent server and for engine errors, and a read which has to wait its turn.
 import { fill, t } from "./i18n.ts";
-import { state } from "./store.ts";
-import { parseData } from "./values.ts";
+import { reach } from "./graph.ts";
+import { state, untilUsed } from "./store.ts";
+import { headers, parseAnswer } from "../api/client.ts";
 
 // Engine errors name steps by key and line, and the duplicate-key one shows SQL.
 // The screen says the same in its own words. duplicated: message -> key columns.
@@ -29,31 +30,46 @@ export function screenError(text: any): any {
 export const repeatedKey = (text: unknown) => [...duplicated].find(([said]) => String(text ?? "").includes(said))?.[1];
 
 // The browser's own "Failed to fetch" says neither what happened nor what helps.
-// The next request sent after the lost one which gets through takes the sentence
-// away. An answer to an earlier request says nothing about the server since.
-// Two losses hold it longer. A Save or Run which was lost did not happen, so only
-// an answer to something else the reader asks for takes it. A read which a button
-// waited for takes a press made after it: a check which runs by itself must not
-// hide that nothing was done.
+// A request which the page sent by itself and lost is made good by the next one
+// sent after it which gets through; an answer to an earlier request says nothing
+// about the server since. What a person asked for and lost is never taken back by
+// what the page asks by itself. A Save, a Run or another change did not happen, so
+// only an answer to something else the person has done takes the sentence away. A
+// read which a press waited for takes a press made after it. And while no job is
+// open the page holds nothing: the sentence stays until an open is answered.
 export const silent = {
   show: (_sentence: string) => {},
   clear: (_sentence: string) => {},
   shows: (_sentence: string) => true,
   unsaved: () => false,
-  asked: (_options?: RequestInit) => false,
-  waited: () => false,
+  asked: (_route: string, _body: unknown) => false,
+  waited: (_route: string, _body: unknown) => false,
   presses: () => 0,
   leaving: () => false,
 };
 /** Sent by the editor itself, also while a run is on: never what was asked. */
-const checks = ["progress", "busy"];
+const checks = ["progress", "busy", "night"];
+// The requests of a person are named here: that one is on its way says nothing
+// about the others which are sent meanwhile, such as the reads of a panel.
+const changes = ["save", "run", "rollback", "line", "retry_stop", "restore", "range_start", "range_stop", "memory"];
+/** Whether this request changes something because a person said so. */
+export function changing(route: string, body: any) {
+  if (route === "python") return body?.op === "save" || body?.op === "enable";
+  if (route === "connections") return !!body?.action && body.action !== "list";
+  if (route === "budget") return !!Object.keys(body ?? {}).length;
+  return changes.includes(route);
+}
+/** Whether a person waits to see what this request reads. */
+export const seeking = (route: string, body: any) =>
+  ["export", "search", "answer", "flow"].includes(route) || (route === "python" && body?.op === "try");
 let said = "", sent = 0, lost = 0;
-/** "failed" for a lost action, or the presses there were when a button lost its read. */
-let held: "failed" | number | null = null;
+/** "failed" for a lost action, "open" for a job which is not open yet, or the
+ * presses there were when a button lost its read. */
+let held: "failed" | "open" | number | null = null;
 export async function request(route: string, body: unknown, options: RequestInit = {}) {
-  const init: RequestInit = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), ...options };
+  const init: RequestInit = { method: "POST", headers: headers(), body: JSON.stringify(body), ...options };
   const number = ++sent, presses = silent.presses(), own = checks.includes(route);
-  const asked = !own && silent.asked(init), waited = !own && silent.waited();
+  const asked = !own && silent.asked(route, body), waited = !own && silent.waited(route, body);
   let response: Response;
   try {
     response = await fetch("/" + route, init);
@@ -63,7 +79,8 @@ export async function request(route: string, body: unknown, options: RequestInit
     // A hold ends with its sentence: something else may have been said since.
     if (!said || !silent.shows(said)) held = null;
     if (asked) held = "failed";
-    else if (held !== "failed") {
+    else if (route === "open" && !state.revision) held = "open";
+    else if (held !== "failed" && held !== "open") {
       if (waited) held = silent.presses();
       else if (held !== null && held !== silent.presses()) held = null;
     }
@@ -72,7 +89,8 @@ export async function request(route: string, body: unknown, options: RequestInit
     silent.show(sentence);
     throw new TypeError(sentence);
   }
-  if (said && number > lost && (asked || held === null || (held !== "failed" && presses > held))) {
+  const takes = held === "open" ? route === "open" : asked || held === null || (held !== "failed" && presses > held);
+  if (said && number > lost && takes) {
     silent.clear(said);
     said = "";
     held = null;
@@ -81,7 +99,7 @@ export async function request(route: string, body: unknown, options: RequestInit
 }
 
 export async function readData<T = any>(response: Response): Promise<T> {
-  const data = parseData<any>(await response.text());
+  const data = parseAnswer<any>(await response.text());
   for (const part of [data, ...Object.values<any>(data?.results || {})])
     for (const key of ["error", "short_error"])
       if (typeof part?.[key] === "string") part[key] = screenError(part[key]);
@@ -104,9 +122,27 @@ if (typeof addEventListener === "function") addEventListener("focus", () => step
 // A run has the memory first. A read which has to wait for it answers with a
 // sentence, which every editor shows like a failed read and asks again.
 let waiting: ReturnType<typeof setInterval> | undefined;
+/** Whether this read for the chosen step goes to a database, S3 or the server
+ * which keeps the tables. */
+export function reachesOut(route: string) {
+  const tables = ["tables", "table", "vector_table"].includes(route);
+  const preview = route === "step" || route === "step_input";
+  const source = ["incoming", "schema", "incremental", "part-files", "outline", "page-image", "read-parts"].includes(route);
+  if (!(tables || preview || source) || state.sel === null) return false;
+  if (state.remoteCatalog) return true;
+  if (tables) return false;
+  return Object.keys(state.N).some((k) => {
+    const n = state.N[k];
+    if (k !== state.sel && !reach(state.E, k, state.sel!)) return false;
+    // A preview which would read a database is put off by the program itself.
+    return (n.t === "db" && !preview) || (n.t === "file" && /^(s3|https?):/i.test(n.c[0][1].trim()));
+  });
+}
+
 export async function editorRead<T = any>(route: string, body: unknown): Promise<T> {
   // Requests that carry steps carry the run date rule with them.
   if ((body as any)?.steps) body = { run_date: state.runDate, ...(body as object) };
+  if (state.looking && reachesOut(route)) await untilUsed();
   const data = await read(route, body);
   if (!data?.busy) return data;
   waiting ??= setInterval(async () => {

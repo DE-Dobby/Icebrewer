@@ -41,7 +41,6 @@ DEDUPE = "    from: orders\n    dedupe: order_id\n"
 
 def settings(page, key="step"):
     page.locator(f".n[data-k={key}]").click()
-    page.click('[data-b="cfg"]')
     page.locator("#summaryStep .sfHead").first.wait_for()
 
 
@@ -300,7 +299,6 @@ def test_large_input_waits_for_count(tmp_path, browser, lang):  # noqa: F811
     project(tmp_path, DEDUPE, rows)
     with editor(tmp_path, browser, lang) as page:
         page.locator(".n[data-k=step]").click()
-        page.click('[data-b="cfg"]')
         count = page.locator("#stepEffect button")
         count.wait_for(timeout=20000)
         assert count.inner_text() == t["summaryCountNow"]

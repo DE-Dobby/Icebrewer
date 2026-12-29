@@ -6,6 +6,7 @@ import json
 import pyarrow as pa
 
 from . import (
+    care_keep,
     database,
     files,
     memory,
@@ -15,8 +16,10 @@ from . import (
     storage,
     table_step,
 )
+from .i18n import strings
 
 DAY = "icebrewer.run-date"
+COLUMNS = "icebrewer.raw-columns"
 
 
 def binding(key, step, root):
@@ -37,6 +40,13 @@ def binding(key, step, root):
 def owner_settings(step, root):
     """Write normalized ownership and recognize pre-normalization marks."""
     clean = {k: v for k, v in step.items() if k not in ("overwrite_raw", "read")}
+    if files.listed(clean):
+        # Another header is no other source: the raw table goes on.
+        names = clean.pop("header")
+        yield from owner_settings(clean, root)
+        yield from owner_settings(dict(clean, header=True), root)
+        yield dict(clean, header=names)
+        return
     if step["type"] != "database":
         dated = run_date.PATH.search(step["path"])
         place = None if dated else files.request_path(root, step["path"])
@@ -56,6 +66,27 @@ def owners(key, step, root):
         yield (
             binding(key, settings, root) + ":" + source_schema.identity(settings, root)
         )
+
+
+def as_collected(step, snapshot, table):
+    """The raw copy without what only earlier files had.
+
+    A run without only_new writes the raw table anew, but the table keeps every
+    column which it had. The snapshot names those which its files have.
+    """
+    if not files.listed(step) or step.get("only_new"):
+        return table
+    if not (names := (snapshot.summary or {}).get(COLUMNS)):
+        return table
+    names = json.loads(names)
+    return table.select([c for c in table.column_names if c in names])
+
+
+def has_header(step, table, refusal):
+    """Refuse a raw copy which was read with another header and lacks its names."""
+    if not {*(files.listed(step) or ())} <= {*table.column_names}:
+        raise ValueError(refusal)
+    return table
 
 
 def collect(
@@ -80,6 +111,8 @@ def collect(
     load = dict(
         table=name, mode="append" if append else "overwrite", _owner=owner, _job=job
     )
+    if files.listed(step):
+        load["_grows"] = True
     table = cat.load_table(name) if cat and cat.table_exists(name) else None
     current = table.current_snapshot() if table else None
     marker = (
@@ -97,16 +130,27 @@ def collect(
     ):
         raise ValueError(conflict)
     load["_base"] = table
+    if step.get("_adds_columns"):
+        load["new_columns"] = "add"
 
     def saved(pin, status, incoming):
         record.update(raw=name, raw_status=status, raw_rows=incoming, snapshot=pin)
         with storage.reading(name, table):
-            return memory.scan(snapshots.scan(table, pin, limit=sample))
+            value = memory.scan(snapshots.scan(table, pin, limit=sample))
+        value = as_collected(step, table.snapshot_by_id(pin), value)
+        return has_header(step, value, conflict)
 
     if run_id and current and (snap := files.run_snapshot(table, run_id, job)):
         if snap.summary.get("icebrewer.raw") not in owners(key, step, root):
             raise ValueError(conflict)
         return saved(snap.snapshot_id, "rawUsed", 0)
+    if (
+        run_id
+        and table
+        and care_keep.expired_run(table.properties, run_id, job)
+    ):
+        # The rows this run saved are no more a snapshot of their own.
+        raise ValueError(strings("en")["careRawGone"].format(table=name))
     if append:
         inventories = {}
         selection, pending, _ = files.select(
@@ -140,9 +184,14 @@ def collect(
         if journal:
             journal.pin(key, lost="unrecorded")
     count = len(incoming)
-    if current and (found := table_step.missing_columns(step, incoming, table)):
+    found = files.noted(step, incoming)
+    if current:
+        found += table_step.missing_columns(step, incoming, table)
+    if found:
         record["notes"] = found
     before = table.scan().count() if append and current else 0
+    if current and not append and not run_id and not count and sample is None:
+        record.setdefault("notes", []).extend(table_step.emptied(load, table))
 
     def check(full, planning):
         for watch in step.get("_watches", ()):
@@ -159,21 +208,47 @@ def collect(
         if before:
             with storage.reading(name, table):
                 previous = memory.scan(table.scan(limit=sample))
-            added = load.get("_shaped", incoming).cast(previous.schema)
-            return pa.concat_tables([previous, added]).slice(
-                0, sample
-            )
+            added = load.get("_shaped", incoming)
+            if "new_columns" in load:
+                # By name, with the columns either of them lacks left empty.
+                return pa.concat_tables(
+                    [previous, added], promote_options="permissive"
+                ).slice(0, sample)
+            if not files.listed(step):
+                added = added.cast(previous.schema)
+            else:
+                for i, field in enumerate(added.schema):
+                    if field.name in previous.column_names:
+                        same = previous.schema.field(field.name)
+                        column = added.column(i).cast(same.type)
+                        added = added.set_column(i, same, column)
+            return pa.concat_tables(
+                [previous, added], promote_options="default"
+            ).slice(0, sample)
         return incoming
 
     report = {}
     if run_date.depends(step) and not append:
         # Which day the saved table holds, for --transform-only.
         load["_day"] = run_date.current().date.isoformat()
+    if files.listed(step) and not append:
+        load["_columns"] = json.dumps(incoming.column_names)
     load["_hashes"] = set(step.get("_digests", {}).values())
-    storage.load(cat, load, incoming, run_id, {}, check, report=report)
-    record.update(
-        raw=name, raw_status="rawSaved", raw_rows=count, snapshot=report["snapshot"]
+
+    def landed():
+        record.update(
+            raw=name,
+            raw_status="rawSaved",
+            raw_rows=count,
+            snapshot=report["snapshot"],
+        )
+
+    storage.load(
+        cat, load, incoming, run_id, {}, check, report=report, landed=landed
     )
+    kept = ("emptied", "newColumns", "addedColumns", "widenedColumns", "emptyColumns")
+    if gone := [w for w in report.get("notes", ()) if w["kind"] in kept]:
+        record.setdefault("notes", []).extend(gone)
     del incoming
     table = cat.load_table(name)
     return saved(report["snapshot"], "rawSaved", count)
@@ -187,11 +262,12 @@ def saved_copy(cat, step, record, key, root):
     if not current:
         raise ValueError(f"Missing raw table {name}. Run the full job first.")
     marker = (current.summary or {}).get("icebrewer.raw", "")
+    conflict = f"{name} belongs to another source. Run the full job first."
     if not any(
         marker.partition(":")[0] == binding(key, v, root)
         for v in owner_settings(step, root)
     ):
-        raise ValueError(f"{name} belongs to another source. Run the full job first.")
+        raise ValueError(conflict)
     if run_date.depends(step) and not step.get("only_new"):
         saved = (current.summary or {}).get(DAY)
         wanted = run_date.current().date.isoformat()
@@ -203,4 +279,5 @@ def saved_copy(cat, step, record, key, root):
         raw=name, raw_status="rawUsed", snapshot=current.snapshot_id, raw_rows=0
     )
     with storage.reading(name, table):
-        return memory.scan(snapshots.scan(table, current.snapshot_id))
+        value = memory.scan(snapshots.scan(table, current.snapshot_id))
+    return has_header(step, as_collected(step, current, value), conflict)

@@ -5,9 +5,10 @@ import subprocess
 import sys
 
 import pytest
+from history_core import history
 
 from icebrewer import i18n, storage
-from editor_core import add_step, card, command, open_step
+from editor_core import add_step, card, open_step
 from editor_panels import open_search
 from test_editor_answer import ask
 from test_editor_kept import STAND_IN
@@ -195,7 +196,6 @@ def test_table_read(tmp_path, browser):  # noqa: F811
         catalog.create_table(name, pa.schema(columns))
     with editor(tmp_path, browser, "en") as page:
         page.locator("#cv .n").last.click()
-        page.click('#ins [data-b="cfg"]')
         held = Held(page, "**/table", lambda body: body["name"] == "qa.old")
 
         def choose(name):
@@ -221,7 +221,6 @@ def test_check_results(tmp_path, browser):  # noqa: F811
     with editor(tmp_path, browser, "en") as page:
         held = Held(page, "**/step", lambda body: body["want"] == "rules")
         page.locator("#cv .n[data-k^=verify]").click()
-        page.click('#ins [data-b="cfg"]')
         held.wait()
         line = page.locator('.checksRule[data-kind="min_rows"]')
         line.locator(".checksHead button").first.click()
@@ -326,7 +325,6 @@ def test_tried_search_for_another_setting(tmp_path, browser):  # noqa: F811
     with editor(tmp_path, browser, "en") as page:
         page.route("**/eval", answer)
         page.locator("#cv .n[data-k^=verify]").click()
-        page.click('#ins [data-b="cfg"]')
         page.locator('.checksRule[data-kind="search"] .checksHead button').first.click()
         page.locator('[data-f="checks:trySearch"]').click()
         page.locator('[data-f="checks:top"]').select_option("5")
@@ -360,21 +358,22 @@ def test_pieces_are_read_again_after_another_window(tmp_path, browser):  # noqa:
         pieces.nth(1).wait_for(timeout=10000)
 
 
-def test_a_late_past_run_leaves_a_reopened_history_alone(tmp_path, browser):  # noqa: F811
+def test_a_late_past_run_leaves_the_list_alone(tmp_path, browser):  # noqa: F811
     project(tmp_path, "{from: orders, filter: amount > 0}")
     with editor(tmp_path, browser, "en") as page:
         with page.expect_response("**/run"):
             page.click("#go")
         page.locator("#go:enabled").wait_for()
-        held = Held(page, "**/past")
-        command(page, "#more", "logs")
-        page.locator("#logbody [data-index]").first.click()
+        history(page)
+        held = Held(page, "**/history_run")
+        page.locator("#runs tbody th a").first.click()
         held.wait()
-        page.click("#closeLog")
-        command(page, "#more", "logs")
+        page.go_back()
+        page.locator("#runs tbody tr").first.wait_for()
         held.release()
-        assert page.locator("#logbody [data-index]").count() == 1
-        assert page.locator("#logbody table").count() == 0
+        page.wait_for_timeout(500)
+        assert page.locator("#runs tbody tr").count() == 1
+        assert page.locator("#runView").count() == 0
 
 
 def serve_panel(tmp_path, page):
@@ -382,7 +381,6 @@ def serve_panel(tmp_path, page):
         page.click("#go")
     page.locator("#go:enabled").wait_for()
     page.locator("#cv .n.sv").click()
-    page.locator('#ins [data-b="cfg"]').click()
     page.locator("#tsStatus .tsOk").wait_for()
 
 
@@ -405,7 +403,6 @@ def test_a_load_reads_its_columns_again_after_a_run(tmp_path, browser):  # noqa:
         # This run fails at the table, and the page then offers Restart in place of Run.
         page.locator("#go:enabled").wait_for(state="attached")
         page.locator("#cv .n.sv").click()
-        page.locator('#ins [data-b="cfg"]').click()
         page.locator("#tsStatus .tsWarn").first.wait_for(timeout=10000)
 
 
@@ -867,8 +864,9 @@ def test_a_count_asked_for_shows_after_the_tab_was_left(tmp_path, browser):  # n
         held = Held(page, "**/step_input", lambda body: body.get("load"))
         button.click()
         held.wait()
-        page.click('#ins [data-b="main"]')
-        page.click('#ins [data-b="cfg"]')
+        # Another step and back draws the panel anew.
+        open_step(page, "orders")
+        open_step(page, "step")
         # The panel drawn again has been told that the input is large.
         button.wait_for()
         held.release()
@@ -958,7 +956,6 @@ def test_tables_read_before_a_run_are_read_again(tmp_path, browser, lang):  # no
     with editor(tmp_path, browser, lang) as page:
         held = Held(page, "**/tables")
         page.locator("#cv .n.sv").click()
-        page.locator('#ins [data-b="cfg"]').click()
         held.wait()
         old = held.route.fetch()
         with page.expect_response("**/run"):
@@ -966,7 +963,6 @@ def test_tables_read_before_a_run_are_read_again(tmp_path, browser, lang):  # no
         page.locator("#go:enabled").wait_for()
         page.locator("#cv .n").first.click()
         page.locator("#cv .n.sv").click()
-        page.locator('#ins [data-b="cfg"]').click()
         answer_with(page, held, response=old)
         page.locator("#tsStatus .tsOk").wait_for(timeout=5000)
 
@@ -1032,7 +1028,6 @@ def test_a_late_failed_read_keeps_the_csv_column_names(tmp_path, browser, lang):
     project(tmp_path, "", source="orders")
     with editor(tmp_path, browser, lang) as page:
         card(page, "orders").click()
-        page.click('#ins [data-b="cfg"]')
         summary = page.locator("#csvTypes summary")
         summary.wait_for()
         held = Held(page, "**/schema")
@@ -1055,7 +1050,6 @@ def test_a_list_dropped_for_a_run_is_asked_again_under_an_open_panel(
     with editor(tmp_path, browser, lang) as page:
         held = Held(page, "**/tables")
         page.locator("#cv .n.sv").click()
-        page.locator('#ins [data-b="cfg"]').click()
         held.wait()
         old = held.route.fetch()
         # A run from the command line arrives while the settings stay open.
@@ -1091,7 +1085,6 @@ def test_a_table_which_has_gone_is_not_known_from_before_the_run(
         page.route("**/tables", lambda r: r.fulfill(json=listed))
         page.route("**/table", one)
         page.locator("#cv .n.sv").click()
-        page.locator('#ins [data-b="cfg"]').click()
         page.locator("#tsStatus .tsOk").wait_for()
         # A run from the command line ends, and someone else drops the table.
         gone[0] = True

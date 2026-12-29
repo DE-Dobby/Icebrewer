@@ -50,7 +50,7 @@ def run(page):
 
 def finish(page):
     page.click("#stepFinish")
-    page.locator("#stepBar").wait_for(state="detached")
+    page.locator("#stepBar").wait_for(state="hidden")
 
 
 def middle(box):
@@ -251,10 +251,15 @@ def test_a_short_line_is_chosen_at_its_middle(tmp_path, browser, lang):
         "orders.csv, check: {not_null: [id]}}", "orders.csv}"))
     with editor(tmp_path, browser, lang) as page:
         for index in range(2):
-            page.mouse.click(*on_line(page, index))
+            # The buttons of the line show before the press, as under a hand:
+            # none of them may stand where the line was pointed at.
+            page.mouse.move(*on_line(page, index))
+            page.locator("#sv .tools.over").wait_for()
+            page.mouse.down()
+            page.mouse.up()
             assert not page.locator(".mn").count()
             top = page.locator("#sv .e.on").last
-            assert top.evaluate("e => getComputedStyle(e).stroke") == "rgb(226, 74, 11)"
+            assert top.evaluate("e => getComputedStyle(e).stroke") == "rgb(217, 72, 15)"
             assert page.locator("#ins #del").inner_text() == t["disconnect"]
             page.keyboard.press("Escape")
             assert not page.locator("#sv .e.on").count()
@@ -273,7 +278,7 @@ def test_a_short_line_is_chosen_at_its_middle(tmp_path, browser, lang):
         # An empty place lets go of the line.
         page.mouse.click(*on_line(page, 0))
         box = page.locator("#vw").bounding_box()
-        page.mouse.click(box["x"] + box["width"] - 100, box["y"] + 30)
+        page.mouse.click(box["x"] + box["width"] - 100, box["y"] + box["height"] * 0.75)
         assert not page.locator("#sv .e.on").count()
 
 

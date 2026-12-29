@@ -21,6 +21,12 @@ export function num(n: number | string | null | undefined, options?: Intl.Number
   return n?.toLocaleString(lang(), options) ?? "—";
 }
 
+/** Memory which jobs share, counted as computers are sold: 16 GiB is 16GB. */
+export function sharedSize(bytes: number) {
+  const gb = bytes / 2 ** 30;
+  return gb < 1 ? Math.max(1, Math.round(gb * 1024)) + "MB" : gb.toFixed(1).replace(/\.0$/, "") + "GB";
+}
+
 export function memorySize(bytes: number) {
   const gb = bytes / 1e9;
   const digits = gb > 0 && gb < 0.01 ? Math.ceil(-Math.log10(gb)) + 1 : 2;
@@ -52,6 +58,9 @@ export function typeName(type: unknown): string {
   if (/^bool(ean)?$/.test(s)) return t("typeBool");
   return (type as string) || "—";
 }
+
+/** The name of a type with the exact one beside it, and once where both are one word. */
+export const exactType = (type: unknown) => (typeName(type).toLowerCase() === String(type).toLowerCase() ? typeName(type) : typeName(type) + " · " + String(type));
 
 export const sqlName = (name: unknown) => '"' + String(name).replaceAll('"', '""') + '"';
 // Words which DataFusion reads as something else, somewhere, without quotes.

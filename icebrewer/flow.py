@@ -17,6 +17,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from . import (
+    calculation,
     catalog_browse,
     combine,
     connections,
@@ -25,6 +26,7 @@ from . import (
     files,
     formats,
     head,
+    incremental,
     integrity,
     memory,
     pipeline,
@@ -238,6 +240,9 @@ def plan(root, base, steps, read):
             part.add(k)
         if kind == "embed" and read != "all":
             states[k] = dict(state="deferred", why="embed")
+        elif kind == "python" and read == "auto":
+            # The code of a project runs when a person asks, not by itself.
+            states[k] = dict(state="deferred", why="python")
         elif kind in ("check", "load") and k in part:
             # What a part of the rows would change is not what a run changes.
             states[k] = dict(state="deferred", why="part")
@@ -266,11 +271,11 @@ def groups_rows(step, inputs):
     if step["type"] != "sql":
         return False
     with suppress(Exception):
-        ctx = memory.session()
-        for name, old in zip(step["inputs"], step.get("_original", step["inputs"])):
-            ctx.from_arrow(inputs[name].slice(0, 0), name=old)
-        shown = ctx.sql(step["query"]).logical_plan().display_indent()
-        return bool(re.search(r"^\s*(Aggregate|WindowAggr|Distinct)\b", shown, re.M))
+        schemas = {
+            old: inputs[name].schema
+            for name, old in zip(step["inputs"], step.get("_original", step["inputs"]))
+        }
+        return calculation.part().summarizes(step["query"], schemas)
     return bool(
         re.search(
             r"\b(group\s+by|over\s*\(|distinct|(count|sum|avg|min|max)\s*\()",
@@ -354,7 +359,11 @@ class Work:
         raw = {n: record[n] for n in ("raw", "raw_status", "raw_rows") if n in record}
         result = dict(raw, state="ok", whole=whole)
         if whole:
-            result.update(rows=len(table), account=record.get("account", {}))
+            result.update(
+                rows=len(table),
+                columns=len(table.schema),
+                account=record.get("account", {}),
+            )
         else:
             result["taken"] = len(table)
             if not self.values.get(k, True):
@@ -550,7 +559,7 @@ def heads(work, root, base, cat, observed):
                 like = None
                 with suppress(Exception):
                     like = source_schema.remembered(root, work.steps[k], observed)
-                return head.read(step, base, ROWS, like, record)
+                return head.read(step, base, ROWS, like, record, k in work.only_new)
             if not cat or not cat.table_exists(step["table"]):
                 raise ValueError(f"Missing table {step['table']}")
             table = cat.load_table(step["table"])
@@ -565,16 +574,52 @@ def heads(work, root, base, cat, observed):
     return {k: reader(k) for k in work.cut}
 
 
+def run_rows(root, steps, key):
+    """The rows which a run would now read for one source which takes only
+    changed rows, the first ROWS of them. No other step is looked at, nothing
+    is loaded and the mark stays where it is."""
+    step = steps.get(key, {})
+    if step.get("type") != "database" or "incremental" not in step:
+        raise ValueError("Unknown step request")
+    # The table holds the mark, and the steps on the way to it are part of what
+    # the mark was made for.
+    targets = incremental.loads(steps, key)
+    needed = files.ancestors(steps, targets[0]) if targets else {key}
+    chosen = {k: s for k, s in steps.items() if k in needed}
+    doc = run_date.inherit(
+        same_names(
+            pipeline.compile_graph(pipeline.parse(pipeline.render("{}", chosen))),
+            chosen,
+        )
+    )
+    source = incremental.bind(preview.readonly(root), doc["steps"])[key]
+    if plan := source.get("_incremental"):
+        plan.ready()
+    table = database.read(source, ROWS)
+    return dict(
+        column=step["incremental"],
+        since=plan.since if plan else None,
+        total=len(table),
+        more=len(table) >= ROWS,  # There may be further rows.
+        columns=columns_of(table),
+        rows=cells(table.slice(0, SHOWN)),
+    )
+
+
 def calculate(root, base, body, running, observed):
     read, submitted = body["read"], body["steps"]
     steps = step_action.cleaned(submitted)
+    if only := body.get("only"):
+        return dict(changed=run_rows(root, steps, only)), None
     states, cut, sizes = plan(root, base, steps, read)
+    only_new = {k for k, s in steps.items() if s.get("only_new")}
     for k, s in steps.items():
         # Telling new files from old ones takes reading all of them.
         if k in cut and s.get("only_new"):
             steps[k] = {n: v for n, v in s.items() if n != "only_new"}
     scope = "head" if cut else "all"
     work = Work(steps, cut, sizes, scope, running)
+    work.only_new = only_new
     running["work"] = work
     wanted = steps.keys() - states.keys()
     results = dict(states)

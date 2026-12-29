@@ -1,12 +1,15 @@
 """What the server answers, or that it does not, is on the page."""
 
 import json
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
+from history_core import history
 
 from icebrewer import i18n
 from test_editor_checks import add, pick, project, settings
 from editor_core import (  # noqa: F401  (browser is a fixture)
+    until,
     draft_state,
     frames,
     kept,
@@ -14,6 +17,11 @@ from editor_core import (  # noqa: F401  (browser is a fixture)
 )
 
 REASON = "The server's own reason"
+
+
+def choose_step(page):
+    """A job opens with no step chosen, and so without the box of its name."""
+    page.locator("#cv .n").first.click()
 
 
 def refuse(route):
@@ -64,12 +72,13 @@ def test_a_past_run_and_an_old_snapshot_say_why(tmp_path, browser, lang):  # noq
         page.click(".sn[data-s='0']")
         page.locator("#snapshotRows").filter(has_text=REASON).wait_for()
 
-        page.route("**/past", refuse)
-        command(page, "#more", "logs")
-        page.locator("#logbody [data-index]").first.click()
-        page.locator("#logbody [role=alert]").filter(has_text=REASON).wait_for()
+        page.route("**/history_run", refuse)
+        history(page)
+        page.locator("#runs tbody th a").first.click()
+        page.locator("#error").filter(has_text=REASON).wait_for()
         # The list is still there to choose from.
-        assert page.locator("#logbody [data-index]").count() == 2
+        page.go_back()
+        page.locator("#runs tbody tr").nth(1).wait_for()
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -109,6 +118,7 @@ def test_a_draft_which_could_not_be_read_is_asked_again(tmp_path, browser, lang)
 
     project(tmp_path, "{not_null: [region]}")
     with editor(tmp_path, browser, lang) as page:
+        choose_step(page)
         page.fill("#nm", "Never saved")
         kept(page)
         lost = []
@@ -121,6 +131,7 @@ def test_a_draft_which_could_not_be_read_is_asked_again(tmp_path, browser, lang)
 
         page.route("**/draft_get", lose_once)
         page.reload()
+        choose_step(page)
         expect(page.locator("#nm")).to_have_value("Never saved")
 
         # An edit made before the draft could be read must not take its place.
@@ -129,6 +140,7 @@ def test_a_draft_which_could_not_be_read_is_asked_again(tmp_path, browser, lang)
         page.reload()
         down = i18n.strings(lang)["draftUnavailable"]
         page.get_by_text(down).first.wait_for()
+        choose_step(page)
         page.fill("#nm", "Typed meanwhile")
         # Longer than the page waits before it writes a draft.
         page.wait_for_timeout(1500)
@@ -151,6 +163,7 @@ def test_typing_after_a_failed_draft_read_is_kept_where_there_is_no_draft(tmp_pa
         page.reload()
         page.get_by_text(i18n.strings(lang)["draftUnavailable"]).first.wait_for()
         # The box keeps the focus and the job has the edit, as while someone types.
+        choose_step(page)
         page.fill("#nm", "Typed at once")
         kept(page)
         assert "Typed at once" in json.dumps(draft_state(tmp_path))
@@ -160,6 +173,7 @@ def test_typing_after_a_failed_draft_read_is_kept_where_there_is_no_draft(tmp_pa
 def test_redo_is_drafted_where_the_answer_to_removing_the_draft_was_lost(tmp_path, browser, lang):  # noqa: F811
     project(tmp_path, "{not_null: [region]}")
     with editor(tmp_path, browser, lang) as page:
+        choose_step(page)
         page.fill("#nm", "Typed name")
         kept(page)
         page.locator("#nm").press("Tab")
@@ -326,7 +340,7 @@ def test_run_of_an_appending_job_whose_request_was_lost_keeps_saying_so(
         frames(page)
         expect(page.locator("#alert")).to_contain_text(down)
         page.click("#go")
-        page.locator("#st", has_text=i18n.strings(lang)["completed"]).wait_for()
+        page.locator("#st", has_text=i18n.strings(lang)["success"]).wait_for()
         expect(page.locator("#alert")).not_to_contain_text(down)
 
 
@@ -451,7 +465,6 @@ def test_a_column_list_offers_to_read_again_after_a_failed_read(
         else:
             if panel == "tidy":
                 page.locator(".n[data-k=tidy]").click()
-                page.click('[data-b="cfg"]')
                 page.click('#tidy [data-f="new"]')
                 picker = '#tidy [data-f="form:col"]'
             else:
@@ -492,7 +505,7 @@ def test_a_lost_memory_limit_is_asked_again(tmp_path, browser, lang):  # noqa: F
             lost.append(route)
             route.abort("connectionreset")
 
-        page.route("**/memory", lose_once)
+        page.route("**/budget", lose_once)
         page.reload()
         expect(label).to_have_text(limit)
         assert lost
@@ -524,6 +537,37 @@ def test_a_lost_open_is_asked_again(tmp_path, browser, lang):  # noqa: F811
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_lost_open_is_said_until_the_job_is_open(
+    tmp_path, browser, lang  # noqa: F811
+):
+    from playwright.sync_api import expect
+
+    project(tmp_path, "{min_rows: 1}")
+    with editor(tmp_path, browser, lang) as page:
+        page.locator(".n").first.wait_for()
+        cards = page.locator(".n").count()
+        asked = []
+
+        def lose_then_hold(route):
+            asked.append(route)
+            if len(asked) == 1:
+                route.abort("connectionreset")
+
+        page.route("**/open", lose_then_hold)
+        page.reload()
+        # The open is asked again and not answered yet. Other requests of the
+        # page were answered long ago, and the page still holds nothing.
+        until(page, lambda: len(asked) == 2)
+        assert not page.locator(".n").count()
+        down = i18n.strings(lang)["serverDown"]
+        assert down in page.inner_text("#alert")
+        asked[1].continue_()
+        expect(page.locator(".n")).to_have_count(cards)
+        expect(page.locator("#alert")).not_to_contain_text(down)
+        expect(page.locator("#go")).to_be_enabled()
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
 def test_a_draft_asked_again_says_that_it_cannot_be_read(
     tmp_path, browser, lang  # noqa: F811
 ):
@@ -531,6 +575,7 @@ def test_a_draft_asked_again_says_that_it_cannot_be_read(
 
     project(tmp_path, "{not_null: [region]}")
     with editor(tmp_path, browser, lang) as page:
+        choose_step(page)
         page.fill("#nm", "Typed name")
         kept(page)
     file = drafts(tmp_path)[-1]
@@ -562,7 +607,7 @@ def test_a_link_to_a_run_still_shows_it_after_a_lost_open(tmp_path, browser, lan
     project(tmp_path, "{min_rows: 1}")
     with editor(tmp_path, browser, lang) as page:
         page.click("#go")
-        page.locator("#st", has_text=i18n.strings(lang)["completed"]).wait_for()
+        page.locator("#st", has_text=i18n.strings(lang)["success"]).wait_for()
         page.goto(page.url.split("?")[0].rstrip("/") + "/jobs")
         link = page.locator("#items .history a").first.get_attribute("href")
         lost = []
@@ -574,10 +619,13 @@ def test_a_link_to_a_run_still_shows_it_after_a_lost_open(tmp_path, browser, lan
             route.abort("connectionreset")
 
         page.route("**/open", lose_once)
-        page.locator("#items .history a").first.click()
-        page.locator("#log[open] table").wait_for()
-        assert lost and link
-
+        # An older link to a run in the editor still ends at that run, also
+        # where the first open was lost.
+        query = parse_qs(urlsplit(link).query)
+        editor_link = urlencode(dict(job=query["job"][0], run=query["run"][0]))
+        page.goto(f"{page.url.removesuffix('jobs')}?{editor_link}")
+        page.locator("#runView").wait_for()
+        assert lost
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_the_sentence_goes_when_the_draft_has_been_asked_again(
@@ -612,3 +660,130 @@ def test_the_sentence_goes_when_the_draft_has_been_asked_again(
             route.fallback()
         expect(alert).not_to_contain_text(down)
         expect(page.locator("#draftMessage")).to_be_hidden()
+
+
+def held(page):
+    """Every open from now on waits here for the test to answer it."""
+    routes = []
+    page.route("**/open", routes.append)
+    return routes
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_held_open_is_called_slow_and_its_late_answer_opens_the_job(
+    tmp_path, browser, lang  # noqa: F811
+):
+    from playwright.sync_api import expect
+
+    project(tmp_path, "{not_null: [region]}")
+    words = i18n.strings(lang)
+    with editor(tmp_path, browser, lang) as page:
+        page.clock.install()
+        routes = held(page)
+        page.reload()
+        until(page, lambda: routes)
+        box = page.locator("#openSlow")
+        expect(box).to_have_count(0)
+        page.clock.fast_forward(5000)
+        expect(box).to_contain_text(words["filesSlow"])
+        expect(box.get_by_role("button", name=words["filesRetry"])).to_be_enabled()
+        expect(box.get_by_role("link", name=words["jobs"])).to_have_attribute("href", "/jobs")
+        # A large job may take very long: its request is not given up.
+        page.clock.fast_forward(600000)
+        expect(box).to_be_visible()
+        assert len(routes) == 1
+        routes[0].continue_()
+        page.locator(".n").first.wait_for()
+        expect(box).to_have_count(0)
+        expect(page.locator("#go")).to_be_enabled()
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_an_earlier_open_never_replaces_the_one_asked_again(
+    tmp_path, browser, lang  # noqa: F811
+):
+    from playwright.sync_api import expect
+
+    project(tmp_path, "{not_null: [region]}")
+    words = i18n.strings(lang)
+    with editor(tmp_path, browser, lang) as page:
+        page.clock.install()
+        routes = held(page)
+        page.reload()
+        box = page.locator("#openSlow")
+        # Twice asked again, so that two earlier requests are still to be answered.
+        for tries in (1, 2):
+            until(page, lambda: len(routes) == tries)
+            page.clock.fast_forward(5000)
+            box.get_by_role("button", name=words["filesRetry"]).click()
+        until(page, lambda: len(routes) == 3)
+        page.clock.fast_forward(5000)
+        expect(box).to_be_visible()
+
+        routes[0].fulfill(json={"error": REASON})
+        page.wait_for_timeout(500)
+        expect(box).to_be_visible()
+        assert page.locator(".n").count() == 0 and REASON not in page.inner_text("body")
+
+        routes[2].continue_()
+        page.locator(".n").first.wait_for()
+        cards = page.locator("#cv").inner_text()
+        routes[1].fulfill(json={"error": REASON})
+        page.wait_for_timeout(500)
+        assert page.locator("#cv").inner_text() == cards
+        assert REASON not in page.inner_text("body")
+        expect(box).to_have_count(0)
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_the_job_list_can_be_reached_from_a_held_open(
+    tmp_path, browser, lang  # noqa: F811
+):
+    project(tmp_path, "{not_null: [region]}")
+    with editor(tmp_path, browser, lang) as page:
+        page.clock.install()
+        routes = held(page)
+        page.reload()
+        until(page, lambda: routes)
+        page.clock.fast_forward(5000)
+        page.locator("#openSlow a").click()
+        page.wait_for_url("**/jobs")
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_read_of_the_page_keeps_the_sentence_of_a_lost_run(
+    tmp_path, browser, lang  # noqa: F811
+):
+    from playwright.sync_api import expect
+
+    project(tmp_path, "{min_rows: 1}")
+    down = i18n.strings(lang)["serverDown"]
+    with editor(tmp_path, browser, lang) as page:
+        page.locator(".n[data-k=publish]").click()
+        page.wait_for_load_state("networkidle")
+        runs, reads = [], []
+        page.route("**/run", runs.append)
+        page.click("#go")
+        until(page, lambda: runs)
+        page.on("request", lambda r: r.method == "POST" and reads.append(r.url))
+        # A step is opened while the Run is out: its panel reads by itself.
+        held = []
+        page.route("**/paths", held.append)
+        page.route("**/header", held.append)
+        page.locator("#cv .n").first.click()
+        until(page, lambda: {r.request.url.rsplit("/", 1)[1] for r in held} == {"paths", "header"})
+        runs[0].abort("connectionreset")
+        alert = page.locator("#alert")
+        expect(alert).to_contain_text(down)
+        for route in held:
+            with page.expect_response(lambda r: r.request == route.request):
+                route.continue_()
+        frames(page)
+        expect(alert).to_contain_text(down)
+        # What the person does next takes it away.
+        page.unroute("**/run")
+        page.unroute("**/paths")
+        page.unroute("**/header")
+        with page.expect_response("**/run"):
+            page.click("#go")
+        expect(alert).not_to_contain_text(down)

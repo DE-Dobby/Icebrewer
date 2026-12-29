@@ -230,7 +230,7 @@ def test_check_of_a_zoned_column_never_passes_quietly(tmp_path, rule):
 def test_direct_comparison_runs_once(
     tmp_path, monkeypatch, condition, expected, zone, chosen
 ):
-    from icebrewer import engine
+    from icebrewer import calculation
 
     if "month" in condition and chosen != CHOSEN:
         expected = [0, *INSIDE]  # The month began five days before.
@@ -241,13 +241,13 @@ def test_direct_comparison_runs_once(
         "id": pa.array(range(5), pa.int64()),
         "t": pa.array(values, pa.timestamp("us", "UTC")),
     }
-    calls, real = [], engine._transform
+    calls, real = [], calculation.part().calculate
 
     def counted(*args):
         calls.append(1)
         return real(*args)
 
-    monkeypatch.setattr(engine, "_transform", counted)
+    monkeypatch.setattr(calculation.part(), "calculate", counted)
     path = write(tmp_path, zone, f"{{from: s, filter: {quoted(condition)}}}", columns)
     jobs.run(tmp_path, path, date=chosen)
     out = storage.catalog(tmp_path).load_table("o.r").scan().to_arrow()
@@ -286,7 +286,7 @@ ORDINARY = [
 def test_ordinary_queries_run_once(tmp_path, monkeypatch, query, zone, chosen):
     from zoneinfo import ZoneInfo
 
-    from icebrewer import engine
+    from icebrewer import calculation
 
     with run_date.bound({"days_ago": 1, "timezone": zone}, chosen):
         start, end = run_date.current().range(True)
@@ -296,13 +296,13 @@ def test_ordinary_queries_run_once(tmp_path, monkeypatch, query, zone, chosen):
         "t": pa.array(values, pa.timestamp("us", "UTC")),
         "d": pa.array([v.astimezone(ZoneInfo(zone)).date() for v in values]),
     }
-    calls, real = [], engine._transform
+    calls, real = [], calculation.part().calculate
 
     def counted(*args):
         calls.append(1)
         return real(*args)
 
-    monkeypatch.setattr(engine, "_transform", counted)
+    monkeypatch.setattr(calculation.part(), "calculate", counted)
     path = write(tmp_path, zone, f"{{from: s, sql: {quoted(query)}}}", columns)
     jobs.run(tmp_path, path, date=chosen)
     out = storage.catalog(tmp_path).load_table("o.r").scan().to_arrow()
@@ -318,14 +318,14 @@ def test_ordinary_queries_run_once(tmp_path, monkeypatch, query, zone, chosen):
     ],
 )
 def test_a_mixed_use_is_still_checked(tmp_path, monkeypatch, query):
-    from icebrewer import engine
+    from icebrewer import calculation
 
-    calls, real = [], engine._transform
+    calls, real = [], calculation.part().calculate
 
     def counted(*args):
         calls.append(1)
         return real(*args)
 
-    monkeypatch.setattr(engine, "_transform", counted)
+    monkeypatch.setattr(calculation.part(), "calculate", counted)
     run(tmp_path, "Asia/Seoul", f"{{from: s, sql: {quoted(query)}}}")
     assert len(calls) > 1

@@ -35,12 +35,15 @@ export function Gone({ host, stepKey, changed }: { host: TableHost; stepKey: str
         <div className="tsUnder">
           <label className="tsLimit">
             {t("tbGoneLimit")}
-            <input data-limit="" inputMode="numeric" ref={limit} defaultValue={share} onInput={(e) => {
-              n.removeMissing = e.currentTarget.value.trim() + "%";
-              e.currentTarget.toggleAttribute("aria-invalid", !goneLimit(n.removeMissing));
-              host.stale();
-            }} />
-            {t("tbGoneLimitAfter")}
+            {/* The number and what follows it stay on one line. */}
+            <span className="tsShare">
+              <input data-limit="" inputMode="numeric" ref={limit} defaultValue={share} onInput={(e) => {
+                n.removeMissing = e.currentTarget.value.trim() + "%";
+                e.currentTarget.toggleAttribute("aria-invalid", !goneLimit(n.removeMissing));
+                host.stale();
+              }} />
+              {t("tbGoneLimitAfter")}
+            </span>
           </label>
         </div>
       )}

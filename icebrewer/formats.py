@@ -10,7 +10,9 @@ import io
 import json
 import lzma
 import re
+from bisect import bisect_right
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from itertools import islice
 from pathlib import Path
 
@@ -31,6 +33,8 @@ CSV_TYPES = {
     "boolean": pa.bool_(),
     "date": pa.date32(),
 }
+# How many lines of a file may stand before the end of its named header.
+HEADER_LINES = 100
 COMPRESSED = {".gz", ".zst", ".bz2", ".xz"}
 DOCUMENTS = (".md", ".markdown", ".txt", ".pdf", ".docx", ".pptx")
 # "*.{md,pdf}" at the end of a path means a file with any of these endings.
@@ -62,6 +66,17 @@ def extensions(name):
     return path.suffix, None
 
 
+DATA = (".csv", ".tsv", ".json", ".jsonl", ".parquet", ".orc", ".avro")
+
+
+def ignores_unreadable(step):
+    """``unreadable: skip`` leaves out documents only. Job files of 0.2.0 may
+    hold it on a data file, so it is said and not refused."""
+    return (
+        step.get("unreadable") == "skip" and extensions(step["path"])[0] in DATA
+    )
+
+
 def options(step):
     settings = {k: step[k] for k in CSV_OPTIONS if k in step}
     if settings and extensions(step["path"])[0] not in (".csv", ".tsv"):
@@ -74,8 +89,16 @@ def options(step):
         or delimiter in '\x00\r\n"'
     ):
         raise ValueError("Expected one ASCII delimiter")
-    if type(settings.get("header", True)) is not bool:
-        raise ValueError("header must be true or false")
+    header = settings.get("header", True)
+    if type(header) is not bool and not (
+        isinstance(header, list)
+        and header
+        and all(isinstance(name, str) and name.strip() for name in header)
+        and len(set(header)) == len(header)
+    ):
+        raise ValueError(
+            "header must be true, false or a list of different column names"
+        )
     try:
         codecs.lookup(settings.get("encoding", "utf-8"))
     except (LookupError, TypeError, ValueError):
@@ -275,6 +298,43 @@ def json_values(values, name):
     return values
 
 
+# A list for the fields of a .json document which is one object holding a list.
+wrapped = ContextVar("icebrewer_wrapped_json", default=None)
+
+
+def list_field(document):
+    """The first field of an object which holds a list of objects: such a
+    document is an answer of an API, such as {"data": [...], "page": 1}."""
+    if isinstance(document, dict):
+        for name, value in document.items():
+            if isinstance(value, list) and value and all(type(v) is dict for v in value):
+                return name
+
+
+def note_wrapped(text):
+    """On one line it is read as the one row it is, which is seldom meant."""
+    found = wrapped.get()
+    text = text.strip()
+    if found is None or not text.startswith("{") or "\n" in text:
+        return
+    if name := list_field(json.loads(text)):
+        found.append(name)
+
+
+def refuse_wrapped(text):
+    """Over several lines it is not read as JSON Lines: say what the file is."""
+    try:
+        name = list_field(json.loads(text.strip()))
+    except ValueError:
+        return
+    if name:
+        raise ValueError(
+            f"The file is one object which holds a list in {name}, written over "
+            "several lines, which is not read. Write it on one line, or save the "
+            "list itself as the file"
+        ) from None
+
+
 def json_table(text, limit):
     settings = dict(
         object_pairs_hook=json_object, parse_float=Number, parse_int=json_integer
@@ -335,7 +395,96 @@ def read_csv(data, *, read_options, **options):
             read_options.block_size = min(size * 8, 2**30)
 
 
+NEWLINE = re.compile(rb"\r\n|\n|\r")
+
+
+@lru_cache
+def field_pattern(delimiter):
+    """One field and what ends it, quoted as ``validate_quotes`` accepts it."""
+    ends = re.escape(delimiter.encode())
+    return re.compile(
+        rb'(?:"((?:[^"]|"")*+)"|([^"' + ends + rb"\r\n]*+))(" + ends + rb"|\r\n|\n|\r|\Z)"
+    )
+
+
+def row_at(data, at, delimiter):
+    """The fields of the CSV row which begins here and where it ends, or None
+    where its quotes cannot be read."""
+    pattern, fields = field_pattern(delimiter), []
+    while match := pattern.match(data, at):
+        quoted, plain, end = match.groups()
+        value = plain if quoted is None else quoted.replace(b'""', b'"')
+        fields.append(value.decode(errors="replace"))
+        at = match.end()
+        if end != delimiter.encode():
+            return fields, at
+    return None
+
+
+def top_rows(data, delimiter):
+    """(line, start, end, fields) of the rows in the first lines of UTF-8 text.
+
+    A line whose quotes cannot be read, as a title may have, has no fields."""
+    ends = [m.end() for m in islice(NEWLINE.finditer(data), HEADER_LINES)]
+    top = data[: ends[-1]] if len(ends) == HEADER_LINES else data
+    if not ends or ends[-1] < len(top):
+        ends.append(len(top))
+    at = 0
+    while at < len(top):
+        line = bisect_right(ends, at)
+        fields, end = row_at(top, at, delimiter) or (None, ends[line])
+        yield line + 1, at, end, fields
+        at = end
+
+
+def seek_header(data, names, delimiter):
+    """The first row which has all these names as (line, start, fields), and the
+    names which the nearest row lacks where there is none."""
+    nearest = None
+    for line, start, _, fields in top_rows(data, delimiter):
+        missing = [name for name in names if name not in (fields or ())]
+        if not missing:
+            return (line, start, fields), []
+        # A title or a value can equal one name. The row with most of them counts.
+        if len(missing) < len(names) and len(fields) > 1:
+            if nearest is None or len(missing) < len(nearest):
+                nearest = missing
+    return None, nearest or names
+
+
+def find_header(data, names, delimiter):
+    found, missing = seek_header(data, names, delimiter)
+    if found:
+        return found
+    expected = ", ".join(names)
+    if len(missing) < len(names):
+        raise ValueError(
+            f"Stopped because the header has no column {', '.join(missing)}. "
+            f"Expected {expected}. Choose the header again in the file step"
+        )
+    raise ValueError(
+        f"Stopped because the first {HEADER_LINES} lines have no header. "
+        f"Expected {expected}. Choose the header again in the file step"
+    )
+
+
+def by_name(table, names):
+    """The columns named by the header setting first, then the others."""
+    return table.select([*names, *(c for c in table.column_names if c not in names)])
+
+
 def csv_table(data, header, delimiter, types=None, text_columns=(), **kinds):
+    if isinstance(header, list):
+        line, start, fields = find_header(data, header, delimiter)
+        # files.read compares the types with the columns of all files together.
+        types = {k: v for k, v in (types or {}).items() if k in fields}
+        if start:
+            memory.check(extra_bytes=len(data) - start)
+        table = csv_table(
+            data[start:], True, delimiter, types, text_columns, above=line - 1, **kinds
+        )
+        return by_name(table, header)
+    above = kinds.get("above", 0)
     try:
         return _csv_table(data, header, delimiter, types, text_columns, **kinds)
     except pa.ArrowInvalid as exc:
@@ -352,7 +501,7 @@ def csv_table(data, header, delimiter, types=None, text_columns=(), **kinds):
         width = None
         try:
             while True:
-                line = rows.line_num + 1
+                line = above + rows.line_num + 1
                 row = next(rows, None)
                 if row is None:
                     break
@@ -438,7 +587,7 @@ def possible_identifiers(data, delimiter, schema):
     )
 
 
-def validate_quotes(data, delimiter):
+def validate_quotes(data, delimiter, above=0):
     # Arrow accepts EOF in a quoted field and junk after its closing quote.
     # Skip ordinary bytes in native code. Embedded newlines and "" are legal.
     pos = data.find(b'"')
@@ -453,7 +602,8 @@ def validate_quotes(data, delimiter):
                 pos = data.find(b'"', pos + 1)
                 continue
         line = (
-            1
+            above
+            + 1
             + data.count(b"\n", 0, start)
             + data.count(b"\r", 0, start)
             - data.count(b"\r\n", 0, start)
@@ -536,8 +686,9 @@ def _csv_table(
     *,
     number_columns=(),
     typed_columns=(),
+    above=0,
 ):
-    validate_quotes(data, delimiter)
+    validate_quotes(data, delimiter, above)
     # Ignore padding before a header. Without a header the first physical
     # line is data, even if it is the only line and has no characters.
     if header:
@@ -919,7 +1070,15 @@ def parse_file(
         except UnicodeDecodeError as e:
             raise ValueError(f"Cannot decode {encoding} at byte {e.start}") from None
         if kind != ".csv":
-            return json_table(text, limit)
+            try:
+                table = json_table(text, limit)
+            except json.JSONDecodeError:
+                if kind == ".json":
+                    refuse_wrapped(text)
+                raise
+            if kind == ".json":
+                note_wrapped(text)
+            return table
         if encoding != "utf-8" or raw.startswith(codecs.BOM_UTF8):
             raw = text.encode()
         del text
@@ -935,7 +1094,10 @@ def parse_file(
         )
         return table if limit is None else table.slice(0, limit)
     if compression or kind not in (".parquet", ".avro", ".orc"):
-        raise ValueError("Expected CSV, JSON, JSONL, Parquet, Avro or ORC")
+        raise ValueError(
+            "Expected CSV, JSON, JSONL, Parquet, Avro or ORC, or a document "
+            "(Markdown, text, PDF, Word or PowerPoint)"
+        )
     if isinstance(path, Path):
         source = path
         if fingerprints is not None or capture.get() is not None:

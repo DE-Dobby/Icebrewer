@@ -1,5 +1,5 @@
 import { t } from "../core/i18n";
-import { selectStep, state } from "../core/store";
+import { selectStep, use, state } from "../core/store";
 import { unfinishedBefore } from "../core/steps";
 
 export function StepButton(props: { className: string; id: string; onClick: () => void; children: React.ReactNode }) {
@@ -28,7 +28,7 @@ export function StepFailure(props: { step: string; message: string; note?: (text
         data-f="unfinished"
         // A field losing focus shows its message, which would move the link mid-click.
         onMouseDown={(e) => e.preventDefault()}
-        onClick={() => selectStep(blocker, true)}
+        onClick={() => { selectStep(blocker); use(); }}
       >
         {t(go, { name })}
       </button>

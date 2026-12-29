@@ -1,4 +1,14 @@
 import { t } from "../../core/i18n";
+import { CodeName, ColumnSearch, exactType, isNumber, ResultHead, RunFace, seconds, StepIcon } from "../../code/parts";
+import { figure } from "../../core/figure";
+import { state } from "../../core/store";
+import { AddInput, DropInput } from "../../code/AddInput";
+import { sqlUses } from "../../code/uses";
+import { Tallies } from "../../code/Tallies";
+import type { Tally } from "../../code/tally";
+import { FunctionHelp } from "../../code/FunctionHelp";
+import { helpFor } from "../../code/help";
+import { codeFiles } from "../../core/code-files";
 import { unfinishedBefore } from "../../core/steps";
 import { num, typeName } from "../../core/values";
 import { StepButton, StepFailure, StepNote } from "../../ui/StepParts";
@@ -12,14 +22,17 @@ export type Result = {
   seconds?: number;
   data?: {
     error?: string; column?: unknown; line?: number; columns?: Column[]; sample?: unknown[]; partial?: boolean;
-    rows_out?: number; account?: { seconds?: number };
+    rows_out?: number; rows_in?: number[]; tallies?: Record<string, Tally>; account?: { seconds?: number };
   };
 };
 export type View = {
   step: string;
+  name: string;
   sql: string;
   connected: boolean;
   big: boolean;
+  /** All rows of the inputs, or their first ones. */
+  whole: boolean;
   search: Record<string, string>;
   expanded: Record<string, boolean>;
   answer: Answer;
@@ -31,6 +44,7 @@ export type View = {
   names: Names;
 };
 export type Actions = {
+  whole: (all: boolean) => void;
   run: () => void;
   size: (big: boolean) => void;
   put: (text: string) => void;
@@ -42,29 +56,52 @@ export type Actions = {
   line: (line: number) => void;
 };
 
+/** " · step", where one input alone has a column of this name. */
+function from(view: View, column: string) {
+  const has = view.sources.filter((s) => s.columns?.some((c) => c.name === column));
+  return has.length === 1 ? " · " + has[0].title : "";
+}
+
 export function SqlBox({ view, actions, write }: { view: View; actions: Actions; write: React.ReactNode }) {
+  const chosen = view.items?.[view.active];
+  const chosenHelp = chosen?.group === 2 ? helpFor("sql", chosen.label) : undefined;
   return (
     <>
       <div className="sqlHead">
+        {view.big && (
+          <span className="codeTitle">
+            <StepIcon step={view.step} />
+            <b title={view.name}>{view.name}</b>{view.name === "SQL" ? null : <span className="mu"> SQL</span>}
+          </span>
+        )}
+        <span className="pySample" role="group" aria-label={t("pySample")}>
+          {[false, true].map((all) => (
+            <button key={String(all)} type="button" data-f={all ? "sqlStep:all" : "sqlStep:first"} aria-pressed={view.whole === all} onClick={() => actions.whole(all)}>
+              {all ? t("pyAllRows") : t("pyFirstRows")}
+            </button>
+          ))}
+        </span>
         <button
           type="button"
-          className="bt"
+          className={view.big ? "bt p" : "bt"}
           data-f="sqlStep:run"
           title={t("sqlStepNothing")}
           disabled={!!view.result?.running && view.current}
           onClick={actions.run}
         >
-          {t("sqlStepRun")}
+          <RunFace />
         </button>
-        <span className="sqlHint sqlNothing">{t("sqlStepNothing")}</span>
-        <span className="sqlHint">{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ + Enter" : "Ctrl + Enter"}</span>
-        <button type="button" className="bt" data-f="sqlStep:size" aria-expanded={view.big} onClick={() => actions.size(!view.big)}>
-          {view.big ? t("sqlStepSmaller") : t("sqlStepBigger")}
-        </button>
+        {!view.big && (
+          <button type="button" className="bt" data-f="sqlStep:size" aria-expanded={false} onClick={() => actions.size(true)}>
+            {t("sqlStepBigger")}
+          </button>
+        )}
       </div>
       <div className="sqlBody">
         <div className="sqlColumns">
           <Columns view={view} actions={actions} />
+          {view.big && <AddInput step={view.step} />}
+          {view.big && <Snippets actions={actions} />}
         </div>
         <div className="sqlMain">
           <div className="sqlWrite">
@@ -80,16 +117,44 @@ export function SqlBox({ view, actions, write }: { view: View; actions: Actions;
                   onPointerDown={(e) => e.preventDefault()}
                   onClick={() => actions.accept(i)}
                 >
-                  <span>{item.label}</span>
-                  <small>{item.note}</small>
+                  <span>{item.label + (item.group === 2 && helpFor("sql", item.label) ? "( )" : "")}</span>
+                  <small>{(item.group === 2 && helpFor("sql", item.label)?.text()) || item.note + (view.big && item.group === 0 ? from(view, item.label) : "")}</small>
                 </div>
               ))}
+              {view.big && view.sources.some((s) => s.columns?.some((c) => c.name === chosen?.label)) && <p className="popNote">{t("codeColumnsNote")}</p>}
+              {chosenHelp && (
+                <aside className="fnHelp" aria-hidden="true">
+                  <FunctionHelp help={chosenHelp} />
+                </aside>
+              )}
             </div>
           </div>
           <Run view={view} actions={actions} />
+          {view.big && <p className="codeFoot mu">{t("codeNoChange")}</p>}
         </div>
       </div>
     </>
+  );
+}
+
+// What is often written and easy to get wrong. A press puts it at the caret.
+const snippets: [string, string][] = [
+  ["codeSum", "sum()"], ["codeCount", "count(*)"], ["codeRank", "rank() OVER (ORDER BY )"],
+  ["codeCase", "CASE WHEN  THEN  ELSE  END"], ["codeTrunc", "date_trunc('month', )"],
+];
+
+function Snippets({ actions }: { actions: Actions }) {
+  return (
+    <div className="codeOften">
+      <b>{t("codeOften")}</b>
+      <div className="sqlChips">
+        {snippets.map(([name, text]) => (
+          <button key={name} type="button" title={text} data-f={"sqlStep:often:" + name} onClick={() => actions.put(text)}>
+            {t(name as never)}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -97,9 +162,13 @@ function Columns({ view, actions }: { view: View; actions: Actions }) {
   const { answer } = view;
   return (
     <>
-      <p>
-        <b>{t("sqlStepColumnsTitle")}</b> <span className="mu">{t("sqlStepClick")}</span>
-      </p>
+      {view.big ? (
+        <ColumnSearch name="sqlStep:search" value={view.search[""] || ""} onInput={(text) => actions.search("", text)} />
+      ) : (
+        <p>
+          <b>{t("sqlStepColumnsTitle")}</b> <span className="mu">{t("sqlStepClick")}</span>
+        </p>
+      )}
       {answer.loading && <StepNote>{t("fieldReading")}</StepNote>}
       {answer.data?.deferred && (
         <>
@@ -115,6 +184,7 @@ function Columns({ view, actions }: { view: View; actions: Actions }) {
       {view.sources.map((source) => (
         <Input key={source.step} source={source} view={view} actions={actions} />
       ))}
+      {view.big && view.sources.length > 0 && <p className="mu codeClickIn">{t("codeClickIn")}</p>}
     </>
   );
 }
@@ -125,9 +195,9 @@ function Input({ source, view, actions }: { source: Source; view: View; actions:
     <button
       key={i}
       type="button"
-      className=""
+      className={view.items?.[view.active]?.label === column.name ? "on" : ""}
       data-f={`sqlStep:column:${source.step}:${i}`}
-      title={column.name + " · " + typeName(column.type) + (column.example != null ? " · " + column.example : "")}
+      title={column.name + " · " + exactType(column.type) + (column.example != null ? " · " + column.example : "")}
       onClick={() => actions.put(ident(view.names, column.name))}
     >
       {children}
@@ -142,7 +212,8 @@ function Input({ source, view, actions }: { source: Source; view: View; actions:
       title={t("sqlStepTable", { name: source.title })}
       onClick={() => actions.put(ident(view.names, source.step))}
     >
-      {source.step}
+      {view.big && <StepIcon step={source.step} />}
+      <span>{view.big ? source.title : source.step}</span>
     </button>
   );
   const expanded = view.big || view.expanded[source.step];
@@ -160,25 +231,20 @@ function Input({ source, view, actions }: { source: Source; view: View; actions:
         </div>
       </div>
     );
-  const search = view.search[source.step] || "";
+  const search = view.search[view.big ? "" : source.step] || "";
   const wanted = search.toLowerCase();
   const found = columns.map((c, i) => [c, i] as const).filter(([c]) => c.name.toLowerCase().includes(wanted));
   return (
     <div className="sqlInput">
-      <div className="sqlChips">{table}</div>
-      <input
-        type="search"
-        data-f={"sqlStep:search:" + source.step}
-        aria-label={t("fieldFindColumn") + " " + source.step}
-        placeholder={t("fieldFindColumn")}
-        value={search}
-        // Its input is not a change of the job.
-        onInput={(e) => {
-          e.stopPropagation();
-          actions.search(source.step, e.currentTarget.value);
-        }}
-        onChange={() => {}}
-      />
+      <div className="sqlChips">
+        {table}
+        {view.big && <DropInput step={view.step} input={source.step} kept={() => (sqlUses(view.sql, source.step) ? t("codeKeepInQuery", { name: source.step }) : "")} />}
+      </div>
+      {view.big ? (
+        source.title !== source.step && <small className="mu codeNamed"><CodeName name={source.step} /></small>
+      ) : (
+        <ColumnSearch name={"sqlStep:search:" + source.step} label={t("fieldFindColumn") + " " + source.step} value={search} onInput={(text) => actions.search(source.step, text)} />
+      )}
       <div className="sqlList">
         {found.map(([c, i]) =>
           chip(c, i, (
@@ -201,40 +267,60 @@ function Input({ source, view, actions }: { source: Source; view: View; actions:
 
 const show = (v: unknown) => (v === null || v === undefined ? "NULL" : typeof v === "object" ? JSON.stringify(v) : String(v));
 
+/** Whether a Python step is among what feeds this one. */
+const takesPython = (step: string): boolean => state.E.some(([from, to]) => to === step && (state.N[from].t === "py" || takesPython(from)));
+
 function Run({ view, actions }: { view: View; actions: Actions }) {
-  const { result, current } = view;
+  const { result, current, big } = view;
   const data = result?.data;
   const summary = (text: string) => <p className="sqlSummary">{text}</p>;
-  let done = "", body: React.ReactNode;
+  let done = "", body: React.ReactNode, head: React.ReactNode = big && <ResultHead title={t("codeResult")} />;
   if (!view.connected) body = summary(t("sqlStepConnect"));
   else if (!result) body = summary(t("sqlStepNotRun"));
   else if (result.running) body = summary(t("fieldReading"));
   else if (data!.error && unfinishedBefore(view.step)) body = <StepFailure step={view.step} message={data!.error} />;
-  // The old page keeps the empty summary line above a failure, and its gap.
-  else if (data!.error) body = current ? <><p className="sqlSummary" /><Failure view={view} actions={actions} /></> : summary(t("sqlStepChangedError"));
-  else {
+  else if (data!.error) {
+    const line = current ? fault(view).line : undefined;
+    if (big && line) head = <ResultHead title={t("codeStopped")} chips={<span className="chip bad">{t("codeLine", { line })}</span>} />;
+    // The old page keeps the empty summary line above a failure, and its gap.
+    body = current ? <><p className="sqlSummary" /><Failure view={view} actions={actions} /></> : summary(t("sqlStepChangedError"));
+  } else {
     const columns = data!.columns || [], sample = data!.sample || [];
-    let text = t("sqlStepOld");
-    done = " sqlOld";
-    if (current) {
-      done = " sqlDone";
-      const elapsed = data!.account?.seconds ?? result.seconds!;
-      text =
-        t(data!.partial ? "sqlStepRowsSoFar" : "sqlStepRows", { rows: num(data!.rows_out ?? 0) }) +
-        " · " +
-        (elapsed < 0.01 ? t("sqlStepUnder") : t("sqlStepSeconds", { seconds: elapsed < 0.1 ? elapsed.toFixed(2) : elapsed.toFixed(1) }));
-    }
+    const before = new Set(view.sources.flatMap((s) => (s.columns || []).map((c) => c.name)));
+    // A column is new only where the columns of every input are known.
+    const added = view.sources.every((s) => s.columns) ? columns.filter((c) => !before.has(c.name)) : [];
+    const texts = added.filter((c) => typeName(c.type) === t("typeText")).map((c) => c.name);
+    const rows = sample.map((row) => Object.fromEntries(columns.map((c, i) => [c.name, Array.isArray(row) ? row[i] : (row as Record<string, unknown>)[c.name]])));
+    const count = t("sqlStepRows", { rows: num(data!.rows_out ?? 0) }) + (data!.rows_in?.length === 1 && data!.rows_in[0] === data!.rows_out ? " " + t("resultUnchanged") : "");
+    const elapsed = seconds(data!.account?.seconds ?? result.seconds!);
+    done = current ? " sqlDone" : " sqlOld";
+    if (big)
+      head = (
+        <ResultHead
+          title={t("codeResult")}
+          chips={
+            <>
+              <span className="chip">{count}</span>
+              {!current && <span className="chip old" title={t("sqlStepOld")}>{t("codeOld")}</span>}
+              {current && added.length > 0 && <span className="chip">{"+ " + added.map((c) => c.name).join(", ")}</span>}
+            </>
+          }
+          end={<span className="mu">{elapsed}</span>}
+        />
+      );
     body = (
       <>
-        {summary(text)}
+        {!big && summary(current ? count + " · " + elapsed : t("sqlStepOld"))}
+        {current && (data!.partial || !big) && <p className={data!.partial ? "sqlFirstNote" : "mu"}>{t(data!.partial ? "sqlFirstNote" : "sqlAllNote")}</p>}
         <div className="sqlTable" tabIndex={0} data-f="sqlStep:table" aria-label={t("sqlStepFirstRows")}>
           <table>
             <thead>
               <tr>
                 {columns.map((c, i) => (
-                  <th key={i} title={c.name}>
+                  <th key={i} title={c.name + " · " + exactType(c.type)} className={(added.includes(c) ? "resultNew " : "") + (isNumber(c.type) ? "num" : "")}>
                     {c.name}
-                    <small>{typeName(c.type)}</small>
+                    {added.includes(c) && !big && <em>{t("resultNew")}</em>}
+                    {!big && <small>{typeName(c.type)}</small>}
                   </th>
                 ))}
               </tr>
@@ -243,10 +329,12 @@ function Run({ view, actions }: { view: View; actions: Actions }) {
               {sample.map((row, r) => (
                 <tr key={r}>
                   {columns.map((c, i) => {
-                    const value = show(Array.isArray(row) ? row[i] : (row as Record<string, unknown>)[c.name]);
+                    const given = Array.isArray(row) ? row[i] : (row as Record<string, unknown>)[c.name];
+                    const empty = big && (given === null || given === undefined);
+                    const value = empty ? t("pyEmptyCell") : show(given);
                     return (
-                      <td key={i} title={value}>
-                        {value}
+                      <td key={i} title={value} className={(isNumber(c.type) ? "num " : "") + (empty ? "emptyCell" : "")}>
+                        {isNumber(c.type) && !empty ? figure(c.name, value) : value}
                       </td>
                     );
                   })}
@@ -255,22 +343,31 @@ function Run({ view, actions }: { view: View; actions: Actions }) {
             </tbody>
           </table>
         </div>
+        {current && <Tallies columns={texts} rows={rows} given={data!.tallies} total={data!.rows_out ?? 0} />}
       </>
     );
   }
   return (
     <div className={"sqlResult" + done} role="status">
+      {head}
+      {result && codeFiles.dirty() && takesPython(view.step) && <p className="pyOld">{t("pyUsesSaved")}</p>}
       {body}
     </div>
   );
 }
 
-function Failure({ view, actions }: { view: View; actions: Actions }) {
+/** The line an error names, or where its unknown column is written. */
+function fault(view: View) {
   const data = view.result!.data!;
   const names = view.sources.flatMap((s) => (s.columns || []).map((c) => c.name));
   const missing = typeof data.column === "string" && !names.includes(data.column) ? data.column : null;
   const at = missing ? find(view.sql, missing, data.line) : undefined;
-  const line = data.line ?? at?.line;
+  return { data, names, missing, at, line: data.line ?? at?.line };
+}
+export const errorLine = (view: View) => (view.current && !view.result!.running && view.result!.data?.error ? fault(view).line : undefined);
+
+function Failure({ view, actions }: { view: View; actions: Actions }) {
+  const { data, names, missing, at, line } = fault(view);
   const message = missing ? t("sqlStepUnknown", { name: missing }) : data.error!;
   const where = line ? t("sqlStepOnLine", { line }) : "";
   // A syntax error already names its line.

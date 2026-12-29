@@ -74,7 +74,7 @@ export function Strips({
             <br />
             <span>{data ? `${s.done}/${s.total}` : ""}</span>
             <br />
-            <button className="lbAdd" aria-label={addLabel(s.band)} onClick={() => onAdd(s.band)}>
+            <button className="lbAdd" title={addLabel(s.band)} aria-label={addLabel(s.band)} onClick={() => onAdd(s.band)}>
               +
             </button>
           </strong>

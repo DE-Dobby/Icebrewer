@@ -3,24 +3,56 @@
 import { flushSync } from "react-dom";
 import { fill, t } from "../core/i18n";
 import {
-  canResume, inputsFor, phaseLabel, resumeReason, rowLabel, stepRows, tableSummary, uncertainTables,
+  resumeOffered, inputsFor, phaseLabel, resumeReason, rowLabel, statusText, stepRows, stoppedSaid, tableSummary, uncertainTables,
 } from "../core/outcome";
-import { confirmation, resumeRun, startRun, unwiredQuestion } from "../core/run";
-import { loadWords } from "../core/session";
-import { add, redraw, selectStep, state, undoEdit } from "../core/store";
+import { confirmation, resumeOverCode, startRun, unwiredQuestion } from "../core/run";
+import { loadWords, taken } from "../core/session";
+import { add, redraw, selectStep, use, state, undoEdit } from "../core/store";
 import { order } from "../core/model";
 import { schema } from "../core/kinds";
 import { num } from "../core/values";
-import { RunDateChip } from "./RunDate";
 import { page } from "../core/session";
 import { DupAdd } from "./Result";
 import { runParts } from "./registry";
-import { logOpener } from "./Reports";
 import { commands, guard } from "./menu";
-import { closeNow, Modal } from "./Messages";
+import { closeNow, historyHref, Modal } from "./Messages";
+import { open as openPreview } from "../flow/state";
 import { useEditor } from "./useEditor";
+import { waitText } from "../ui/range";
+import { readData, request } from "../core/server";
 
 export const executing = () => !!state.liveRun || state.localRun;
+
+/** Give up the attempts which are left. */
+async function stopRetry(run_id: string) {
+  try {
+    const data = await readData(await request("retry_stop", { job: state.job, run_id }));
+    if (data.error) throw Error(data.error);
+  } catch (error: any) {
+    state.alert = error.message || t("actionError");
+    redraw();
+  }
+}
+
+/** The notice is of a Stop which left no run of its own: what is recorded is the run before. */
+const stoppedSince = (s: { notice: string; runs: any[]; runBefore: string }) =>
+  (s.notice === t("lineStoppedEarly") || s.notice === t("lineCancelled"))
+  && String(s.runs[0]?.run_id) + " " + s.runs[0]?.started === s.runBefore;
+
+/** How the latest run ended, when, and over how many steps. */
+function LastRun({ run, steps, before }: { run: any; steps: number; before: boolean }) {
+  const lang = document.documentElement.lang || "en", at = new Date(run.started);
+  const day = at.toDateString() === new Date().toDateString()
+    ? new Intl.RelativeTimeFormat(lang, { numeric: "auto" }).format(0, "day")
+    : at.toLocaleDateString(lang, { month: "short", day: "numeric" });
+  return (
+    <span id="lastRun" className={before ? "mu" : run.status === "success" ? "good" : run.status === "failed" || run.status === "partial" ? "bad" : "mu"}>
+      <b>{t(before ? "runBefore" : "lastRun") + " " + statusText(run.status).toLocaleLowerCase(lang)}</b>
+      {" · " + day + " " + at.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}
+      {steps ? " · " + fill(t("histSteps"), { count: num(steps) }) : null}
+    </span>
+  );
+}
 
 /** "Planned · …" under the graph, and after a run what was written. */
 export function Receipt() {
@@ -55,12 +87,12 @@ export function Receipt() {
   };
   return (
     <div id="receipt">
-      <RunDateChip />
       <span id="plans">{line}</span>
       <button className="bt" id="addLoad" hidden={!keys.length || !!tables.length || s.localRun || !!s.liveRun} onClick={(e) => guard.run(() => {
         flushSync(addLoad);
         document.querySelector<HTMLElement>('#ins [data-c="0"]')?.focus();
       }, e.currentTarget)}>{t("addTarget")}</button>
+      {s.baseline && s.runs[0] && s.runs[0].status !== "running" && !s.localRun && !s.liveRun ? <LastRun run={s.runs[0]} before={stoppedSince(s)} steps={s.counted?.run === s.runs[0].run_id ? s.counted!.steps : 0} /> : null}
       <div id="unused">{unusedText}</div>
     </div>
   );
@@ -72,7 +104,7 @@ export const repair = {
   step: (key: string, failed?: any) => {
     if (runParts.tableRepair?.(key)) return;
     const n = state.N[key], check = failed || (n.record as any)?.checks?.find((c: any) => !c.ok) || (state.lastFailure?.key === key && state.lastFailure.check);
-    flushSync(() => selectStep(key, true));
+    flushSync(() => { selectStep(key); use(); });
     let field: string | null = null;
     if (n.t === "chk" && check) {
       flushSync(() => runParts.checkReveal?.(key, check));
@@ -95,25 +127,29 @@ export function Outcome() {
   const failed = Object.keys(s.N).find((k) => s.S[k] === "failed") || (s.lastFailure && s.N[s.lastFailure.key] ? s.lastFailure.key : undefined);
   const relevant = failed && failed === s.lastFailure?.key ? inputsFor(failed!) : null;
   const edited = relevant && relevant.signature !== s.lastFailure.signature;
-  const resumeFirst = canResume() && (!relevant || (edited ? relevant.valid : s.lastFailure.code !== "fix_settings"));
-  const blocked = !Object.keys(s.N).length || s.busy || s.checkingInsert || !!s.rawConflict || !!s.review;
-  const retry = s.lastFailure && s.lastFailure.code !== "fix_settings" && s.N[s.lastFailure.key] && inputsFor(s.lastFailure.key).signature === s.lastFailure.signature;
-  const reason = offer && canResume() && retry ? t("retryHint") : offer ? resumeReason(outcome.resume) || (!canResume() ? t("resumeEdited") : "") : "";
+  const resumeFirst = resumeOffered() && (!relevant || (edited ? relevant.valid : s.lastFailure.code !== "fix_settings"));
+  const blocked = !Object.keys(s.N).length || s.busy || taken() || s.checkingInsert || !!s.rawConflict || !!s.review;
+  // After a stop there is nothing to restore.
+  const retry = s.lastFailure && !["fix_settings", "interrupted"].includes(s.lastFailure.code) && s.N[s.lastFailure.key] && inputsFor(s.lastFailure.key).signature === s.lastFailure.signature;
+  // A stop is nothing to repair.
+  const stopped = !!outcome?.stopped;
+  const offered_ = offer ? resumeReason(outcome.resume) || (!resumeOffered() ? t("resumeEdited") : "") : "";
+  const reason = stopped ? [stoppedSaid(outcome), offered_].filter(Boolean).join(" ") : offer && resumeOffered() && retry ? t("retryHint") : offered_;
   const date = outcome?.run_date;
   const failedLine = failed && !running ? (
     <>
-      {(edited ? t("attempt") : t("failed")) + " · " + s.N[failed].n}
-      <button className={resumeFirst ? "bt" : "bt p"} id="repair" onClick={() => repair.step(failed)}>{t("fixStep")}</button>
+      {(stopped ? t("runStopped") : edited ? t("attempt") : t("failed")) + " · " + s.N[failed].n}
+      {stopped ? null : <button className={resumeFirst ? "bt" : "bt p"} id="repair" onClick={() => repair.step(failed)}>{t("fixStep")}</button>}
     </>
   ) : null;
   return (
     <>
       <section id="outcome" hidden={hidden}>
         <span id="failedStep" role="alert">{!hidden ? failedLine : null}</span>
-        <b id="loadSummary" role="status">{hidden ? "" : tableSummary(outcome)}</b>
-        <button title={date ? fill(t("rdResume"), { date }) : t("resumeHelp")} id="resumeRun" className={resumeFirst ? "bt p" : "bt"} hidden={!offer} disabled={blocked || !canResume()} onClick={keepFocus(resumeRun)}>{t("resumeJob")}</button>
+        <b id="loadSummary" role="status">{hidden ? "" : [stoppedSince(s) ? t("runBefore") : "", tableSummary(outcome)].filter(Boolean).join(" · ")}</b>
+        <button title={date ? fill(t("rdResume"), { date }) : t("resumeHelp")} id="resumeRun" className={resumeFirst ? "bt p" : "bt"} hidden={!offer} disabled={blocked || !resumeOffered()} onClick={keepFocus(resumeOverCode)}>{t("resumeJob")}</button>
         <button id="restartRun" className="bt" hidden={!offer} disabled={blocked} onClick={keepFocus((button) => startRun(false, button))}>{t("startOver")}</button>
-        <span id="resumeReason">{hidden ? "" : [uncertainTables(outcome), reason, date && offer && canResume() && !blocked ? fill(t("rdResume"), { date }) : ""].filter(Boolean).join(" ")}</span>
+        <span id="resumeReason">{hidden ? "" : [uncertainTables(outcome), reason, date && offer && resumeOffered() && !blocked ? fill(t("rdResume"), { date }) : ""].filter(Boolean).join(" ")}</span>
       </section>
       <div role="status" id="removedEdit" hidden={!s.removed}>{s.removed} <button className="bt" id="undoEdit" onClick={() => undoEdit()}>{t("undoEdit")}</button></div>
       <div role="alert" id="alert" className="error" title={s.alertTitle || undefined}>{s.alert || (hidden ? failedLine : null)}{offered?.columns && offered.alert === s.alert && state.N[offered.key] ? <DupAdd step={offered.key} columns={offered.columns} /> : null}</div>
@@ -130,15 +166,19 @@ page.shown = (d, op) => {
   else return;
   redraw();
 };
-// The jobs list links to one run, shown over the workflow, or to the failed step.
+// The jobs list and the history link to the failed step, to a preview, or (older) to a run.
 function fromAddress() {
   const url = new URL(location.href), params = new URLSearchParams(url.search);
+  // Older links to a run of this job lead to its page in the history.
   if (params.has("run") || params.has("history")) {
-    commands.logs?.();
-    logOpener.open(state.runs.find((r: any) => r.run_id === params.get("run")));
-    url.searchParams.delete("run");
-    url.searchParams.delete("history");
+    return location.replace(historyHref(params.get("run")));
+  }
+  // A run of the history asks for the preview of its run date.
+  if (params.has("preview")) {
+    const day = params.get("preview");
+    url.searchParams.delete("preview");
     history.replaceState(null, "", url);
+    void openPreview(undefined, (state.runDate && day) || null);
   }
   // Edits which were brought back are not moved away from.
   if (!state.draft.discard && params.has("fix")) {
@@ -168,8 +208,7 @@ export function LivePanel() {
   const s = useEditor();
   const r = s.liveRun;
   let body = null;
-  if (r?.waiting) body = t("waitOperation");
-  else if (r?.starting) body = <h3 id="liveHeading">{t("running")}</h3>;
+  if (r?.starting) body = <h3 id="liveHeading">{t("running")}</h3>;
   else if (r) {
     const matched = s.liveMatched;
     const active = Object.keys(r.steps).filter((k) => r.steps[k].status === "running");
@@ -195,6 +234,17 @@ export function LivePanel() {
       </>
     );
   }
+  if (r?.retry)
+    body = (
+      <>
+        {body}
+        <div className="rgWait" role="status">
+          <p>{r.retry.said}</p>
+          <p>{waitText(r.retry)}</p>
+          <button type="button" className="bt" id="retryStop" onClick={() => stopRetry(r.run_id)}>{t("rgStop")}</button>
+        </div>
+      </>
+    );
   return <aside className="ins" id="live" hidden={!r} aria-labelledby="liveHeading">{body}</aside>;
 }
 

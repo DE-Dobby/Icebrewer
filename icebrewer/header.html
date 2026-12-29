@@ -1,25 +1,8 @@
-<style>
-  header, header b, header nav { display:flex; align-items:center; }
-  header { flex-wrap:wrap; gap:24px; padding:12px 22px; border-bottom:1px solid #eee6e1; }
-  header b { font-size:17px; }
-  header .home { display:flex; align-items:center; gap:6px; color:inherit; text-decoration:none; }
-  header .home:focus-visible { outline:2px solid #bf4106; outline-offset:3px; }
-  header nav { gap:22px; margin-left:auto }
-  #settingsLink {font-size:22px;min-width:36px;text-align:center}
-  header nav a { font:600 14px/1.5 var(--sans); text-decoration:none; color:inherit; border-bottom:2px solid transparent; }
-  header nav [aria-current] { color:#bf4106; border-color:currentColor; }
-  header a:hover { color:#ab3600; text-decoration:underline; }
-  @media(max-width:650px) {
-    header { padding:12px; }
-    header, header nav { gap:10px; }
-    header b { font-size:15px; }
-    header img { display:none; }
-  }
-</style>
-<header>
-  <b><a class="home" href="/jobs" aria-label="@@homeLink@@"><img src="/icebrewer.svg" width="30" height="30" alt="">Icebrewer</a></b>
-  <nav>
-    <a href="/jobs">@@jobs@@</a>
-    <a href="/connections" id="settingsLink" aria-label="@@jobSettings@@">⚙</a>
-  </nav>
-</header>
+<nav id="rail">
+  <a class="home" href="/jobs" title="@@homeLink@@" aria-label="@@homeLink@@"><img src="/icebrewer.svg" width="32" height="32" alt=""></a>
+  <a href="/jobs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h5v5H4z M15 15h5v5h-5z M6.5 9v6a2.5 2.5 0 0 0 2.5 2.500H15"/></svg><span>@@railJobs@@</span></a>
+  <a href="/care" title="@@careNav@@"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4z M4 10h16 M10 10v9"/></svg><span>@@railTables@@</span></a>
+  <a href="/history" class="runs" title="@@runHistory@@"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z M12 7v5l3 2"/></svg><span>@@railHistory@@</span></a>
+  <a href="/connections"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v5 M15 3v5 M7 8h10v3a5 5 0 0 1-10 0z M12 16v5"/></svg><span>@@connectionsTab@@</span></a>
+  <a class="gear" href="/connections" id="settingsLink" title="@@jobSettings@@" aria-label="@@jobSettings@@"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z M12 2v3 M12 19v3 M2 12h3 M19 12h3 M4.900 4.900l2.100 2.100 M17 17l2.100 2.100 M4.900 19.100L7 17 M17 7l2.100-2.100"/></svg></a>
+</nav>

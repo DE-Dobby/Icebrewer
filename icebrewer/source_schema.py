@@ -171,7 +171,7 @@ def local_schema(root, step):
 
 def describe(root, submitted, key, observed=None):
     """Plan against schemas only. Never execute a transform or open a database source."""
-    from . import combine, lineage, pipeline, preview, storage
+    from . import combine, lineage, new_columns, pipeline, preview, storage
 
     steps = {
         k: {
@@ -194,6 +194,7 @@ def describe(root, submitted, key, observed=None):
     cache = {}
     active = set()
     cat = preview.readonly(root)
+    steps = new_columns.mark(steps, steps)
 
     def resolve(k):
         if k in cache:
@@ -243,6 +244,10 @@ def describe(root, submitted, key, observed=None):
                 info["inputs"][dep] = columns(schema) if schema is not None else []
             if schema is not None:
                 schemas[dep] = schema
+        if kind == "python":
+            # Only running the code would tell its columns, and this runs none.
+            info["needs_preview"] = True
+            return None
         if not schemas or any(dep not in schemas for dep in step["inputs"]):
             return None
         if kind == "aggregate":

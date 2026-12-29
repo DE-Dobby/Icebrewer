@@ -86,6 +86,11 @@ export function Tidy({ step, n }: PanelProps) {
     const now = keep(n);
     now.edits = now.edits.filter((e) => e.from !== from || e.listed || changed(e));
   };
+  const forget = (from: string, focused: string) =>
+    change(() => {
+      const now = keep(n);
+      now.edits = now.edits.filter((e) => e.from !== from);
+    }, focused);
   const onRow = (from: string, kind: string, mutate: () => void) => {
     wait.current = 600;
     edit(() => {
@@ -95,7 +100,14 @@ export function Tidy({ step, n }: PanelProps) {
   };
 
   const tableActions: TableActions = {
-    keep: (from, on) => onRow(from, "keep", () => void (row(from).drop = !on)),
+    keep: (from, on) => {
+      if (on || !columns || known.has(from)) return onRow(from, "keep", () => void (row(from).drop = !on));
+      // A column which is not there any more has nothing to leave out: its
+      // settings go, and the focus goes to the row beside it.
+      const seen = rows.filter((r) => !hidden.has(r.name));
+      const at = seen.findIndex((r) => r.name === from), beside = seen[at + 1] ?? seen[at - 1];
+      forget(from, beside ? "keep:" + beside.name : "new");
+    },
     name: (from, name) => onRow(from, "name", () => void (row(from).name = name)),
     type: (from, type) => onRow(from, "type", () => void (row(from).type = type === "decimal" ? "decimal(18,2)" : type)),
     size: (from, index, text) => {
@@ -106,11 +118,7 @@ export function Tidy({ step, n }: PanelProps) {
         entry.type = `decimal(${value[0]},${value[1]})`;
       }, `${id}:size${index}:${from}`);
     },
-    back: (from) =>
-      change(() => {
-        const now = keep(n);
-        now.edits = now.edits.filter((e) => e.from !== from);
-      }, "name:" + from),
+    back: (from) => forget(from, "name:" + from),
     search: (text, list) => {
       // What follows the list stays where it is while searching.
       list.style.height = text ? list.style.height || list.offsetHeight + "px" : "";

@@ -1,71 +1,33 @@
 // The SQL step keeps its one text area, so typing, IME and undo stay native.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { CodeArea, insertText, place, reveal, showLine } from "../../code/CodeArea";
+import { askStep as ask, inputs, parentsOf, signatureOf } from "../../code/inputs";
+import { keepTab, Strip, useWideFrame } from "../../code/wide";
 import { ColumnsBelow, KnownLists } from "../../dialogs/assist/ColumnsBelow";
 import { t } from "../../core/i18n";
-import { editorRead, onStale } from "../../core/server";
-import { edit, opens, redraw, serialize, state, stepId } from "../../core/store";
-import { stepSignature } from "../../core/steps";
+import { onStale } from "../../core/server";
+import { edit, redraw, state, stepId } from "../../core/store";
 import { composing, sqlBare, sqlName, typeName } from "../../core/values";
 import type { PanelProps } from "../../editor/registry";
-import { SqlBox, type Actions, type Answer, type Result, type View } from "./Box";
-import { ident, lineSpan, suggest, type Context, type Item, type Names, type Source } from "./logic";
+import { errorLine, SqlBox, type Actions, type Result, type View } from "./Box";
+import { ident, suggest, type Context, type Item, type Names, type Source } from "./logic";
 import { ParentStep } from "../../ui/ParentStep";
 
 const names: Names = { bare: sqlBare, quoted: sqlName };
-const results = new Map<string, Result>(), answers = new Map<string, Answer>();
+const results = new Map<string, Result>();
 onStale(() => {
-  answers.clear();
   // A file may have changed, so an earlier result is no longer current.
   for (const result of results.values()) result.signature = null;
   redraw();
 });
 
-const parentsOf = (key: string) => state.E.filter((e) => e[1] === key).map((e) => e[0]);
-const signatureOf = (key: string) => JSON.stringify(parentsOf(key).map((_, i) => stepSignature(key, i)));
-const ask = <T,>(key: string, want: string, extra: object = {}) =>
-  editorRead<T>("step", { job: state.job, revision: state.revision, steps: serialize(), key, want, ...extra }).catch(
-    (e) => ({ error: (e as Error).message }) as T,
-  );
-
-// Columns of every input, read again only when what feeds them changes.
-function inputs(key: string, load = false): Answer {
-  if (!parentsOf(key).length) return { data: { inputs: [] } };
-  const signature = signatureOf(key);
-  let answer = answers.get(signature);
-  // A read which failed is asked again at the next opening.
-  if (answer && !(load && answer.data?.deferred) && !(answer.data?.error && answer.at !== opens.count)) return answer;
-  const next: Answer = (answer = { loading: true, at: opens.count });
-  answers.set(signature, next);
-  ask<Answer["data"]>(key, "inputs", load ? { load: true } : {}).then((data) => {
-    Object.assign(next, { loading: false, data });
-    redraw();
-  });
-  return answer;
-}
-
 // Names are known even while their columns are not.
 const sourcesOf = (key: string, answer = inputs(key)): Source[] =>
   parentsOf(key).map((step) => ({ step, title: state.N[step].n, columns: answer.data?.inputs?.find((i) => i.step === step)?.columns }));
 
-// Where the word starts, measured with a copy of the text area's text.
-function place(field: HTMLTextAreaElement, at: number) {
-  const mirror = document.createElement("div"), style = getComputedStyle(field);
-  for (const name of ["font", "letterSpacing", "padding", "border", "boxSizing", "tabSize", "lineHeight", "whiteSpace", "overflowWrap", "wordBreak"] as const)
-    mirror.style[name] = style[name];
-  Object.assign(mirror.style, { position: "absolute", visibility: "hidden", top: "0", left: "0", width: field.clientWidth + "px", whiteSpace: "pre-wrap", overflowWrap: "break-word" });
-  mirror.textContent = field.value.slice(0, at);
-  const mark = document.createElement("span");
-  mark.textContent = "\u200b";
-  mirror.append(mark);
-  field.parentElement!.append(mirror);
-  const found = { left: mark.offsetLeft, top: mark.offsetTop + parseFloat(style.lineHeight) };
-  mirror.remove();
-  return { left: field.offsetLeft + found.left, top: field.offsetTop + Math.min(field.clientHeight, Math.max(0, found.top - field.scrollTop)) + 4 };
-}
-
 // The large view and the column lists stay as left until another SQL step is opened.
-const kept = { step: -1, big: false, search: {} as Record<string, string>, expanded: {} as Record<string, boolean> };
+const kept = { step: -1, big: false, whole: true, search: {} as Record<string, string>, expanded: {} as Record<string, boolean> };
 
 type Completion = { items: Item[]; context: Context; active: number };
 
@@ -73,11 +35,12 @@ export function SqlStep({ step, n }: PanelProps) {
   const area = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const id = stepId(n);
-  if (kept.step !== id) Object.assign(kept, { step: id, big: false, search: {}, expanded: {} });
+  if (kept.step !== id) Object.assign(kept, { step: id, big: false, whole: true, search: {}, expanded: {} });
   const [big, setBig] = useState(kept.big);
   const [search, setSearch] = useState(kept.search);
+  const [whole, setWhole] = useState(kept.whole);
   const [expanded, setExpanded] = useState(kept.expanded);
-  useEffect(() => void Object.assign(kept, { big, search, expanded }), [big, search, expanded]);
+  useEffect(() => void Object.assign(kept, { big, whole, search, expanded }), [big, whole, search, expanded]);
   const [completion, setCompletion] = useState<Completion | null>(null);
   // The handlers of one event see what the one before it set.
   const open = useRef<Completion | null>(null);
@@ -116,9 +79,10 @@ export function SqlStep({ step, n }: PanelProps) {
   useLayoutEffect(() => {
     if (!completion) return;
     const field = area.current!, pop = box.current!.querySelector<HTMLElement>(".sqlPop")!;
-    const at = place(field, completion.context.start);
+    const frame = pop.parentElement!;
+    const at = place(field, completion.context.start, frame);
     pop.style.top = at.top + "px";
-    pop.style.left = Math.max(0, Math.min(at.left, field.parentElement!.clientWidth - pop.offsetWidth)) + "px";
+    pop.style.left = Math.max(0, Math.min(at.left, frame.clientWidth - pop.offsetWidth)) + "px";
   }, [completion?.items]);
   useEffect(() => {
     const field = area.current!;
@@ -129,16 +93,7 @@ export function SqlStep({ step, n }: PanelProps) {
     show({ ...now, active: (at + now.items.length) % now.items.length });
   };
 
-  // Undo keeps working only for text the browser inserted itself.
-  function insert(text: string, start?: number, end?: number) {
-    const field = area.current!;
-    field.focus({ preventScroll: true });
-    if (start !== undefined) field.setSelectionRange(start, end!);
-    if (!document.execCommand("insertText", false, text)) {
-      field.setRangeText(text, field.selectionStart, field.selectionEnd, "end");
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-  }
+  const insert = (text: string, start?: number, end?: number) => insertText(area.current!, text, start, end);
   function quietly(action: () => void) {
     quiet.current = true;
     action();
@@ -149,14 +104,14 @@ export function SqlStep({ step, n }: PanelProps) {
     const now = state.N[step];
     hide();
     if (!now?.c[0][1].trim() || !parentsOf(step).length) return redraw();
-    const signature = JSON.stringify([now.c[0][1], signatureOf(step)]);
+    const signature = JSON.stringify([now.c[0][1], signatureOf(step), whole]);
     if (results.get(step)?.running === signature) return;
     const result: Result = { running: signature, signature };
     results.set(step, result);
     redraw();
     const started = performance.now();
     // Running is the request to read, however large the input is.
-    result.data = await ask<Result["data"]>(step, "effect", { load: true });
+    result.data = await ask<Result["data"]>(step, "effect", { load: true, ...(!whole && { sample: 1000 }) });
     result.seconds = (performance.now() - started) / 1000;
     result.running = null;
     redraw();
@@ -167,12 +122,16 @@ export function SqlStep({ step, n }: PanelProps) {
     // A height dragged by hand belongs to one size.
     area.current!.style.height = "";
     flushSync(() => setBig(next));
-    if (refocus) area.current!.focus({ preventScroll: true });
+    if (!refocus) return;
+    area.current!.focus({ preventScroll: true });
+    reveal(area.current!);
   }
+  useWideFrame(box, big);
 
   const actions: Actions = {
     run: () => void run(),
     size: (next) => size(next),
+    whole: setWhole,
     put: (text) => {
       const field = area.current!, before = field.value.slice(0, field.selectionStart);
       quietly(() => insert((/[\p{L}\p{N}_")]$/u.test(before) ? " " : "") + text));
@@ -197,26 +156,23 @@ export function SqlStep({ step, n }: PanelProps) {
       hide();
     },
     fix: (text, start, end) => quietly(() => insert(text, start, end)),
-    line: (line) => {
-      const span = lineSpan(area.current!.value, line);
-      if (!span) return;
-      area.current!.focus();
-      area.current!.setSelectionRange(span.start, span.end);
-    },
+    line: (line) => showLine(area.current!, line),
   };
 
   const answer = inputs(step), result = results.get(step);
   const view: View = {
     step,
+    name: n.n,
     sql: n.c[0][1],
     connected: !!parentsOf(step).length,
     big,
+    whole,
     search,
     expanded,
     answer,
     sources: sourcesOf(step, answer),
     result,
-    current: !!result && result.signature === JSON.stringify([n.c[0][1], signatureOf(step)]),
+    current: !!result && result.signature === JSON.stringify([n.c[0][1], signatureOf(step), whole]),
     items: completion?.items ?? null,
     active: completion?.active ?? 0,
     names,
@@ -224,10 +180,14 @@ export function SqlStep({ step, n }: PanelProps) {
 
   const write = (
     <label>
-      {n.c[0][0]}
+      {!big && n.c[0][0]}
+      <CodeArea text={n.c[0][1]} language="sql" wide={big} errorLine={errorLine(view)}>
       <textarea
         ref={area}
+        // Lines of code do not break in the wide view.
+        wrap={big ? "off" : "soft"}
         data-c="0"
+        aria-label={big ? n.c[0][0] : undefined}
         required
         aria-describedby="hint0"
         spellCheck={false}
@@ -260,6 +220,10 @@ export function SqlStep({ step, n }: PanelProps) {
             return;
           }
           if (!open.current || e.metaKey || e.ctrlKey || e.altKey) return;
+          // Enter does not put a name in the place of a word which it does not begin
+          // with, unless that name was chosen in the list: it ends the line.
+          const { items, active, context } = open.current;
+          if (e.key === "Enter" && !e.shiftKey && !active && !items[0].label.toLowerCase().startsWith(context.prefix.toLowerCase())) return hide();
           if (e.key === "ArrowDown" || e.key === "ArrowUp") activate(open.current.active + (e.key === "ArrowDown" ? 1 : -1));
           else if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) actions.accept(open.current.active);
           else if (e.key === "Escape") hide();
@@ -271,6 +235,7 @@ export function SqlStep({ step, n }: PanelProps) {
           e.stopPropagation();
         }}
       />
+      </CodeArea>
       <small className="fieldError" id="hint0" />
     </label>
   );
@@ -279,12 +244,10 @@ export function SqlStep({ step, n }: PanelProps) {
     <>
       <div className="fs"><ParentStep step={step} needed={1} /></div>
       <ColumnsBelow step={step} n={n} />
-      <div className="sqlShade" hidden={!big} onClick={() => size(false)} />
       <div
         ref={box}
         className={big ? "sqlStep sqlBig" : "sqlStep"}
         role={big ? "dialog" : undefined}
-        aria-modal={big || undefined}
         aria-label={big ? t("sqlStepDialog") : undefined}
         onKeyDown={(e) => {
           if (!big || composing(e.nativeEvent)) return;
@@ -293,17 +256,16 @@ export function SqlStep({ step, n }: PanelProps) {
             e.stopPropagation();
             size(false, false);
             focus("sqlStep:size");
-          } else if (e.key === "Tab" && !e.defaultPrevented) {
-            // Focus stays in the large view until it is closed.
-            const items = [...box.current!.querySelectorAll<HTMLButtonElement>("button,input,textarea,[tabindex]")].filter((item) => !item.disabled && item.offsetParent !== null);
-            const edge = e.shiftKey ? items[0] : items.at(-1);
-            if (document.activeElement === edge) {
-              e.preventDefault();
-              (e.shiftKey ? items.at(-1)! : items[0]).focus();
-            }
-          }
+          } else keepTab(e, box.current!);
         }}
       >
+        {big && (
+          <Strip step={step} failedLine={view.current ? errorLine(view) : undefined} rows={view.current && result?.data && !result.data.partial && !result.data.error ? result.data.rows_out : undefined}>
+            <button type="button" className="bt codeBack" data-f="sqlStep:size" aria-expanded onClick={() => size(false)}>
+              {t("codeBack")}
+            </button>
+          </Strip>
+        )}
         <SqlBox view={view} actions={actions} write={write} />
       </div>
       <KnownLists step={step} />

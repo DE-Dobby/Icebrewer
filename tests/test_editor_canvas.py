@@ -112,19 +112,25 @@ def test_wide_table_says_it_scrolls(tmp_path, browser, lang, size):  # noqa: F81
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
-def test_step_opens_settings_until_it_has_a_result(tmp_path, browser, lang):  # noqa: F811
+def test_a_click_shows_the_settings_and_the_result_at_once(tmp_path, browser, lang):  # noqa: F811
     chain(tmp_path, 3)
     with editor(tmp_path, browser, lang) as page:
-        current = page.locator("#ins .tabs [aria-selected=true]")
-        for key in ("step_1", "orders", "publish"):
-            page.click(f".n[data-k='{key}']")
-            assert current.get_attribute("data-b") == "cfg"
-        with page.expect_response("**/run"):
-            page.click("#go")
-        page.wait_for_selector(".n.sv.ok")
-        for key in ("step_1", "orders", "publish"):
-            page.click(f".n[data-k='{key}']")
-            assert current.get_attribute("data-b") == "main"
+        for ran in (False, True):
+            if ran:
+                with page.expect_response("**/run"):
+                    page.click("#go")
+                page.wait_for_selector(".n.sv.ok")
+            for key in ("step_1", "publish"):
+                page.click(f".n[data-k='{key}']")
+                page.locator("#ins .setPane #stepInputs").wait_for()
+                assert page.locator("#ins .setPane #nm").input_value()
+                assert page.locator('#ins .resPane [data-b="main"]').is_visible()
+                assert page.locator("#ins .resBody").is_visible() == ran
+                assert not page.locator('#ins [data-b="cfg"]').count()
+                # Only looked at: nothing to finish, and nothing changed.
+                assert not page.locator("#stepBar").is_visible()
+                assert page.locator("#save").is_disabled()
+                assert not page.locator("#discardDraft").is_visible()
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -162,7 +168,9 @@ def test_scrolling_job_finds_a_step_on_its_cards(tmp_path, browser, lang):  # no
 def test_job_that_fits_has_no_search_on_its_cards(tmp_path, browser):  # noqa: F811
     chain(tmp_path, 3)
     with editor(tmp_path, browser, "en") as page:
-        assert not page.is_visible("#findStep")
+        # The canvas always has its search; only the list of matches waits for words.
+        assert page.is_visible("#findStep")
+        assert not page.is_visible("#found")
 
 
 # The cards which the line leaving one card for a table passes through.
@@ -172,21 +180,23 @@ CROSSED = """([from, filter]) => {
   const along = line => [...Array(401).keys()].map(i => line
     .getPointAtLength(line.getTotalLength() * i / 400)
     .matrixTransform(line.getScreenCTM()));
-  const source = box(from);
-  // It leaves the foot of its card and does not end at the filter.
-  const [points] = [...document.querySelectorAll('#sv .eg .e')].map(along).filter(p => {
-    const first = p[0], last = p[p.length - 1], to = box(filter);
-    return Math.abs(first.x - source.x - source.width / 2) < 3
-      && Math.abs(first.y - source.bottom) < 3
-      && Math.abs(last.y - to.top) > 3;
-  });
+  const source = box(from), z = source.width / 132;
+  // The flow runs from left to right: the line leaves the right side of its
+  // shape (132 wide, its middle 22 down) and does not end at the filter.
+  const leaves = (p, b) => Math.abs(p.x - (b.x + b.width / 2 + 24 * z)) < 3
+    && Math.abs(p.y - (b.y + 22 * z)) < 3;
+  const comes = (p, b) => Math.abs(p.x - (b.x + b.width / 2 - 24 * z)) < 3
+    && Math.abs(p.y - (b.y + 22 * z)) < 3;
+  const [points] = [...document.querySelectorAll('#sv .eg .e')].map(along).filter(p =>
+    leaves(p[0], source) && !comes(p[p.length - 1], box(filter)));
   const end = points[points.length - 1];
   return cards.filter(card => {
     const r = card.getBoundingClientRect(), k = card.dataset.k;
-    const itsEnd = k === from || (Math.abs(end.x - r.x - r.width / 2) < 3
-      && Math.abs(end.y - r.top) < 3);
+    const itsEnd = k === from || comes(end, r);
+    // A step is its shape and its words, 60 wide around its middle.
+    const mid = r.x + r.width / 2;
     return !itsEnd && points.some(
-      p => p.x > r.left && p.x < r.right && p.y > r.top && p.y < r.bottom);
+      p => p.x > mid - 30 * z && p.x < mid + 30 * z && p.y > r.top && p.y < r.bottom);
   }).map(card => card.dataset.k);
 }"""
 
@@ -239,8 +249,12 @@ def test_a_source_added_after_discarding_a_step_is_placed_as_without_it(
                 page.click('#stepLeave [data-choice="drop"]')
             card = page.locator("#cv .n[data-k=file]")
             card.wait_for()
-            assert zoom(page) > wide  # Discarding it fits the job anew.
-            return card.evaluate("n => parseFloat(n.style.left)")
+            # Discarding it fits the job anew. The new source takes the free
+            # row, so the job may be as tall as before.
+            assert page.locator("#cv .n.sv").count() == 3
+            assert zoom(page) >= wide
+            # Sources share a column: the free place of one is its row.
+            return card.evaluate("n => parseFloat(n.style.top)")
 
     assert placed(tmp_path / "after", False) == pytest.approx(
         placed(tmp_path / "first", True), abs=1
@@ -263,12 +277,11 @@ def test_a_step_added_after_discarding_a_setting_is_placed_in_the_fitted_view(
         with editor(folder, browser, lang) as page:
             page.set_viewport_size({"width": 900, "height": 800})
             page.click("#cv .n[data-k=orders]")
-            page.click('[data-b="cfg"]')
             page.fill('#ins [data-c="0"]', "")
             if scrolled:
                 was, now = page.locator("#vw").evaluate(
-                    "v => { const was = v.scrollLeft; v.scrollLeft += 90;"
-                    " return [was, v.scrollLeft]; }"
+                    "v => { const was = v.scrollTop; v.scrollTop += 90;"
+                    " return [was, v.scrollTop]; }"
                 )
                 assert now > was
             before = set(page.locator("#cv .n").evaluate_all("all => all.map(n => n.dataset.k)"))
@@ -277,7 +290,7 @@ def test_a_step_added_after_discarding_a_setting_is_placed_in_the_fitted_view(
             page.click('#stepLeave [data-choice="drop"]')
             page.wait_for_function("n => document.querySelectorAll('#cv .n').length > n", arg=len(before))
             return page.locator("#cv .n").evaluate_all(
-                "(all, before) => parseFloat(all.find(n => !before.includes(n.dataset.k)).style.left)",
+                "(all, before) => parseFloat(all.find(n => !before.includes(n.dataset.k)).style.top)",
                 list(before),
             )
 

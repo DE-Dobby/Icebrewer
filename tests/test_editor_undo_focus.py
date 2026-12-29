@@ -23,9 +23,6 @@ def test_undo_keeps_the_focus_in_the_group_step(tmp_path, browser, lang):  # noq
     (tmp_path / "orders.yaml").write_text(JOB)
     with editor(tmp_path, browser, lang) as page:
         card(page, "totals").click()
-        tab = page.locator('#ins [data-b="cfg"]')
-        if tab.get_attribute("aria-selected") != "true":
-            tab.click()
         # A removed calculation: the focus is on the link below, before and after.
         remove = page.locator('#ins [data-f="c0:remove"]')
         remove.click()

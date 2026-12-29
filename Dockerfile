@@ -14,6 +14,12 @@ LABEL org.opencontainers.image.title="Icebrewer" \
       org.opencontainers.image.licenses="Apache-2.0 AND OFL-1.1 AND MIT"
 ENV HOME=/home/icebrewer PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 RUN useradd -m -u 10001 icebrewer && chmod 755 "$HOME" && install -d -o icebrewer /work
+# Git keeps the change history. A mounted project folder often belongs to another
+# user than the one of the container, and Git would refuse its repository.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/* \
+    && git config --system --add safe.directory '*'
 COPY LICENSE /usr/share/doc/icebrewer/LICENSE
 RUN --mount=type=bind,from=build,source=/wheel,target=/wheel \
     wheel=$(echo /wheel/*.whl) && \

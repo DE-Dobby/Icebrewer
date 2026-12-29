@@ -51,7 +51,7 @@
       "key": "customer_id",
       "name": "Customer grades",
       "type": "join",
-      "x": 800,
+      "x": 676,
       "y": 256
      },
      "orders": {
@@ -69,7 +69,7 @@
       ],
       "name": "Positive amounts",
       "type": "filter",
-      "x": 800,
+      "x": 676,
       "y": 136
      },
      "publish": {
@@ -115,7 +115,7 @@
       "y": 376
      }
     },
-    "tab": "cfg"
+    "tab": "main"
    },
    "token": "…"
   },
@@ -145,7 +145,7 @@
      "key": "customer_id",
      "name": "Customer grades",
      "type": "join",
-     "x": 800,
+     "x": 676,
      "y": 256
     },
     "orders": {
@@ -163,7 +163,7 @@
      ],
      "name": "Positive amounts",
      "type": "filter",
-     "x": 800,
+     "x": 676,
      "y": 136
     },
     "publish": {

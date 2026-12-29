@@ -16,8 +16,15 @@ export const useStrings = (sentences: Record<string, string>) => {
 export const fill = (text: string, values: Record<string, unknown> = {}) =>
   text.replace(/\{(\w+)\}/g, (all, key) => (Object.hasOwn(values, key) ? String(values[key]) : all));
 
+const read = () => JSON.parse(document.getElementById("i18n")!.textContent!) as Record<string, string>;
+
+/** The sentences of a part which is fetched after the page. */
+export const addStrings = (more: Record<string, string>) => {
+  strings = { ...(strings ?? read()), ...more };
+};
+
 export const t = (key: Key, values?: Record<string, unknown>) => {
-  strings ??= JSON.parse(document.getElementById("i18n")!.textContent!) as Record<string, string>;
+  strings ??= read();
   return fill(strings[key], values);
 };
 

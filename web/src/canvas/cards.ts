@@ -21,7 +21,7 @@ export interface CardStep {
   c: [string, string][];
   rules?: { kind: string; col: string; arg: string }[];
   search?: unknown;
-  record?: { short_error?: string; account?: { warnings?: unknown[] } };
+  record?: { short_error?: string; stopped?: boolean; account?: { warnings?: unknown[] } };
 }
 
 /** A step of a run, as /progress and /run answer it. */
@@ -30,6 +30,7 @@ export interface Progress {
   outcome?: string;
   blocked_by?: string;
   short_error?: string;
+  stopped?: boolean;
   error?: string;
   rows?: number | string | null;
   duration?: number;
@@ -49,6 +50,7 @@ export interface CardWords {
   stepName: (key: string) => string;
   database: (connection: string) => string | undefined;
   warning: (account: unknown, warning: unknown) => string;
+  notes: (account: unknown, key: string) => string[];
 }
 
 export function phase(step: Progress): string {
@@ -70,11 +72,9 @@ export function station(band: Band, type: string, state: string): Station {
   const [symbol, box, style]: [string, string, Station["style"]] =
     state === "running"
       ? ["art-bear", "-42 -92 84 102", "working"]
-      : state === "written"
-        ? ["art-cube", "-34 -45 68 52", "written"]
-        : state === "failed"
+      : state === "failed"
           ? ["kind-error", "0 0 16 16", "cross"]
-          : ["kind-" + type, "0 0 16 16", "tile"];
+          : ["kind-" + type, "0 0 16 16", state === "written" ? "written" : "tile"];
   return { band, symbol, box, style };
 }
 
@@ -173,6 +173,8 @@ export interface CardInput {
   unfinished: string;
   changed: boolean;
   mark?: Mark;
+  /** The change of rows or columns; `alone` where no count stands before it. */
+  change?: (alone: boolean) => string;
 }
 
 export interface CardView {
@@ -188,6 +190,8 @@ export interface CardView {
   kind: string;
   detail: string;
   status: string;
+  /** What the step did to the rows or columns of its input. */
+  delta: string;
   /** The tone of the mark which the status is. */
   tone?: Mark["tone"];
   unfinished: boolean;
@@ -204,7 +208,9 @@ export function cardView(c: CardInput): CardView {
   const account = step.record?.account;
   const info = cardDetail(step, key, c.inputs, words);
   let full = step.t === "load" || step.t === "ice" ? step.c[0][1] || step.n : step.n;
-  const warnings = (account?.warnings || []).map((w) => words.warning(account, w)).join(" · ");
+  // A column the table gained is said in its history, not as a warning on the card.
+  const shown = (account?.warnings || []).filter((w) => (w as { kind?: string }).kind !== "addedColumns");
+  const warnings = [...shown.map((w) => words.warning(account, w)), ...words.notes(account, key)].join(" · ");
   let warned = false;
   if (warnings && !live && !starting) {
     full += " · " + warnings;
@@ -216,7 +222,7 @@ export function cardView(c: CardInput): CardView {
     state === "blocked" ? phaseLabel(step.record)
     : state === "already" ? t("stepAlreadyDone")
     : state === "skipped" ? t("notStarted")
-    : state === "failed" ? t("failed")
+    : state === "failed" ? step.record?.stopped ? t("runStopped") : t("failed")
     : state === "ok" ? t("success") + " " + step.r
     : "";
   let label = [title, stateLabel].filter(Boolean).join(" · ");
@@ -243,7 +249,7 @@ export function cardView(c: CardInput): CardView {
     if (s?.status === "waiting") classes.push("waiting");
     const shown = now === "ok" && step.t === "load" && wasWritten(s) ? "written" : now;
     drawing = station(band, step.t, shown);
-    if (account?.warnings?.length) full = step.n;
+    if (warnings) full = step.n;
     warned = false;
     status =
       !s ? ""
@@ -276,6 +282,9 @@ export function cardView(c: CardInput): CardView {
     if (mark) status = mark.text;
   }
   const changed = !unfinished && c.changed;
+  // Beside the row count of a finished step, or by itself where none stands.
+  const delta = !live && !starting && !unfinished && !mark && (state === "ok" || !status) ? c.change?.(!status) ?? "" : "";
+  if (delta) label += " · " + delta;
   if (!live && !starting)
     label = [label, unfinished ? c.unfinished : "", mark ? mark.label ?? mark.text : "", changed ? t("changedMark") : ""].filter(Boolean).join(" · ");
 
@@ -292,6 +301,7 @@ export function cardView(c: CardInput): CardView {
     kind: info.kind,
     detail: info.detail,
     status,
+    delta,
     tone: mark?.tone,
     unfinished,
     changed,

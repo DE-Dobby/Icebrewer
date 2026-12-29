@@ -13,7 +13,8 @@ import { Finder, type FinderOpen } from "./Finder";
 import { Gone } from "./Gone";
 import { host } from "./host";
 import { Keys } from "./Keys";
-import { loadWords, mappedColumns, splitName, tbType, type Column, type TableStep } from "./model";
+import { NewColumns } from "./NewColumns";
+import { gainedColumns, loadWords, mappedColumns, splitName, tbType, type Column, type TableStep } from "./model";
 import { TableOptions } from "./Options";
 import { Status } from "./Status";
 import { ParentStep } from "../../ui/ParentStep";
@@ -177,6 +178,19 @@ export function LoadPanel({ step: key }: PanelProps) {
       ) : null}
     </div>
   );
+  // Offered once a column has arrived which the table lacks, and while it is set.
+  const gained = exists && incoming?.data && detail?.data ? gainedColumns(n as TableStep, incoming.data, detail.data.columns) : [];
+  // Once offered it stays while this panel is here: choosing "stop" must not take it away.
+  const offered = useRef("");
+  if (gained.length || n.newColumns === "add") offered.current = key;
+  const offerNew = offered.current === key;
+  const addNote = mode === "upsert" ? t("ncAddKeys")
+    : mode === "replace_date" ? t("ncAddDays")
+    : mode === "overwrite" ? t("ncAddAll")
+    : gained.length && detail?.data?.rows ? t("ncAddRows", { rows: host.num(detail.data.rows) })
+    : t("ncAddEarlier");
+  const added = ((state.N[key].record as { account?: { warnings?: { kind: string; columns: string[] }[] } } | undefined)
+    ?.account?.warnings || []).filter((w) => w.kind === "addedColumns").flatMap((w) => w.columns);
   const dayNames = columns.filter((c) => /^(date|timestamp)/.test(c.type)).map((c) => c.name);
   if (n.dateColumn && !dayNames.includes(n.dateColumn)) dayNames.push(n.dateColumn);
   const day = (state.N[key].record as { day?: Parameters<typeof DayTable>[0]["day"] } | undefined)?.day;
@@ -264,6 +278,11 @@ export function LoadPanel({ step: key }: PanelProps) {
           <div id="tsOptions">
             <TableOptions host={host} stepKey={key} exists={exists} isNew={kind === "new"} columns={columns} changed={() => {}} />
           </div>
+          <NewColumns gained={gained} added={added} offer={offerNew} value={n.newColumns === "add" ? "add" : "stop"}
+            addNote={addNote} choose={(value) => {
+              n.newColumns = value === "add" ? "add" : undefined;
+              host.stale();
+            }} />
           <div className="tsTitle sfHead">{t("tbLoadType")}</div>
           <div id="tsLoad">
             {n.repair ? (

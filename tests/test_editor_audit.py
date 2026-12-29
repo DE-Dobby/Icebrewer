@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from editor_core import stop
 from test_editor_menus import browser, editor  # noqa: F401
 
 
@@ -34,7 +35,7 @@ def test_the_append_question_is_answered(tmp_path, browser):  # noqa: F811
     job(tmp_path, "serve:\n  sales.orders:\n    from: orders\n    mode: append\n")
     with editor(tmp_path, browser, "en") as page:
         page.locator("#go").click()
-        page.locator("#st", has_text="Completed").wait_for()
+        page.locator("#st", has_text="Succeeded").wait_for()
         page.locator("#go").click()
         page.locator("#appendConfirm[open]").wait_for()
         with page.expect_request("**/run", timeout=10000):
@@ -60,7 +61,7 @@ def test_the_bar_of_the_step_holds_focus_clear(tmp_path, browser):  # noqa: F811
     with editor(tmp_path, browser, "en") as page:
         page.locator('.n[data-k="orders"]').click()
         page.wait_for_function(
-            "() => parseFloat(document.getElementById('ins').style.scrollPaddingTop) > 40"
+            "() => parseFloat(document.querySelector('#ins .setPane').style.scrollPaddingTop) > 40"
         )
 
 
@@ -102,7 +103,6 @@ def test_the_step_is_left_as_the_old_page_left_it(tmp_path, browser):  # noqa: F
 
         def settings():
             card.click()
-            page.locator("#ins [role=tab][data-b=cfg]").click()
 
         settings()
         page.locator("#nm").fill("paid changed")
@@ -134,7 +134,6 @@ def test_focus_reads_the_columns_again(tmp_path, browser):  # noqa: F811
     with editor(tmp_path, browser, "en") as page:
         with page.expect_request("**/step_input"):
             page.locator('.n[data-k="paid"]').click()
-        page.locator("#ins [role=tab][data-b=cfg]").click()
         page.wait_for_timeout(1000)
         with page.expect_request("**/step_input", timeout=5000):
             page.evaluate("window.dispatchEvent(new Event('focus'))")
@@ -144,7 +143,7 @@ def test_an_error_of_the_export_is_said_and_not_saved(tmp_path, browser):  # noq
     job(tmp_path, "serve:\n  sales.orders:\n    from: orders\n    mode: append\n")
     with editor(tmp_path, browser, "en") as page:
         page.locator("#go").click()
-        page.locator("#st", has_text="Completed").wait_for()
+        page.locator("#st", has_text="Succeeded").wait_for()
         page.locator("#cv .n").last.click()
         held, saved = [], []
         page.route("**/export", lambda sent: held.append(sent))
@@ -163,7 +162,6 @@ def test_focus_goes_to_what_has_just_appeared(tmp_path, browser):  # noqa: F811
     job(tmp_path, "")
     with editor(tmp_path, browser, "en") as page:
         page.locator('.n[data-k="orders"]').click()
-        page.locator("#ins [role=tab][data-b=cfg]").click()
         page.locator("#saveSource").click()
         page.locator("#rawTable:focus").wait_for()
         page.locator("#saveSource").click()
@@ -191,7 +189,7 @@ def test_a_copied_project_says_its_reason_once(tmp_path, browser):  # noqa: F811
     job(first, "serve:\n  sales.orders:\n    from: orders\n    mode: append\n")
     with editor(first, browser, "en") as page:
         page.locator("#go").click()
-        page.locator("#st", has_text="Completed").wait_for()
+        page.locator("#st", has_text="Succeeded").wait_for()
     second = tmp_path / "b"
     shutil.copytree(first, second)
     env = dict(os.environ, HOME=str(second), PYICEBERG_HOME=str(second))
@@ -206,8 +204,9 @@ def test_a_copied_project_says_its_reason_once(tmp_path, browser):  # noqa: F811
         text=True,
         env=env,
     )
-    context = browser.new_context()
+    context = None
     try:
+        context = browser.new_context()
         page = context.new_page()
         page.goto(proc.stdout.readline().strip())
         alert = page.locator("#alert", has_text="Job ")
@@ -215,6 +214,4 @@ def test_a_copied_project_says_its_reason_once(tmp_path, browser):  # noqa: F811
         said = page.locator("#copyNotice p").all_inner_texts()
         assert said and alert.inner_text() not in said
     finally:
-        context.close()
-        proc.terminate()
-        proc.wait()
+        stop(proc, context)

@@ -1,7 +1,7 @@
 // The incoming columns: keep, rename, convert.
 import { useLayoutEffect, useRef } from "react";
 import { t } from "../../core/i18n";
-import { cellText, composing, num, typeName } from "../../core/values";
+import { cellText, composing, exactType, num } from "../../core/values";
 import { changed, decimal, rowProblem, tidyIceberg, tidyTypes } from "./logic";
 
 export type Edit = { from: string; name: string; type: string; drop?: boolean; listed?: { from?: boolean } };
@@ -41,7 +41,6 @@ const message = (code: string, column: string) =>
   : code === "duplicate" ? t("tidyDuplicate")
   : t("tidyBadDecimal");
 
-const typeText = (type: string) => typeName(type) + " · " + type;
 
 export function Table({ view, actions }: { view: TableView; actions: TableActions }) {
   const list = useRef<HTMLDivElement>(null);
@@ -177,12 +176,12 @@ function Row({ column, view, actions }: { column: Column; view: TableView; actio
         onInput={(e) => actions.type(from, e.currentTarget.value)}
         onChange={() => {}}
       >
-        <option value="">{incoming ? typeText(incoming) : t("tidyKeepType")}</option>
+        <option value="">{incoming ? exactType(incoming) : t("tidyKeepType")}</option>
         {tidyTypes
           .filter((type) => type !== incoming || type === "decimal")
           .map((type) => (
             <option key={type} value={type}>
-              {typeText(type)}
+              {exactType(type)}
             </option>
           ))}
         {other && <option value={chosen}>{chosen}</option>}

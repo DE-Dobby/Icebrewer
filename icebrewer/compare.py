@@ -6,7 +6,7 @@ from decimal import Decimal, localcontext
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from . import combine, memory, step_keys, upsert
+from . import combine, datafusion_session, memory, step_keys, upsert
 from .integrity import normalized
 
 
@@ -117,11 +117,13 @@ def matched(old, new, keys):
         left = upsert.index(a, keys, "existing")
     if b is not new:
         right = upsert.index(b, keys, "incoming")
-    ctx = memory.session()
+    # Matching keys is a tool of our own, not the engine which runs the user's SQL,
+    # so it stays on DataFusion whichever engine calculates.
+    ctx = datafusion_session.session()
     ctx.register_record_batches("l", [left.to_batches()])
     ctx.register_record_batches("r", [right.to_batches()])
     on = " AND ".join(f"l.k{i} = r.k{i}" for i in range(len(keys)))
-    hits = memory.collect(
+    hits = datafusion_session.collect(
         ctx.sql(f"SELECT existing,incoming FROM l JOIN r ON {on} ORDER BY incoming")
     )
     return hits["existing"], hits["incoming"]

@@ -17,12 +17,13 @@ export const schema: Record<Kind, string[]> = {
   agg: ["aggregate", "group_by", "metrics"],
   dd: ["dedupe", "key"],
   sql: ["sql", "query"],
+  py: ["python", "code"],
   chk: ["check", "unique", "min_rows"],
   load: ["load", "table", "mode", "key", "replace_by"],
 };
 
 export const stepNames: Record<Kind, string> = {cols:"tidy", file:"file", db:"database", ice:"iceberg", filt:"filtered", dd:"unique_rows",
-  chk:"checked", join:"joined", union:"combined", agg:"summary", sql:"query", split:"pieces",
+  chk:"checked", join:"joined", union:"combined", agg:"summary", sql:"query", py:"python", split:"pieces",
   embed:"vectors", load:"publish"};
 
 /** [band, default name, [[label, default]], inputs (0 none, 9 many), text of an empty card] */
@@ -118,6 +119,7 @@ export const kindText = (kind: Kind): KindText =>
           9,
           t("custom"),
         ],
+        py: [t("transform"), t("codePython"), [[t("pyFile"), ""]], 9, t("pyEmpty")],
         chk: [
           t("transform"),
           t("check"),

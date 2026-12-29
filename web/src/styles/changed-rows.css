@@ -1,0 +1,26 @@
+/* The settings of a database step which reads only changed rows. */
+.incPanel{display:grid;gap:10px;margin:14px 0;overflow-wrap:anywhere}
+.incBox{border:1.5px solid var(--ln);border-radius:11px;padding:12px 13px}
+.incBox.on{border-color:var(--o);background:var(--o1)}
+.incBox label{display:block;margin:0}
+.incBox label+label{margin-top:9px}
+.incBox select{display:block;width:100%;background-color:#fff}
+.incBox .incSwitch{display:flex;align-items:center;justify-content:space-between;gap:10px;font-weight:700}
+.app .fs .incSwitch input[type=checkbox]{appearance:none;flex:none;width:36px;height:21px;margin:0;padding:0;border:0;border-radius:11px;background:var(--ln2);position:relative;cursor:pointer;min-height:0}
+.app .fs .incSwitch input[type=checkbox]:after{content:"";position:absolute;left:2px;top:2px;width:17px;height:17px;border-radius:50%;background:#fff;transition:left .12s}
+.app .fs .incSwitch input[type=checkbox]:checked{background:var(--o)}
+.app .fs .incSwitch input[type=checkbox]:checked:after{left:17px}
+.incBox p{margin:9px 0 0;font-size:13.5px}
+.incRead{background:var(--bg);border-radius:9px;padding:9px 11px;font-size:13.5px}
+.incRead p{margin:0}
+.incRead p+p{margin-top:4px;color:var(--mu)}
+.incRead .bt{margin-top:8px}
+#incStays{margin:0;font-size:13.5px}
+/* The rows of this run, in the drawer under the canvas. */
+.runRows{margin-bottom:8px}
+.runRows .resChips{margin:4px 0 8px}
+.resBody .runRows th.mark{background:var(--o1)}
+.runRows td.mark{background:var(--o1)}
+.runRows small{font-weight:400;color:var(--mu)}
+/* The way to the folded box of the query stands with the labels, not in the middle. */
+.app .fs #dbQueryOpen{display:block;margin:0 0 10px;padding-left:0;text-align:left}

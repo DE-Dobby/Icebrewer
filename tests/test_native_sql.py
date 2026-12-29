@@ -230,11 +230,14 @@ def test_native_sql():
         except Exception:
             continue
         actual = transform(dict(type="sql", query=sql), {"a": a})
-        # Tables hold microseconds, so lossless nanoseconds are narrowed.
-        types = [storable(c).type for c in expected.columns]
+        # Tables hold microseconds, so lossless nanoseconds are narrowed. Compared
+        # as stored: with pandas, Arrow gives nanoseconds as a type of its own.
+        stored = pa.table(
+            [storable(c) for c in expected.columns], names=expected.column_names
+        )
         assert (
-            expected.column_names == actual.column_names
-            and types == actual.schema.types
+            stored.column_names == actual.column_names
+            and stored.schema.types == actual.schema.types
         ), sql
 
         def rows(t):
@@ -243,7 +246,7 @@ def test_native_sql():
                 values if group == "order" or "limit" in sql.lower() else sorted(values)
             )
 
-        assert rows(expected) == rows(actual), sql
+        assert rows(stored) == rows(actual), sql
         valid += 1
     assert valid == 669
 

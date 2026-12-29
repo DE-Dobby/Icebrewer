@@ -70,7 +70,11 @@ def blocks(record, lang, *, concise=False, samples=True):
                 if name not in data:
                     return "—"
                 item = data[name]
-                return f"{item['non_null']:,} / {number(item.get('sum', '—'))}"
+                value = item.get("sum", "—")
+                if isinstance(value, float):
+                    # The order of a float addition shows in the last places.
+                    value = float(f"{value:.15g}")
+                return f"{item['non_null']:,} / {number(value)}"
 
             tables.append(
                 (

@@ -2,10 +2,11 @@ import fcntl
 import json
 import os
 import re
+import sqlite3
 import warnings
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from copy import copy
-from functools import partial
+from functools import partial, wraps
 from threading import RLock
 from uuid import uuid4
 
@@ -19,6 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from pyiceberg.catalog.rest import RestCatalog
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.expressions import visitors
+from pyiceberg.exceptions import ValidationError as MetadataError
 from pyiceberg.exceptions import (
     AuthorizationExpiredError,
     BadRequestError,
@@ -46,7 +48,19 @@ from pyiceberg.table.update.snapshot import ManageSnapshots
 from pyiceberg.types import IntegerType
 from pyiceberg.utils.config import Config
 
-from . import connections, files, formats, memory, replace_day, table_step, unread, upsert
+from . import (
+    care_trim,
+    connections,
+    files,
+    formats,
+    memory,
+    new_columns,
+    replace_day,
+    table_step,
+    turns,
+    unread,
+    upsert,
+)
 from .i18n import strings
 from .state import state_path, store_trouble
 
@@ -66,6 +80,21 @@ def keep_nulls(rebuild):
     return visit
 
 
+def plain_values(project):
+    """A categorical column is written as a dictionary, which a table has no
+    name for. PyIceberg 0.12.0 reads such a file as one and then cannot join it
+    with a file which holds the same column plain. Read its values."""
+
+    def primitive(self, kind, array):
+        result = project(self, kind, array)
+        if result is not None and pa.types.is_dictionary(result.type):
+            result = result.cast(result.type.value_type)
+        return result
+
+    return primitive
+
+
+ArrowProjectionVisitor.primitive = plain_values(ArrowProjectionVisitor.primitive)
 ArrowProjectionVisitor.list = keep_nulls(ArrowProjectionVisitor.list)
 ArrowProjectionVisitor.map = keep_nulls(ArrowProjectionVisitor.map)
 
@@ -110,6 +139,7 @@ def catalog_lock(folder):
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
 
 
@@ -145,6 +175,21 @@ class LocalCatalog(SqlCatalog):
             return super().load_table(identifier)
         except FileNotFoundError as exc:
             raise FileNotFoundError(strings("en")["missingIceberg"]) from exc
+        except (MetadataError, UnicodeDecodeError) as exc:
+            if self.lock_folder is None:
+                raise
+            namespace, table = self.identifier_to_tuple(identifier)
+            with closing(sqlite3.connect(self.lock_folder / "catalog.db")) as db:
+                ((location,),) = db.execute(
+                    "SELECT metadata_location FROM iceberg_tables "
+                    "WHERE table_namespace=? AND table_name=?",
+                    (namespace, table),
+                ).fetchall()
+            said = strings("en")["damagedMetadata"]
+            file = location.removeprefix("file://")
+            raise ValueError(
+                said.format(table=f"{namespace}.{table}", file=file)
+            ) from exc
 
 
 def catalog(root):
@@ -182,6 +227,35 @@ def catalog(root):
         )
         cat.lock_folder = root
         return cat
+
+
+def _marked(method):
+    @wraps(method)
+    def write(*args, **kwargs):
+        with turns.writing():
+            return method(*args, **kwargs)
+
+    return write
+
+
+# Every change a catalog makes ends in one of these, whoever asks for it, so no
+# commit can be made without the mark which a Stop waits for. On the classes, so
+# that a catalog made anywhere has them.
+for _class in (SqlCatalog, RestCatalog):
+    for _name in (
+        "commit_table",
+        "create_table",
+        "create_table_transaction",
+        "create_namespace",
+        "drop_namespace",
+        "drop_table",
+        "purge_table",
+        "rename_table",
+        "register_table",
+        "update_namespace_properties",
+    ):
+        if _name in vars(_class) or hasattr(_class, _name):
+            setattr(_class, _name, _marked(getattr(_class, _name)))
 
 
 _create_lock = RLock()
@@ -317,14 +391,16 @@ def commit_main(table, snapshot, updates=(), branch=None):
     # Only SQL evaluates MainUnchanged.validate during the pointer swap.
     if not isinstance(table.catalog, SqlCatalog):
         updates += rest_guard(table, snapshot, requirements)
+    updates = tuple(updates) + care_trim.updates(table, updates)
     try:
-        table.catalog.commit_table(
+        after = table.catalog.commit_table(
             table, requirements=tuple(requirements), updates=updates
         )
     except CommitFailedException as exc:
         raise ValueError(
             f"Publication conflict: main or table metadata moved ({exc})"
         ) from exc
+    care_trim.sweep(table, after)
 
 
 def publish(table, tx, branch, staged):
@@ -610,9 +686,14 @@ def raw_columns(step):
         raise ValueError(f"{said}{kept}") from None
 
 
-def load(cat, step, data, run_id, sources, check, defer=None, report=None):
+def load(
+    cat, step, data, run_id, sources, check, defer=None, report=None, landed=None
+):
+    """``landed`` notes a commit which is made here and not handed to ``defer``."""
     try:
-        return _load(cat, step, data, run_id, sources, check, defer, report)
+        return _load(
+            cat, step, data, run_id, sources, check, defer, report, landed
+        )
     except FileNotFoundError as exc:
         target = step["table"]
         if not cat.table_exists(target):
@@ -620,7 +701,7 @@ def load(cat, step, data, run_id, sources, check, defer=None, report=None):
         raise missing_data(target, cat.load_table(target), exc)
 
 
-def _load(cat, step, data, run_id, sources, check, defer, report):
+def _load(cat, step, data, run_id, sources, check, defer, report, landed):
     target = name(step["table"])
     if not data.num_columns:
         raise ValueError(
@@ -632,6 +713,7 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
     report = report if report is not None else {}
     selection = step.get("_selection")
     exists = cat.table_exists(target)
+    mark = step.get("_incremental")
     if "_base" in step and exists != (step["_base"] is not None):
         raise ValueError("Publication conflict: raw table changed")
     if selection and exists != (selection.table is not None):
@@ -661,13 +743,31 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
         check_warehouse(table)
         if mode == "create" and table.current_snapshot():
             raise ValueError("Table already exists")
+    data = memory.without_column_ids(data)
+    # The columns as the table will have them. Without new_columns: add, and
+    # unless a raw table keeps what the header of a later file names, as it has.
+    columns = table.schema() if exists else None
+    adding = exists and new_columns.wanted(step)
+    grows = exists and step.get("_grows")
+    added, widened, empty = [], [], []
+    if grows:
+        data = signed(fit_decimals(formats.microseconds(data)), columns)
+        grown, data = table_step.with_new_columns(table, data)
+        columns = grown or columns
+    if mark and run_id is not None:
+        mark.confirm(table if exists else None)
+    if adding:
+        columns, widened = new_columns.check(step, data, columns)
     with raw_columns(step):
-        data = table_step.shape(
-            step, memory.without_column_ids(data), table.schema() if exists else None
-        )
+        data = table_step.shape(step, data, columns)
     data = fit_decimals(formats.microseconds(data))
     try:
-        data = signed(data, table.schema() if exists else None)
+        data = signed(data, columns)
+        if grows:
+            held = table.schema().column_names
+            added = [n for n in data.column_names if n not in held]
+        elif adding:
+            data, added, empty = new_columns.split(data, columns)
         step["_shaped"] = data
         concrete_types(data, step, not exists)
     except ValueError as exc:
@@ -676,8 +776,21 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
         # What these advise for a later step cannot reach the raw copy.
         kept = strings("en")["rawAsItIs"]
         raise ValueError(f"{exc}{kept}") from None
+    # The schema change is staged here and published with the rows.
+    change, planned = None, table if exists else None
+    if added or widened:
+        change = table.transaction()
+        planned = new_columns.evolve(table, change, data, added, widened)
+    if not adding:
+        added = []  # A raw table kept them, and says so where it is read.
+    if added or widened:
+        report["added_columns"] = added
+        if widened:
+            report["widened_columns"] = [
+                dict(column=n, before=old, after=new) for n, old, new in widened
+            ]
     if mode == "replace_date":
-        replace_day.check_column(step, data, table if exists else None)
+        replace_day.check_column(step, data, planned)
         # Validating a definition has no run and no rows to hold to a day.
         if run_id is not None:
             replace_day.check_rows(step, data)
@@ -685,7 +798,7 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
     if mode in ("overwrite", "replace_date") and exists:
         unread.check_replaced(step, table, data)
     if mode == "upsert":
-        plan = upsert.plan(table if exists else None, step, data)
+        plan = upsert.plan(planned, step, data)
         report.update(plan.counts)
         if plan.documents:
             report["documents"] = plan.documents
@@ -704,7 +817,7 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
     if exists and mode != "upsert":
         with raw_columns(step):
             upsert.check_types(
-                table.schema(),
+                planned.schema(),
                 data.schema,
                 format_version=table.metadata.format_version,
                 downcast_ns_timestamp_to_us=Config().get_bool(
@@ -748,7 +861,7 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
                 held = table.scan().count()
     replaced = None
     if mode == "replace_date" and base:
-        replaced = replace_day.plan(table, step, data)
+        replaced = replace_day.plan(planned, step, data)
     if mode == "replace_date":
         removed = replaced.counts["deleted"] if replaced else 0
         report["day"] = dict(
@@ -760,12 +873,21 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
     branch = "stage_" + uuid4().hex
     # Keep the temporary branch transaction-local. A failed check or killed
     # process can leave unreferenced files but no visible staging snapshots.
-    tx = creation or table.transaction()
+    tx = creation or change or table.transaction()
     written = plan.write if plan else data
     if notes := table_step.notes(
         step, written, tx.table_metadata, table if exists else None
     ):
         report["notes"] = notes
+    for kind, names in (
+        ("addedColumns", added),
+        ("widenedColumns", [n for n, *_ in widened]),
+        ("emptyColumns", empty),
+    ):
+        if names:
+            report.setdefault("notes", []).append(
+                dict(kind=kind, columns=names, table=target)
+            )
     props = {
         "load-mode": mode,
         "run-id": run_id,
@@ -773,6 +895,8 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
     }
     if job := step.get("_job"):
         props[files.JOB] = job
+    if mark:
+        props.update(mark.properties())
     if plan:
         counts = dict(
             added=plan.counts["inserted"],
@@ -788,6 +912,8 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
         elif held is not None:
             counts["deleted"] = held
     props.update({"icebrewer." + k: str(v) for k, v in counts.items()})
+    if added:
+        props["icebrewer.new-columns"] = json.dumps(added)
     hashes = step.get("_hashes")
     if hashes:
         props[files.CONTENT] = ",".join(sorted(hashes))
@@ -799,15 +925,24 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
         props["icebrewer.raw"] = step["_owner"]
     if "_day" in step:
         props["icebrewer.run-date"] = step["_day"]
+    if "_columns" in step:
+        props["icebrewer.raw-columns"] = step["_columns"]
     # REST needs a destination for the two guards. On the first empty
     # upsert, publish a checked empty snapshot carrying the run receipt.
+    # A run which changes no row writes no snapshot, unless a mark has to be
+    # written which the table does not have yet.
+    unchanged = (
+        not plan.remove and not len(plan.write)
+        if plan
+        else bool(mark) and base is not None and not len(data)
+    )
     if (
-        plan
-        and not plan.remove
-        and not len(plan.write)
+        unchanged
+        and (mark is None or mark.quiet())
         and (base is not None or isinstance(table.catalog, SqlCatalog))
     ):
-        check(plan.full, False)
+        full = plan.full if plan else table.scan().to_arrow()
+        check(full, False)
         # No new data snapshot. Tie file progress to the exact snapshot so
         # rollback restores the right inventory. Remember the run across retries.
         updates = {files.noop_key(run_id, job): json.dumps(props)}
@@ -817,16 +952,23 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
             tx.set_properties(updates)
             commit = partial(create_commit, table, tx)
         else:
+            schema_change = change._updates if change else ()
             commit = partial(
-                commit_main, table, None, (SetPropertiesUpdate(updates=updates),)
+                commit_main,
+                table,
+                None,
+                (*schema_change, SetPropertiesUpdate(updates=updates)),
             )
         commit = partial(checked_commit, selection, commit)
         report["status"] = "unchanged"
         if defer is None:
-            memory.publish(target, commit)
+            with turns.writing():
+                memory.publish(target, commit)
+                if landed:
+                    landed()
         else:
             defer(commit)
-        return plan.full
+        return full
     if selection:
         props[files.PROPERTY] = selection.save(table)
     elif mode in ("append", "upsert", "replace_date") or step.get("_progress"):
@@ -842,7 +984,7 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
     elif base:
         ManageSnapshots(tx).create_branch(base.snapshot_id, branch).commit()
         if plan or replaced:
-            (plan or replaced).stage(table, tx, branch, props)
+            (plan or replaced).stage(planned, tx, branch, props)
         else:
             writer = tx.overwrite if mode == "overwrite" else tx.append
             writer(
@@ -884,7 +1026,11 @@ def _load(cat, step, data, run_id, sources, check, defer, report):
     commit = partial(publish, table, tx, None if creation else branch, staged)
     commit = partial(checked_commit, selection, commit)
     if defer is None:
-        memory.publish(target, commit)
+        # The commit and the note of it, between which no Stop comes.
+        with turns.writing():
+            memory.publish(target, commit)
+            if landed:
+                landed()
     else:
         defer(commit)
     return result
@@ -956,5 +1102,7 @@ def snapshot_id(table, snapshot):
 def rollback(cat, target, snapshot):
     table = cat.load_table(name(target))
     if snapshot not in {s.snapshot_id for s in published(table)}:
-        raise ValueError("Unknown published snapshot")
+        raise ValueError(
+            f"Unknown published snapshot {snapshot}. Run history {target} to see the IDs"
+        )
     commit_main(table, snapshot)

@@ -40,9 +40,8 @@ def project(tmp_path, model=""):
     (tmp_path / "orders.yaml").write_text(JOB.format(model=model))
 
 
-def settings(page, words):
+def settings(page):
     page.locator('.n[data-k="vectors"]').click()
-    page.locator("#ins").get_by_text(words["settings"], exact=True).click()
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -50,7 +49,7 @@ def test_a_new_table_shows_the_default(tmp_path, browser, lang):  # noqa: F811
     project(tmp_path)
     words = i18n.strings(lang)
     with editor(tmp_path, browser, lang, SETUP) as page:
-        settings(page, words)
+        settings(page)
         page.wait_for_selector('#ins input[value="accurate"]:checked')
         assert page.locator("#ins .modelDefault").inner_text() == words["embedDefault"]
         assert page.locator("#ins .modelAnew").is_hidden()
@@ -68,7 +67,7 @@ def test_a_table_shows_its_model_and_what_another_costs(
     engine.execute(pipeline.read_pipeline(tmp_path / "orders.yaml"), tmp_path)
     project(tmp_path)  # The job of 0.1.0, which names no model.
     with editor(tmp_path, browser, "ko", SETUP) as page:
-        settings(page, words)
+        settings(page)
         page.wait_for_selector('#ins input[value="fast"]:checked')
         assert words["embedNow"] in page.locator("#ins .models").inner_text()
         assert page.locator("#ins .modelAnew").is_hidden()

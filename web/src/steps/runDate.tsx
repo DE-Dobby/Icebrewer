@@ -1,15 +1,18 @@
 // What the run date adds to a file and to a database step, under their fields.
 //   <RunDatePath step n />  right after the path label of a file step
 //   <RunDateRange step n /> right after the query label of a database step
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fill, t } from "../core/i18n";
 import * as rd from "../core/runDateRules";
 import { editorRead } from "../core/server";
 import { edit, serialize, state } from "../core/store";
-import { columnKind } from "../core/values";
+import type { Column } from "../core/steps";
+import { columnKind, typeName } from "../core/values";
 import type { Step } from "../core/types";
 import { ensureRunDate } from "../editor/RunDate";
 import { useEditor } from "../editor/useEditor";
+import { ColumnButton, ColumnList } from "../ui/ColumnPicker";
+import "../styles/step-fields.css";
 
 const Hint = ({ text, strong }: { text: string; strong: string }) => <p className="rdHint">{text} <b>{strong}</b></p>;
 
@@ -98,30 +101,57 @@ export function RunDatePath({ step, n }: { step: string; n: Step }) {
 export function RunDateRange({ step, n }: { step: string; n: Step }) {
   const s = useEditor();
   const table = n.c[1][1].trim(), query = n.c[2][1].trim();
-  const [columns, setColumns] = useState<any[]>([]);
+  // null until read, which for a database waits for a press or the keyboard.
+  const [columns, setColumns] = useState<any[] | null>(null);
+  const reading = !columns && !!(table || n.dateColumn);
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  // Where the keyboard goes once the list is drawn or gone.
+  const focus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (focus.current) box.current?.querySelector<HTMLElement>(`[data-f="${focus.current}"]`)?.focus({ preventScroll: true });
+    focus.current = null;
+  });
   useEffect(() => {
     let current = true;
-    if (table || n.dateColumn) editorRead("schema", { steps: serialize(), key: step }).then((info) => current && setColumns(info?.columns || [])).catch(() => {});
+    if (table || n.dateColumn) editorRead("schema", { steps: serialize(), key: step }).then((info) => current && setColumns(info?.columns || [])).catch((e) => current && e.name !== "NotAsked" && setColumns([]));
     return () => void (current = false);
   }, [step]);
   if (!s.runDate && !n.dateColumn) return null;
   if (query && !n.dateColumn) return <div className="rdTool" id="rdRange"><Hint text={t("rdQueryHint")} strong="$run_date" /></div>;
-  const names = columns.filter((c) => ["date", "time"].includes(columnKind(c.type))).map((c) => c.name);
+  const names = (columns || []).filter((c) => ["date", "time"].includes(columnKind(c.type))).map((c) => c.name);
   if (n.dateColumn && !names.includes(n.dateColumn)) names.push(n.dateColumn);
+  // The first choice of the list takes no column: every row is read.
+  const all: Column = { name: t("rdAllRows"), type: "", typeName: "" };
+  const listed = [all, ...names.map((name) => {
+    const type = columns?.find((c) => c.name === name)?.type || "";
+    return { name, type, typeName: type ? typeName(type) : "", example: "= " + t("rdName") };
+  })];
+  const show = (next: boolean) => {
+    setSearch("");
+    setOpen(next);
+    focus.current = next ? "rdColumn:search" : "rdColumn";
+  };
+  const picker = {
+    columns: reading ? null : listed, value: n.dateColumn || all.name, search, label: t("rdRange"), id: "rdColumn",
+    open, problem: false, onOpen: show, onSearch: setSearch,
+    onPick: (column: Column) => {
+      const value = column === all ? "" : column.name;
+      show(false);
+      edit(() => {
+        if (value) ensureRunDate();
+        n.dateColumn = value || undefined;
+      });
+    },
+  };
   return (
     <div className="rdTool" id="rdRange">
-      <label>{t("rdRange")}
-        <select id="rdColumn" value={n.dateColumn || ""} onChange={(e) => {
-          const value = e.currentTarget.value;
-          edit(() => {
-            if (value) ensureRunDate();
-            n.dateColumn = value || undefined;
-          });
-        }}>
-          <option value="">{t("rdAllRows")}</option>
-          {names.map((name) => <option key={name} value={name}>{name + " = " + t("rdName")}</option>)}
-        </select>
-      </label>
+      <div className="sf" ref={box}>
+        <div className="tsField">{t("rdRange")}</div>
+        <ColumnButton {...picker} />
+        {open ? <ColumnList {...picker} /> : null}
+      </div>
       <div>{n.dateColumn ? <Hint text={t("rdOnlyDay")} strong={rd.day()} /> : null}</div>
     </div>
   );

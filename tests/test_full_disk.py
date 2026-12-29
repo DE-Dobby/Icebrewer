@@ -17,14 +17,13 @@ def full(*args, **kwargs):
 def test_a_save_which_runs_out_of_room_leaves_no_file_behind(tmp_path, monkeypatch):
     path = tmp_path / "job.yaml"
     path.write_text("old\n")
-    real = pipeline.NamedTemporaryFile
-
     def no_room(*args, **kwargs):
-        stream = real(*args, **kwargs)
+        stream = open(*args, **kwargs)
         stream.write = full
         return stream
 
-    monkeypatch.setattr(pipeline, "NamedTemporaryFile", no_room)
+    # The name which atomic() opens its part file with.
+    monkeypatch.setattr(pipeline, "open", no_room, raising=False)
     with pytest.raises(OSError):
         pipeline.atomic(path, "new\n")
     assert os.listdir(tmp_path) == ["job.yaml"] and path.read_text() == "old\n"

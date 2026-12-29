@@ -40,6 +40,8 @@ def test_a_lost_answer_of_save_is_not_another_tab(tmp_path, browser):
             page.fill("#nm", name)
             page.keyboard.press("Tab")
 
+        # A job opens with no step chosen.
+        page.locator("#cv .n").first.click()
         rename("before")
         kept(page)
         page.route("**/save", lose, times=1)

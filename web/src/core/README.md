@@ -31,7 +31,7 @@ Outside React: `subscribe`, `getVersion`, `state`.
   clears results and redraws. For typing give `field`, e.g. `` `${stepId(n)}:0` ``: one undo step per box.
 - `amendEdit()` — what the editor filled in by itself (part of the last edit).
 - `redraw()` — after changing view state only (not the graph).
-- `selectStep(key, settings?)`, `choose(key)` (no redraw), `selectLine(i)`, `setTab(tab)`
+- `selectStep(key)`, `choose(key)` (no redraw), `selectLine(i)`, `setTab(tab)`
 - `add(kind,x,y,from?,between?)`, `link(a,b)`, `remove()`, `tidy()`, `followSource()`
 - `undoEdit(redo?)`, `serialize(draft?)`, `stepId(n)` (stays through renames and undo)
 - `on(event, hook)`: `edited, amended, added (detail: key), opened, arranged, removed, undone`

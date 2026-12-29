@@ -208,12 +208,6 @@ function Join({ step: key, n }: { step: string; n: Step }) {
       {n.take && note(t("combineSwapTake"))}
       <Head id="combineMatch">{t("combineMatch")}</Head>
       {info.loading && !left ? note(t("fieldReading")) : (!left || !right) && <LoadColumns step={key} info={info} />}
-      <div className="combineNames">
-        <span title={names[0]}>{names[0]}</span>
-        <span />
-        <span title={names[1]}>{names[1]}</span>
-        <span />
-      </div>
       {rows.map((pair, i) => {
         const a = found(0, pair[0]), b = found(1, pair[1]);
         const pickers = [0, 1].map((side) => {
@@ -280,9 +274,9 @@ function Join({ step: key, n }: { step: string; n: Step }) {
           );
           return { button, list };
         });
-        const typed = (column?: Column) => (column ? typeName(column.type) : " ");
+        const typed = (column: Column) => typeName(column.type);
         return (
-          <div key={i}>
+          <div key={i} className="combineKey">
             <div className="combinePair">
               {pickers[0].button}
               <span title="=">=</span>
@@ -297,18 +291,17 @@ function Join({ step: key, n }: { step: string; n: Step }) {
                 ✕
               </Button>
             </div>
+            {/* Each side is named over its box, with the type of what is chosen. */}
             <div className="combineNames">
-              <span title={typed(a)}>{typed(a)}</span>
-              <span title={"\u2007"}>{"\u2007"}</span>
-              <span title={typed(b)}>{typed(b)}</span>
-              <span />
+              {[a, b].map((column, side) => {
+                const said = names[side] + (column ? " · " + typed(column) : "");
+                return <span key={side} title={said}>{said}</span>;
+              })}
             </div>
             {/* The frame writes what is missing under its own side. */}
             <div className="combineNames">
               <small className="fieldError" id={`combineHint${i}-0`} />
-              <span />
               <small className="fieldError" id={`combineHint${i}-1`} />
-              <span />
             </div>
             {pickers[0].list}
             {pickers[1].list}

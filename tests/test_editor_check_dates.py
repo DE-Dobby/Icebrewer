@@ -23,7 +23,6 @@ def test_range_and_values_of_a_date_column(tmp_path, browser, lang):  # noqa: F8
     note = i18n.strings(lang)["checksDateNote"]
     with editor(tmp_path, browser, lang) as page:
         page.locator("#cv .n[data-k^=verify]").click()
-        page.click('#ins [data-b="cfg"]')
 
         def add(kind, column):
             page.locator('#ins [data-f="checks:add"]').click()
@@ -61,7 +60,6 @@ def test_run_date_bounds_are_shown_without_quotes(tmp_path, browser):  # noqa: F
         assert step["range"] == {"d": ["$run_date", "$run_date"]}
         assert step["values"] == {"code": ["1", "a, b", "paid"]}
         page.locator("#cv .n[data-k^=verify]").click()
-        page.click('#ins [data-b="cfg"]')
         page.locator('#ins [data-f^="checks:line:range"]').click()
         low = page.locator('#ins [data-f^="checks:arg"]')
         assert low.input_value() == "$run_date"
@@ -71,7 +69,6 @@ def test_run_date_bounds_are_shown_without_quotes(tmp_path, browser):  # noqa: F
         for action in ("step_input", "schema"):
             page.route(f"**/{action}", lambda route: route.fulfill(json={"error": "no"}))
         page.locator("#cv .n[data-k^=verify]").click()
-        page.click('#ins [data-b="cfg"]')
         page.locator('#ins [data-f^="checks:line:values"]').click()
         # Text which would read as a number or as two values keeps its quotes.
         box = page.locator('#ins [data-f^="checks:arg"]')
@@ -86,7 +83,6 @@ def test_one_of_card_has_one_place_for_values(tmp_path, browser, column, value):
     (tmp_path / "orders.yaml").write_text(text)
     with editor(tmp_path, browser, "en") as page:
         page.locator("#cv .n[data-k^=verify]").click()
-        page.click('#ins [data-b="cfg"]')
         page.locator('#ins [data-f^="checks:line:values"]').click()
         page.locator("#ins .checksValues input").nth(1).wait_for()
         card = page.locator("#ins .checksEdit")

@@ -1,6 +1,7 @@
 """Run-scoped source receipts. Only generated file names recorded in SQLite are owned."""
 
 import base64
+import codecs
 import fcntl
 import hashlib
 import json
@@ -96,7 +97,23 @@ def request(root, steps, k):
         return None
     if step.get("save_raw"):
         result["raw"] = step["save_raw"]
+        if kind == "file":
+            result["reading"] = reading(step)
     return result
+
+
+def reading(step):
+    """The settings which decide what a file becomes, as the saved copy has it.
+
+    Only their digest: the names of parts are text of a document."""
+    settings = {
+        "header": step.get("header", True),
+        "delimiter": step.get("delimiter", ","),
+        "encoding": codecs.lookup(step.get("encoding", "utf-8")).name,
+        "types": step.get("types", {}),
+        "parts": step.get("parts", {}),
+    }
+    return digest(settings)
 
 
 def check_files(root, req, records, previous):
@@ -148,6 +165,12 @@ def lookup(state, steps, needed, root, cat=None):
             table = cat.load_table(storage.name(req["table"]))
             uid = str(table.metadata.table_uuid)
         for name, old, outcome in prior:
+            if "reading" in req and old.get("raw") == req["raw"]:
+                # The saved copy was read with the settings of then. Runs of
+                # earlier versions do not say which those were.
+                old = {"reading": req["reading"], **old}
+                if old["reading"] != req["reading"]:
+                    raise ValueError("source_changed")
             if "pattern" in req and "pattern" in old:
                 if not req["location"]:
                     # An archived folder cannot be resolved. Only an exact raw
@@ -215,6 +238,13 @@ def signature(steps, k, base=None):
             branch[a] = dict(step, search=rule)
     # Table options act only when a table is created, so a loaded target
     # stays loaded when they change.
+    # So are other contents of a code file, or of one beside it.
+    for a, step in branch.items():
+        if step["type"] == "python":
+            from . import python_step  # only a job which has such a step
+
+            found = python_step.fingerprint(base, step["code"])
+            branch[a] = dict(step, sha256=found)
     display = {
         "name",
         "title",
@@ -488,6 +518,10 @@ class Journal:
     def database(self, k, s):
         from . import database
 
+        # The rows since the table's mark are read again, not kept: the mark
+        # which goes with them must be the one of this read.
+        if "_incremental" in s:
+            return database.read(s)
         if entry := self.replay.get(k):
             return verify(self.root, entry)
         value = database.read(s)
@@ -633,6 +667,7 @@ class Journal:
                     tmp.unlink()
                 os.fsync(fd)
             finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
                 os.close(fd)
             info = p.lstat()
             if not owned(p, receipt):

@@ -45,7 +45,8 @@ def test_a_calculated_column_shows_its_calculation_and_marks_cards(
         page.select_option("#lineage select", "")
         assert not any(page.evaluate(MARKS).values())
         page.select_option("#lineage select", "twice")
-        page.click('[data-b="cfg"]')
+        # The marks go when another step is chosen.
+        page.click(".n[data-k=orders]")
         assert not any(page.evaluate(MARKS).values())
         assert not errors
 
@@ -79,9 +80,11 @@ def rename(page):
 
 def drag(page):
     box = page.locator("#cv .n[data-k=doubled]").bounding_box()
-    page.mouse.move(box["x"] + 20, box["y"] + 20)
+    # By its shape: a step has no box, so the corners around it are the canvas.
+    x = box["x"] + box["width"] / 2
+    page.mouse.move(x, box["y"] + 20)
     page.mouse.down()
-    page.mouse.move(box["x"] + 80, box["y"] + 20, steps=6)
+    page.mouse.move(x + 60, box["y"] + 20, steps=6)
     page.mouse.up()
 
 

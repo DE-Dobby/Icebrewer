@@ -21,8 +21,7 @@ run_date: {days_ago: 1, timezone: UTC}
 
 def panel(page, step):
     page.locator(f'#cv .n[data-k="{step}"]').click()
-    page.locator("#ins [data-b=cfg]").click()
-    page.wait_for_selector("#stepBar")
+    page.wait_for_selector("#stepBar", state="attached")
 
 
 @pytest.mark.parametrize(
@@ -75,6 +74,7 @@ def test_days_ago_out_of_range_is_not_applied(tmp_path, browser, typed):  # noqa
         box.fill("30")
         box.press("Tab")
         assert page.locator("#rdAgoLimit").is_hidden()
+        page.wait_for_function("() => !document.querySelector('#alert')?.innerText")
         assert drafts.state()["run_date"]["days_ago"] == 30
     assert yaml.safe_load((tmp_path / "orders.yaml").read_text())["run_date"]["days_ago"] == 1
 

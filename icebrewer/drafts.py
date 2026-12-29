@@ -7,11 +7,23 @@ import os
 import re
 import secrets
 import stat
+import time
+from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from .secret_forms import (
+    COLUMN_MAPS,
+    PRIVATE,
+    SECRET,
+    SQL_FIELDS,
+    STATEMENTS,
+    STEP_MAPS,
+    blind_job,
+    blind_sql,
+)
 from .state import Changed, digest, state_path
 
 LIMIT = 4 * 1024 * 1024
@@ -19,26 +31,8 @@ LIMIT = 4 * 1024 * 1024
 VERSION = 2
 ERROR_CODES = {"draft_changed", "draft_secret", "draft_unavailable"}
 ID = re.compile("[0-9a-f]{64}")
-SECRET = re.compile(
-    r"(?i)(?:postgres(?:ql)?|mysql)://|://[^/\s@]*@|"
-    r"\b(?:password|passwd|pwd|client_secret|access_token|api_key|aws_secret_access_key|x-amz-signature|sig)['\"]?\s*[:=]\s*\S"
-)
 # What a job file holds that the editor's cards do not.
-LOSABLE = ("name", "after", "notify")
-PRIVATE = {
-    "password",
-    "passwd",
-    "pwd",
-    "secret",
-    "secrets",
-    "token",
-    "apikey",
-    "accesstoken",
-    "clientsecret",
-    "secretaccesskey",
-    "credentials",
-    "connections",
-}
+LOSABLE = ("name", "after", "notify", "retry")
 OUTPUT = {"results", "samples", "sample", "preview", "history", "runs"}
 
 
@@ -73,7 +67,7 @@ def path_id(path):
     return digest(path.encode())
 
 
-def inspect(value, field="state", step=None, depth=1, *, identifiers=False):
+def inspect(value, field="state", step=None, depth=1, *, identifiers=False, sql=None):
     require(depth <= 64)
     if isinstance(value, dict):
         for key, item in value.items():
@@ -103,27 +97,26 @@ def inspect(value, field="state", step=None, depth=1, *, identifiers=False):
                 key,
                 key if identifiers and depth == 2 else step,
                 depth + 1,
-                identifiers=(depth == 1 and key in ("steps", "nodes", "N"))
-                or (
-                    depth == 3
-                    and step is not None
-                    and key
-                    in (
-                        "types",
-                        "values",
-                        "range",
-                        "exists_in",
-                        "key",
-                        "metrics",
-                        "columns",
-                        "group_by",
-                    )
-                ),
+                # A field of a step which holds SQL, and in its rows "sql".
+                sql=sql
+                or (step is not None and depth == 3 and key in SQL_FIELDS and key)
+                or (step is not None and key == "sql" and "expression"),
+                # Keys which a person gave: of steps, and in a step of columns.
+                identifiers=(depth == 1 and key in STEP_MAPS)
+                or (depth == 3 and step is not None and key in COLUMN_MAPS),
             )
     elif isinstance(value, list):
         for item in value:
-            inspect(item, field, step, depth + 1)
+            inspect(item, field, step, depth + 1, sql=sql)
     elif isinstance(value, str):
+        # Names of columns in SQL, and in the job file which is kept beside the
+        # steps, are no secrets. Metrics may be written as "name: expression".
+        if sql:
+            value = blind_sql(value, sql in STATEMENTS)
+            if field == "metrics":
+                value = re.sub(r"(?m)^[\w \t]*:", "", value)
+        elif field == "base" and depth == 2:
+            value = blind_job(value)
         if SECRET.search(value):
             raise Error("draft_secret", step=step, field=field)
     elif isinstance(value, float):
@@ -197,6 +190,9 @@ def locked(root):
             raise Error(reason=reason(exc)) from exc
         yield fd
     finally:
+        # Closing alone leaves it taken while a process which another thread
+        # has just started still has a copy of the file.
+        fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
 
 
@@ -244,12 +240,48 @@ def compare(root, key, token, *, missing_ok=False):
     return old
 
 
+# The version a page got when its run was accepted, and the one which that run
+# makes of it by registering the same file.
+registering = OrderedDict()
+
+
+# Which page saved a version, so that another page can be told who changed the
+# job. Kept while the server runs.
+saved_by = OrderedDict()
+STARTED = time.time()
+
+
+def wrote(token, client):
+    saved_by[token] = (datetime.now(timezone.utc).isoformat(), str(client or "")[:80])
+    while len(saved_by) > 200:
+        saved_by.popitem(last=False)
+
+
+def writer(path, token):
+    """Who made the version of a job file, as far as it is known."""
+    if found := saved_by.get(token):
+        return dict(at=found[0], client=found[1], outside=False)
+    try:
+        written = path.stat().st_mtime
+    except OSError:
+        return dict(at=None, client="", outside=False)
+    at = datetime.fromtimestamp(written, timezone.utc).isoformat()
+    # Before this server began, an editor of an earlier one may have saved it.
+    return dict(at=at, client="", outside=written > STARTED)
+
+
+def follow(before, after):
+    registering[before] = after
+    while len(registering) > 200:
+        registering.popitem(last=False)
+
+
 def put(root, body):
     state = body.get("state")
     # The job file as it was opened is kept for "Keep my edits", but not where
     # its text, a comment for one, looks like it holds a secret.
     base = str(state.get("base", "")) if isinstance(state, dict) else ""
-    if SECRET.search(base):
+    if SECRET.search(blind_job(base)):
         state = {k: v for k, v in state.items() if k != "base"}
         # Only the names, so that the editor can say what would be missing.
         state["without"] = [k for k in LOSABLE if re.search(rf"(?m)^{k}\s*:", base)]
@@ -257,7 +289,15 @@ def put(root, body):
             state["without"].append("comments")
         body = {**body, "state": state}
     path = body.get("path")
-    key = path_id(path) if path is not None else body.get("id") or secrets.token_hex(32)
+    # The page names the first draft of a new job, so that where the answer is
+    # lost it can find it again, and a second try does not leave two.
+    mint = body.get("mint")
+    require(mint is None or (isinstance(mint, str) and ID.fullmatch(mint)))
+    key = (
+        path_id(path)
+        if path is not None
+        else body.get("id") or mint or secrets.token_hex(32)
+    )
     require(body.get("id") in (None, key))
     with locked(root) as fd:
         old = compare(root, key, body.get("token"))
@@ -265,6 +305,10 @@ def put(root, body):
             raise Error("draft_changed", saved_at=None)
         if old:
             require(old["path"] == path)
+        revision = old["revision"] if old else body.get("revision")
+        after = registering.get(revision)
+        if old and after and after == body.get("revision"):
+            revision = after
         saved = dict(
             id=key,
             token=secrets.token_hex(32),
@@ -274,7 +318,7 @@ def put(root, body):
             **saved,
             version=VERSION,
             path=path,
-            revision=old["revision"] if old else body.get("revision"),
+            revision=revision,
             name=body.get("name"),
             state=body.get("state"),
         )

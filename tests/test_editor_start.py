@@ -108,7 +108,6 @@ def test_one_dialog_makes_the_steps_and_one_undo_takes_them(tmp_path, browser): 
         assert "documents" in source.inner_text()
         assert "*.{" not in source.inner_text()
         source.click()
-        page.click('#ins [data-b="cfg"]')
         assert page.locator("#docSkip").is_checked()
         assert page.locator("#docSkip").is_visible()
         undo(page)

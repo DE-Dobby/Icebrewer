@@ -9,6 +9,7 @@ import { edit, state } from "../../core/store";
 import type { PanelProps } from "../../editor/registry";
 import { More, SettingField, setSetting } from "../../ui/SettingField";
 import { RunDateRange } from "../runDate";
+import { Incremental } from "./Incremental";
 import { connectionChoices } from "./model.ts";
 
 // Important: the wrapper round a panel carries its own display.
@@ -22,6 +23,13 @@ export function DatabasePanel({ step, n }: PanelProps) {
   const cancel = () => {
     setDrawn({ first: n.c[0][1], times: drawn.times + 1 });
     setAdding(false);
+  };
+  // With a table chosen the box of the query is folded away.
+  const [asked, setAsked] = useState(false);
+  const folded = !asked && !!n.c[1][1].trim() && !n.c[2][1].trim();
+  const openQuery = () => {
+    flushSync(() => setAsked(true));
+    document.querySelector<HTMLElement>('#ins [data-c="2"]')?.focus();
   };
   const focus = () => document.querySelector<HTMLElement>('#ins [data-c="0"]')?.focus();
   const added = (name: string) => {
@@ -50,10 +58,13 @@ export function DatabasePanel({ step, n }: PanelProps) {
           <small className="fieldError" id="hint0" />
         </label>
         <SettingField n={n} i={1} />
-        <SettingField n={n} i={2} multiline />
+        {folded ? <button type="button" className="tx" id="dbQueryOpen" onClick={openQuery}>{t("dbQueryInstead")}</button> : null}
+        {/* It stays open once it was used, also when it is emptied again. */}
+        <div hidden={folded} onFocus={() => setAsked(true)}><SettingField n={n} i={2} multiline /></div>
         <RunDateRange step={step} n={n} />
         <More><SettingField n={n} i={3} /></More>
       </div>
+      <Incremental step={step} n={n} />
       <KnownLists step={step} />
       {adding && createPortal(
         <div data-connection-form="">

@@ -366,7 +366,7 @@ export function Aggregate({ n, rows, columns }: { n: Step; rows: any; columns: C
           ? t("summaryNotList")
           : calc.sql ? t("summarySqlNote") : calc.fn === "count" ? t("summaryCountsEmpty") : t("summarySkipsEmpty");
         const warn = bad || (!calc.sql && sumLacks(columns, calc.col));
-        if (warn) said = message(bad ? problem : { code: "missing", row: calc });
+        if (warn) said = message(bad ? problem : { part: "c", index: i, code: "missing", row: calc });
         return (
           <div key={i} className="sumRow">
             {calc.sql ? (

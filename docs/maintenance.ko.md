@@ -79,7 +79,7 @@ Docker 이미지를 삭제해도 마운트한 호스트 폴더는 남아요. 두
 - YAML과 입력 파일. `init`이나 **예제로 시작**으로 만든 `shop_sales.yaml`과 `example/`도 남아요.
 - 프로젝트 루트(현재 폴더 또는 `--root`)의 `.icebrewer/`에는 `jobs.db`(작업과 실행 기록),
   `locks/`, 예제 표시 파일 `example`, 저장한 메모리 설정 `memory.txt`가 있을 수 있어요.
-  로컬 카탈로그를 쓰면 `catalog.db`와 데이터 및 메타데이터가 담긴 `<namespace>/<table>/`도 있어요.
+  로컬 카탈로그를 쓰면 `catalog.db`와 데이터 및 메타데이터가 담긴 `<namespace>/<table>/`도 있어요. [테이블 관리](care.ko.md)를 쓰면 `care.db`가 생겨요.
   **이 폴더를 삭제하면 로컬 테이블과 실행 기록도 사라져요.**
 - 편집기의 임시 저장 파일은 이미 Git에서 제외한 `.icebrewer/` 폴더 안의
   `.icebrewer/drafts/`에 있어요. Docker에 연결한 프로젝트도 옮기거나 백업할 때

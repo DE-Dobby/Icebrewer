@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import threading
+import time
 import traceback
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import psutil
 
-from .state import Changed, StoreError, content, digest, state_path
+from .state import Changed, StoreError, content, digest, state_path, unlocking
 
 _override = ContextVar("memory_override", default=None)
 _name = ContextVar("step_name", default=None)
@@ -23,6 +24,8 @@ _active = ContextVar("memory_meter", default=None)
 # Runs come first. Editor counts in this process give way to them.
 _gate = threading.Condition()
 _running = _counting = 0
+# Runs of this server, which are other processes. Previews go on beside them.
+_apart = 0
 _yields = ContextVar("yields_to_runs", default=False)
 _stops = ContextVar("stops", default=None)
 # A run does not wait longer than this for a count to reach its next check.
@@ -56,8 +59,8 @@ def _in_use():
 _UNITS = {"mb": 10**6, "gb": 10**9, "mib": 2**20, "gib": 2**30}
 
 
-def total_memory(base=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")):
-    total = psutil.virtual_memory().total
+def limit_files(base=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")):
+    """The files which may hold a memory limit of this process."""
     # Container namespaces may expose only the root. On a host also inspect
     # the process's leaf and all ancestors, since a parent can be tighter.
     files = {
@@ -83,7 +86,12 @@ def total_memory(base=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup
         for part in Path(fields[2].lstrip("/")).parts:
             path /= part
             files.add(path / name)
-    for path in files:
+    return files
+
+
+def total_memory(base=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")):
+    total = psutil.virtual_memory().total
+    for path in limit_files(base, membership):
         try:
             value = int(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -95,7 +103,9 @@ def total_memory(base=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup
 
 def parse(value, total):
     if isinstance(value, str) and value.strip().lower() == "auto":
-        return total * 7 // 10
+        from .budget import current
+
+        return min(total, current()["memory"])
     match = isinstance(value, str) and re.fullmatch(
         r"([0-9]+(?:\.[0-9]+)?)\s*(Mi?B|Gi?B)", value.strip(), re.I
     )
@@ -129,11 +139,12 @@ def settings(root, *, save=False, value=None, expected=None):
         parse(value, total)
         path.parent.mkdir(parents=True, exist_ok=True)
         value = "auto" if value.strip().lower() == "auto" else value.strip()
-        with state_path(root, "memory.lock").open("a", encoding="utf-8") as lock:
+        held = state_path(root, "memory.lock")
+        with held.open("a", encoding="utf-8") as lock, unlocking(lock):
             fcntl.flock(lock, fcntl.LOCK_EX)
             if expected is not None and expected != digest(content(path)):
                 raise Changed("stateChanged")
-            atomic(path, value + "\n")
+            atomic(path, value + "\n", private=True)
     data = content(path)
     saved = data.decode().strip() if data is not None else "auto"
     source, selected = ("auto" if saved.lower() == "auto" else "saved"), saved
@@ -146,6 +157,8 @@ def settings(root, *, save=False, value=None, expected=None):
         total_bytes=total,
         saved=saved,
         source=source,
+        # Whether the limit is what the user of this computer chose for all jobs.
+        automatic=str(selected).strip().lower() == "auto",
         limit_bytes=parse(selected, total),
     )
 
@@ -180,7 +193,20 @@ class Stopped(BaseException):
 
 
 def busy():
-    return _running > 0
+    return _running > 0 or _apart > 0
+
+
+@contextmanager
+def apart():
+    """While a run in another process has its memory. Nothing waits here."""
+    global _apart
+    with _gate:
+        _apart += 1
+    try:
+        yield
+    finally:
+        with _gate:
+            _apart -= 1
 
 
 @contextmanager
@@ -211,24 +237,36 @@ def running():
             _running -= 1
 
 
+def release(exc=None):
+    """Give back what the work which ended here, or failed, no longer needs."""
+    import pyarrow as pa
+
+    while exc:
+        # The traceback still holds the tables which had been read.
+        traceback.clear_frames(exc.__traceback__)
+        exc = exc.__cause__ or exc.__context__
+    gc.collect()
+    pa.default_memory_pool().release_unused()
+    if sys.platform == "linux":
+        # Of the C libraries only musl lacks this.
+        if trim := getattr(ctypes.CDLL(None), "malloc_trim", None):
+            trim(0)
+
+
 @contextmanager
-def yielding():
-    """Stop with ``RunStarted`` at the next memory check once a run begins."""
+def yielding(to_apart=False):
+    """Stop with ``RunStarted`` at the next memory check once a run begins,
+    ``to_apart`` also for one in another process."""
     global _counting
     with _gate:
-        if _running:
+        if _running or to_apart and _apart:
             raise RunStarted
         _counting += 1
-    token = _yields.set(True)
+    token = _yields.set("all" if to_apart else "here")
     try:
         yield
     except RunStarted as exc:
-        # The traceback still holds the tables the count had read.
-        traceback.clear_frames(exc.__traceback__)
-        gc.collect()
-        import pyarrow as pa
-
-        pa.default_memory_pool().release_unused()
+        release(exc)
         raise
     finally:
         _yields.reset(token)
@@ -259,14 +297,22 @@ def _sharing_idle():
 
 
 class Meter:
-    def __init__(self, limit, job=False):
+    def __init__(self, limit, job=False, turn=None):
         self.limit = limit
         self.job = job
+        # A job may take more of the memory which the jobs share while it lasts.
+        # Until that is refused, its steps are planned for the whole of its share.
+        self.turn = turn
+        self.reach = turn.share if turn else limit
+        self.asked = 0
         self.process = psutil.Process()
+        # Processes which run the code of a step. Their memory is the run's.
+        self.children = set()
         self.peak = self.resident()
         self.latest = self.peak_step = None
         self.width = 1
         self.previous_peak = (0, None)
+        self.short = False
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.commit_lock = threading.Lock()
@@ -279,8 +325,23 @@ class Meter:
     def step(self):
         return _name.get() or self.latest
 
+    def of_children(self):
+        total = 0
+        for pid in list(self.children):
+            try:
+                child = psutil.Process(pid)
+                for process in (child, *child.children(recursive=True)):
+                    total += process.memory_info().rss
+            except (psutil.Error, OSError):
+                pass  # It has ended meanwhile.
+        return total
+
     def resident(self):
-        """The resident size which the limit is about: without what is idle."""
+        """The resident size which the limit is about: without what is idle, with
+        the processes which run code of the job."""
+        return self._own() + self.of_children()
+
+    def _own(self):
         global _idle
         current = self.process.memory_info().rss
         with _idle_lock:
@@ -302,12 +363,31 @@ class Meter:
 
     def watch(self):
         while not self.stop.wait(0.025):
-            self.sample()
+            current = self.sample()
+            # A native call may be far over before the next check.
+            if self.turn and current > self.limit:
+                if time.monotonic() > self.asked + 0.25:
+                    self.asked = time.monotonic()
+                    self.borrow(current)
+
+    def borrow(self, wanted):
+        if self.turn:
+            self.limit = max(self.limit, self.turn.borrow(wanted))
+            self.reach = max(self.reach, self.limit)
+        return self.limit
 
     def serial_retry(self):
         # Workers have drained. Preserve the high water mark for reporting,
         # while testing the serial retry against the same limit and live RSS.
         self.width = 1
+        more = self.limit * 3 // 2
+        if self.turn:
+            # The steps were planned for its whole share, so ask for that first.
+            wanted = min(max(self.reach, more), self.turn.whole())
+            if self.borrow(wanted) < wanted:
+                self.borrow(more)
+        self.reach = self.limit
+        self.short = False
         with self.lock:
             self.previous_peak = (self.peak, self.peak_step)
             self.peak = self.resident()
@@ -316,10 +396,15 @@ class Meter:
         peak, step = max(
             self.previous_peak, (self.peak, self.peak_step), key=lambda v: v[0]
         )
-        return dict(peak_bytes=peak, limit_bytes=self.limit, peak_step=step)
+        result = dict(peak_bytes=peak, limit_bytes=self.limit, peak_step=step)
+        if self.short:
+            # The next run starts with more, or says that it needs it.
+            result["short"] = True
+        return result
 
     def exceeded(self):
         step = self.names.get(self.step, self.step) or 'startup'
+        self.short = True
         if self.job:
             message = f"Memory limit {self.limit} bytes reached at {step}"
         else:
@@ -329,7 +414,32 @@ class Meter:
             )
         if self.published:
             message += ". Already published " + ", ".join(self.published)
+        if self.turn and (advice := self.turn.advice(max(self.peak, self.limit))):
+            message += ". " + advice
         raise LimitExceeded(message)
+
+
+# What a preview may add to the process it runs in while jobs hold the rest.
+_ASIDE = 1 << 29
+
+
+def aside(root):
+    """The limit of what is no run, such as a preview: it takes no turn, so it
+    gets what the running jobs leave, and always a little."""
+    from . import turns
+
+    chosen = settings(root)
+    if chosen.get("source") in ("cli", "env") and not chosen["automatic"]:
+        return chosen["limit_bytes"]
+    try:
+        with turns.book() as entries:
+            held = sum(e["held"] for e in entries)
+    except (OSError, StoreError):
+        held = 0
+    if not held:
+        return chosen["limit_bytes"]
+    least = psutil.Process().memory_info().rss + _ASIDE
+    return min(chosen["limit_bytes"], max(chosen["limit_bytes"] - held, least))
 
 
 @contextmanager
@@ -339,9 +449,12 @@ def monitor(root, job=False):
     if (meter := _active.get()) is not None:
         yield meter
         return
-    limit = settings(root)["limit_bytes"]
+    from . import turns
+
+    turn = turns.active.get()
+    limit = turn.limit if turn else aside(root)
     with _sharing_idle():
-        meter = Meter(limit, job)
+        meter = Meter(limit, job, turn)
         token = _active.set(meter)
         label = _name.set(None)
         watcher = threading.Thread(target=meter.watch, daemon=True)
@@ -367,6 +480,19 @@ def call_steps(names):
         meter.names = names
 
 
+@contextmanager
+def child(pid):
+    """Count a process started for a step with the memory of the run."""
+    if (meter := _active.get()) is None:
+        yield
+        return
+    meter.children.add(pid)
+    try:
+        yield
+    finally:
+        meter.children.discard(pid)
+
+
 def step(name):
     if meter := _active.get():
         if meter.peak_step is None:
@@ -377,32 +503,25 @@ def step(name):
 
 
 def check(extra_bytes=0):
-    if _yields.get() and _running:
+    if (to := _yields.get()) and (_running or to == "all" and _apart):
         raise RunStarted
     if stop := _stops.get():
         stop()
     if meter := _active.get():
         current = meter.sample()
-        if meter.peak >= meter.limit or current + extra_bytes > meter.limit:
+        wanted = max(meter.peak + 1, current + extra_bytes)
+        if wanted > meter.limit and wanted > meter.borrow(wanted):
             meter.exceeded()
-        return meter.limit - current
+        return meter.reach - current
 
 
-def session(partitions=None):
-    from datafusion import RuntimeEnvBuilder, SessionConfig, SessionContext
-
-    config = SessionConfig()
-    if partitions:
-        config = config.with_target_partitions(partitions)
+def allowance():
+    """The bytes one session of a calculation may hold before it spills, or None
+    where no limit holds."""
     available = check()
     if available is None:
-        return SessionContext(config)
-    runtime = (
-        RuntimeEnvBuilder()
-        .with_fair_spill_pool(max(1, available * 3 // (4 * _active.get().width)))
-        .with_disk_manager_os()
-    )
-    return SessionContext(config, runtime)
+        return None
+    return max(1, available * 3 // (4 * _active.get().width))
 
 
 def scan(reader):
@@ -459,44 +578,6 @@ def without_column_ids(table):
     return table.cast(schema)
 
 
-def assemble(batches, schema):
-    """A table of result batches, under the plan's schema as far as they keep it.
-
-    DataFusion declares a column of DISTINCT ON over a count as required and
-    then returns it as optional, so a column any batch calls optional is one.
-    """
-    import pyarrow as pa
-
-    for i, field in enumerate(schema):
-        if any(batch.schema.field(i).nullable for batch in batches):
-            schema = schema.set(i, field.with_nullable(True))
-    return pa.Table.from_batches(
-        [pa.RecordBatch.from_arrays(batch.columns, schema=schema) for batch in batches],
-        schema=schema,
-    )
-
-
-def collect(frame):
-    if _active.get() is None:
-        return frame.to_arrow_table()
-    batches = []
-    try:
-        for batch in frame.execute_stream():
-            batches.append(batch.to_pyarrow())
-            if len(batches) % 8 == 0:
-                check()
-        check()
-        return assemble(batches, frame.schema())
-    except Exception as exc:
-        if (
-            "resources exhausted" in str(exc).lower()
-            or "resourcesexhausted" in str(exc).lower()
-            or isinstance(exc, MemoryError)
-        ):
-            _active.get().exceeded()
-        raise
-
-
 def track_outputs(table, target):
     """Track the unique files made by this transaction, including writer threads."""
     from copy import copy
@@ -542,11 +623,12 @@ def parallel(root, *, save=False, value=None, expected=None):
     if save:
         count = parse_count(value)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with state_path(root, "parallel.lock").open("a", encoding="utf-8") as lock:
+        held = state_path(root, "parallel.lock")
+        with held.open("a", encoding="utf-8") as lock, unlocking(lock):
             fcntl.flock(lock, fcntl.LOCK_EX)
             if expected is not None and expected != digest(content(path)):
                 raise Changed("stateChanged")
-            atomic(path, str(count) + "\n")
+            atomic(path, str(count) + "\n", private=True)
     data = content(path)
     saved = parse_count(data.decode().strip() if data else "auto")
     selected = parse_count(value) if value is not None else saved
@@ -563,14 +645,15 @@ def parallel(root, *, save=False, value=None, expected=None):
 def admission(limit):
     """Keep headroom for materialization and the subsequent staged scan."""
     if meter := _active.get():
-        available = meter.limit - meter.sample()
+        available = meter.reach - meter.sample()
         return max(1, min(limit, available // (1 << 30)))
     return limit
 
 
 def speculative():
+    """Whether a step which met the limit is tried again, alone and within it."""
     meter = _active.get()
-    return meter is not None and meter.width > 1
+    return meter is not None and (meter.width > 1 or meter.reach > meter.limit)
 
 
 def unstage(target):

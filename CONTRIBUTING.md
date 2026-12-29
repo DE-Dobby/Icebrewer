@@ -71,11 +71,14 @@ All modules are in `icebrewer/`.
 
 | Area | Files |
 | --- | --- |
-| Commands and local editor server | `cli.py`, `server.py` |
+| Commands and local editor server | `cli.py`, `entry.py`, `early.py`, `server.py` |
 | Editor pages and strings | `web/src`, `*.html`, `en.json`, `ko.json` |
-| YAML, transforms and checks | `pipeline.py`, `engine.py`, `safe_sql.py`, `integrity.py`, `upsert.py` |
+| YAML, transforms and checks | `pipeline.py`, `engine.py`, `integrity.py`, `upsert.py` |
+| Calculation, and its DataFusion part | `calculation.py`, `calculation_errors.py`; `datafusion_part.py`, `datafusion_session.py`, `datafusion_errors.py`, `safe_sql.py`, `dates.py`, `lineage_plan.py` |
+| Python steps | `python_step.py`, `python_child.py`, `python_consent.py`, `python_assist.py`, `python_types.py` |
 | Sources | `formats.py`, `files.py`, `database.py`, `s3.py`, `documents.py` |
 | Runs, history and resume | `jobs.py`, `job_versions.py`, `raw.py`, `resume.py`, `memory.py` |
+| The line and shared memory | `turns.py`, `budget.py`, `worker.py` |
 | Preview, comparison and lineage | `flow.py`, `head.py`, `preview.py`, `compare.py`, `lineage.py`, `lineage_plan.py` |
 | Catalog and connections | `storage.py`, `connections.py`, `secret_store.py` |
 

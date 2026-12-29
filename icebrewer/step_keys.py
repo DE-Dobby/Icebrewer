@@ -5,19 +5,15 @@ keys and ``keep``, an aggregate a ``group_by`` mapping. A step without them is
 parsed and executed exactly as before.
 """
 
-import re
-
 import pyarrow as pa
 import pyarrow.compute as pc
-from datafusion import SQLOptions
 
-from . import dates, memory, run_date, safe_sql, table_step
+from . import memory, run_date, table_step
 from .integrity import normalized
 from .state import SettingsError
 
 # Today's metric names. Editors keep the "name: expr" text for these only.
 PLAIN = r"[a-zA-Z_]\w*"
-VOLATILE = r"(?<![\w.])(random|uuid)\(\)"
 
 
 def require(ok, message):
@@ -171,67 +167,6 @@ def available(data):
     return f"available {', '.join(data.column_names)}"
 
 
-def reading():
-    """Expressions can read and nothing else."""
-    return (
-        SQLOptions()
-        .with_allow_ddl(False)
-        .with_allow_dml(False)
-        .with_allow_statements(False)
-    )
-
-
-def selection(expressions, source):
-    """``SELECT expr AS name, ...`` over one registered input."""
-    # The newline keeps a trailing comment from hiding the alias.
-    fields = ", ".join(f"{expr}\n AS {quote(name)}" for name, expr in expressions)
-    return f"SELECT {fields} FROM {quote(source)}"
-
-
-def select(ctx, expressions, source):
-    query = selection(expressions, source)
-    return run_date.plan(ctx, query, options=reading())
-
-
-def reason(exc):
-    return str(exc).removeprefix("DataFusion error: ")
-
-
-def single(ctx, source, expr, label):
-    """One expression, so that it cannot add columns or clauses of its own."""
-    try:
-        ctx.table(source).parse_sql_expr(expr)
-    except Exception as exc:
-        raise SettingsError(f"{label}: {reason(exc)}") from exc
-
-
-def row_expression(ctx, source, name, expr):
-    """Allow one value per row, the same on every run."""
-    label = f"Column {name}"
-    single(ctx, source, expr, label)
-    try:
-        plan = select(ctx, [("__value", expr)], source).logical_plan()
-    except Exception as exc:
-        raise SettingsError(f"{label}: {reason(exc)}") from exc
-    children = plan.inputs()
-    text = plan.display_indent()
-    if (
-        type(plan.to_variant()).__name__ != "Projection"
-        or len(plan.to_variant().projections()) != 1
-        or len(children) != 1
-        or type(children[0].to_variant()).__name__ != "TableScan"
-        or re.search(r"(?m)^ *Subquery:", text)
-    ):
-        raise SettingsError(
-            f"{label} must be calculated row by row. "
-            "Aggregates, windows, subqueries and unnest are not allowed"
-        )
-    if found := re.search(VOLATILE, re.sub(r'Utf8\w*\("(?:[^"\\]|\\.)*"\)', "", text)):
-        raise SettingsError(
-            f"{label} cannot use {found[1]}() because it changes between runs"
-        )
-
-
 class Unconvertible(ValueError):
     """A strict conversion failure which knows how many values it concerns."""
 
@@ -250,7 +185,7 @@ def convert(name, values, target):
         raise Unconvertible(str(exc), bad) from None
 
 
-def tidy(step, inputs):
+def tidy(step, inputs, compute):
     """Rename, retype, drop and add columns. The row count never changes."""
     source, data = next(iter(inputs.items()))
     spec, skip = step["columns"], step.get("skip", [])
@@ -287,23 +222,10 @@ def tidy(step, inputs):
         arrays.append(values)
         out.append(pa.field(name, dtype, field.nullable))
     if computed:
-        # One partition keeps the rows in their incoming order.
-        ctx = memory.session(partitions=1)
         local, localized = run_date.localize(
             {source: data}, [expr for _, expr in computed]
         )
-        ctx.from_arrow(local[source], name=source)
-        for name, expr in computed:
-            row_expression(ctx, source, name, expr)
-        temporary = [(f"__value{i}", expr) for i, (_, expr) in enumerate(computed)]
-        try:
-            plan = select(ctx, temporary, source)
-        except Exception as exc:
-            raise SettingsError(reason(exc)) from exc
-        names = {f"__value{i}": name for i, (name, _) in enumerate(computed)}
-        safe_sql.check(plan, local, names)
-        query = selection(temporary, source)
-        values = dates.collect(ctx, source, query, plan, reading())
+        values = compute(source, local[source], computed)
         if localized:
             values = run_date.restore(values)
         for i, (name, _) in enumerate(computed):
@@ -366,13 +288,6 @@ def aggregate_query(step, source):
     return f"SELECT {selected}{step['metrics']} FROM {quote(source)}" + (
         f" GROUP BY {group}" if group else ""
     )
-
-
-def check_groups(step, ctx, source):
-    group = step.get("group_by", "")
-    if isinstance(group, dict):
-        for name, expr in group.items():
-            single(ctx, source, expr, f"Group {name}")
 
 
 def distinct_names(names, inputs):

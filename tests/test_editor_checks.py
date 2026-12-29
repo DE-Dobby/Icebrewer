@@ -10,7 +10,7 @@ import pytest
 
 from icebrewer import i18n
 from icebrewer.pipeline import parse
-from editor_core import chosen, frames, late_columns, run_says, steps, take_option, to_finish
+from editor_core import chosen, frames, late_columns, run_says, steps, take_option, to_finish, until
 from editor_panels import Drafts
 from test_editor_menus import browser, editor  # noqa: F401  (fixture)
 
@@ -36,7 +36,6 @@ def project(tmp_path, check, rows=ROWS):
 
 def settings(page):
     page.locator(".n[data-k^=verify]").click()
-    page.click('[data-b="cfg"]')
     page.locator(".checks").wait_for()
 
 
@@ -551,3 +550,29 @@ def test_a_value_search_does_not_follow_to_the_next_rule(tmp_path, browser, lang
         page.wait_for_timeout(600)  # longer than the pause
         assert page.input_value('[data-f="checks:values"]') == ""
         assert page.locator('[data-f="checks:value:busan"]').count() == 1
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_rule_which_can_hold_nothing_is_not_finished(tmp_path, browser, lang):  # noqa: F811
+    t = i18n.strings(lang)
+    project(tmp_path, "{range: {amount: [0, 100]}}")
+    with editor(tmp_path, browser, lang) as page:
+        settings(page)
+        rule(page, "range").locator(".checksHead button").first.click()
+        page.fill('[data-f="checks:high"]', "-5")
+        page.click("#stepFinish")
+        page.get_by_text(t["checksReversed"]).first.wait_for()
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_blank_is_no_allowed_value(tmp_path, browser, lang):  # noqa: F811
+    project(tmp_path, "{values: {region: [Seoul]}}")
+    with editor(tmp_path, browser, lang) as page:
+        settings(page)
+        rule(page, "values").locator(".checksHead button").first.click()
+        page.fill('[data-f="checks:typed"]', "  ")
+        page.click('[data-f="checks:typedAdd"]')
+        page.fill('[data-f="checks:typed"]', "Busan")
+        page.click('[data-f="checks:typedAdd"]')
+        until(page, lambda: "Busan" in str(sent(page)["values"]))
+        assert sent(page)["values"] == {"region": ["Seoul", "Busan"]}

@@ -62,9 +62,9 @@ function Detail({ data, info, names }: { data: Lineage; info: Info; names: (step
           ))}
         </details>
       )}
-      {stamps(data, info).map((stamp) => (
+      {stamps(data, info).map(([stamp, steps]) => (
         <p key={String(stamp)}>
-          <small>{stamp ? t("lineRun") + " " + new Date(stamp).toLocaleString(lang()) : t("linePreview")}</small>
+          <small>{stamp ? t("lineRun") + " " + new Date(stamp).toLocaleString(lang()) : t("linePreview")} · {steps.map((step) => stepTitle(data, names, step)).join(", ")}</small>
         </p>
       ))}
       {data.headers.some((k) => info.path.includes(k)) && <small>{t("lineHeaders")}</small>}

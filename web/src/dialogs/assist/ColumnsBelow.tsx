@@ -59,6 +59,8 @@ export function ColumnsBelow({ step, n }: { step: string; n: Step }) {
     if (!field) return;
     const text = inserted(name, field.tagName === "TEXTAREA" || n.t === "filt");
     field.focus();
+    // An embed step reads one column: the name takes the place of the one there.
+    if (n.t === "embed") field.select();
     field.setRangeText(text, field.selectionStart!, field.selectionEnd!, "end");
     field.dispatchEvent(new Event("input", { bubbles: true }));
   };

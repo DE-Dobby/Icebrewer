@@ -114,13 +114,28 @@ def driver_reason(exc):
     return reason
 
 
-def failure(alias, reason):
+# Said instead of "sql" where the step names the table it reads.
+TABLE = (
+    "SQL failed. Check that table {table} exists and that the account may read it.",
+    "SQL 실행에 실패했어요. {table} 테이블이 있고 계정에 읽기 권한이 있는지 확인하세요.",
+)
+
+
+def failure(alias, reason, table=None):
+    if reason == "sql" and table:
+        return f"Database read failed ({alias}). {TABLE[0].format(table=table)}"
     return f"Database read failed ({alias}). {MESSAGES[reason][0]}"
 
 
 def localized_failure(message, lang="en"):
     match = re.fullmatch(rf"Database read failed \(({NAME})\)\. (.+)", message)
     if match:
+        pattern = re.escape(TABLE[0]).replace(r"\{table\}", r"([\w.]+)")
+        if table := re.fullmatch(pattern, match[2]):
+            if lang != "ko":
+                return message
+            said = TABLE[1].format(table=table[1])
+            return f"데이터베이스 읽기 실패 ({match[1]}). {said}"
         for en, ko in MESSAGES.values():
             if match[2] == en:
                 return (
@@ -571,6 +586,8 @@ def postgres(options, query, limit, sample, tls, *, step=None):
                     wrong_column(column)
                 where, params = day_filter(column, PG_DAYS[kinds[column]], "postgres")
                 query += where
+            elif step and "_incremental" in step:
+                query = step["_incremental"].postgres(db, step, query)
             elif step:
                 # A timestamp with a zone meets the date in the job's time zone.
                 db.run(
@@ -656,6 +673,8 @@ def mysql(options, query, limit, sample, tls, *, step=None):
                             wrong_column(column)
                         where, params = day_filter(column, days[codes[column]], "mysql")
                         query += where
+                    elif step and "_incremental" in step:
+                        query, params = step["_incremental"].mysql(cursor, step, query)
                     elif step:
                         # Parameters are filled in with %, so the query's own are doubled.
                         marks = run_date.spans(query, "mysql")
@@ -731,8 +750,13 @@ def mysql(options, query, limit, sample, tls, *, step=None):
                 db.rollback()
 
 
+def bounded(step):
+    """Whether the reader needs the step: a date or a mark bounds the rows."""
+    return dated(step) or "_incremental" in step
+
+
 def saved_read(item, password, step, sample=None):
-    extra = {"step": step} if dated(step) else {}
+    extra = {"step": step} if bounded(step) else {}
     options = {k: item[k] for k in ("host", "port", "user", "database")}
     options["password"] = password
     dialect = item["kind"]
@@ -764,6 +788,26 @@ def connection_url(value):
     ):
         raise SourceError("Expected a PostgreSQL or MySQL connection URL")
     return url, port
+
+
+def server(name):
+    """Which database a connection name leads to now, or None where that cannot
+    be told. Who logs in is no part of it."""
+    from .connections import db_item
+
+    if url := os.getenv(PREFIX + name.upper()):
+        try:
+            url, port = connection_url(url)
+        except SourceError:
+            return None
+        kind = "mysql" if url.scheme == "mysql" else "postgres"
+        host, base = url.hostname, unquote(url.path[1:])
+    elif saved := db_item(name):
+        item = saved[0]
+        kind, host, port, base = (item[k] for k in ("kind", "host", "port", "database"))
+    else:
+        return None
+    return [kind, host.lower(), port or (5432 if kind == "postgres" else 3306), base]
 
 
 def read(step, sample=None, *, testing=False):
@@ -801,7 +845,7 @@ def read(step, sample=None, *, testing=False):
         }
         query = statement(step, dialect)
         reader = postgres if dialect == "postgres" else mysql
-        extra = {"step": step} if dated(step) else {}
+        extra = {"step": step} if bounded(step) else {}
         return reader(
             options,
             query,
@@ -823,8 +867,11 @@ def read(step, sample=None, *, testing=False):
             raise
         # Driver exceptions may include the complete DSN, SQL or row contents.
         category = driver_reason(exc)
-        error = failure(step["connection"], category)
+        error = failure(step["connection"], category, step.get("table"))
     failure_error = SourceError(error)
+    # Whether the run may be tried again by itself. A refused login or
+    # certificate and a wrong query stay as they are.
+    failure_error.transient = category in ("unreachable", "timeout")
     if category in ("timeout", "unreachable", "tls"):
         failure_error.failure_code = "retry_after_restore"
     elif category == "unknown":

@@ -5,22 +5,23 @@ import { flushSync } from "react-dom";
 import { registerPlace } from "../editor/registry.ts";
 import { useEditor } from "../editor/useEditor.ts";
 import { bandOf as storeBand, kindText, type Band as Band3 } from "../core/kinds.ts";
+import { fromView, toView, NW, CY } from "./layout.ts";
 import { columnsFrom, pairRows } from "../core/model.ts";
-import { B1, leadsTo } from "../core/graph.ts";
+import { B1, leadsTo, roomOnLine } from "../core/graph.ts";
 import { fill, t } from "../core/i18n.ts";
 import { addAfter, below, placeTitle } from "../core/places.ts";
 import { changedSteps } from "../core/changed.ts";
 import { frameCheck, frameLeft } from "../core/checks.ts";
-import { add, choose, edit, link, on, opens, redraw, remove, selectLine, selectStep, state } from "../core/store.ts";
+import { add, choose, edit, link, on, opens, redraw, remove, selectLine, selectStep, state, tidy } from "../core/store.ts";
 import { composing } from "../core/values.ts";
-import { guard, menuOpen, shut, stepMenu } from "../editor/menu.ts";
+import { focusNewStep, guard, menuOpen, shut, stepMenu } from "../editor/menu.ts";
 import type { Kind } from "../core/types.ts";
 import type { Band } from "./cards.ts";
 import { Cards, Icons, SwitchView } from "./Canvas.tsx";
 import { marksOf } from "./marks.ts";
 import type { CanvasActions, CanvasModel } from "./model.ts";
 import { drawnSignature, outside, view } from "./state.ts";
-import { condWords, joinedWords, loadWords, tidyWords, warningText } from "./words.ts";
+import { condWords, fileNotes, joinedWords, loadWords, tidyWords, warningText } from "./words.ts";
 
 const BAND = { collect: "co", transform: "tr", serve: "sv" } as const;
 const band = (type: string): Band => BAND[storeBand(type as Kind)];
@@ -38,6 +39,12 @@ function openMenu(opener: Element, x: number, y: number, bands: Band3[], chosen:
   opened = { left: vw.scrollLeft, top: vw.scrollTop };
   stepMenu(x, y, bands, chosen, opener as HTMLElement, place);
 }
+// A panel which fills in late changes the canvas's height, and the view fits
+// itself anew. That must not close the menu which was just opened.
+view.moved = () => {
+  const vw = view.elements?.vw;
+  if (opened && vw) opened = { left: vw.scrollLeft, top: vw.scrollTop };
+};
 
 /** The old page's new cards and lines carried no lineage marks. */
 let marked = "";
@@ -73,6 +80,7 @@ function model(): CanvasModel {
       stepName,
       database: (connection) => state.connectionKinds[connection],
       warning: warningText,
+      notes: fileNotes,
     },
     bandOf: band,
     takesInput: (type) => !!kindText(type as Kind)[3],
@@ -84,6 +92,37 @@ function model(): CanvasModel {
   }
   return { ...shown, drawn, lineage: outside.lineage };
 }
+
+/** What a press on a step of the bar adds, as the add button of its band does. */
+function addStep(kind: Kind, middle: () => number) {
+  const after = () => {
+    const sel = state.sel;
+    return sel && kindText(kind)[3] && state.N[sel].t !== "load" && (state.N[sel].t !== "chk" || kind === "load") ? sel : undefined;
+  };
+  const line = state.es === null ? undefined : state.E[state.es], on = line && state.N[line[0]].t !== "chk" ? line : undefined;
+  const to = storeBand(kind);
+  if (on && to === "transform") return add(kind, state.N[on[0]].x, below(on[0]), on[0], { a: on[0], b: on[1], i: state.E.indexOf(on) });
+  addAfter(kind, middle(), to === "transform" ? B1 + 16 : 0, after());
+}
+
+/** A step chosen from the bar: asked first where the panel is unfinished. */
+function guarded(create: () => void, button: HTMLElement | null, focus = () => focusNewStep(state.sel)) {
+  guard.run(() => {
+    shut();
+    flushSync(() => {
+      create();
+      redraw();
+    });
+    focus();
+  }, button);
+}
+
+const fits = (kind: string, i: number) => {
+  const line = state.E[i];
+  if (!line || storeBand(kind as Kind) !== "transform" || state.N[line[0]].t === "chk") return false;
+  // A check only guards a table.
+  return kind !== "chk" || state.N[line[1]].t === "load";
+};
 
 const actions: CanvasActions = {
   choose: (k) => {
@@ -114,6 +153,23 @@ const actions: CanvasActions = {
   },
   link,
   redraw: () => edit(() => {}),
+  tidy: () => tidy(),
+  kindName: (kind) =>
+    kind === "db" ? "DB" : kind === "load" ? t("table") : kind === "file" ? t("file") : kindText(kind as Kind)[1],
+  fits,
+  addKind: (kind, button) => guarded(() => void addStep(kind as Kind, () => view.middle()), button),
+  drop: (kind, at, line) =>
+    guarded(() => {
+      const place = fromView({ x: at.x - NW / 2, y: at.y - CY });
+      // The picture stays as it is, so that the step is where it was let go.
+      view.hold();
+      if (line !== null && fits(kind, line)) {
+        const [a, b] = state.E[line];
+        add(kind as Kind, place.x, roomOnLine(state, a, b, place.y), a, undefined, undefined, { line });
+      } else add(kind as Kind, place.x, Math.max(B1 + 16, place.y), undefined, undefined, undefined, {});
+      // Adding a step asks for a fit.
+      view.autoFit = false;
+    }, null),
   next: (k, x, y, opener, at) =>
     // A check only guards a load, so nothing else is offered after it.
     openMenu(opener, x, y, state.N[k].t === "chk" ? ["serve"] : ["transform", "serve"], (kind) =>
@@ -125,25 +181,16 @@ const actions: CanvasActions = {
       add(kind as Kind, state.N[a].x, below(a), a, { a, b, i });
     }),
   addInBand: (to, left, button) => {
+    // Its band adds a table at once, and the table is typed first.
+    if (to === "sv") return guarded(() => void addStep("load", left), button, () => document.querySelector<HTMLElement>("#ins [data-c]")?.focus());
     const after = (kind: Kind) => {
       const sel = state.sel;
-      return sel && kindText(kind)[3] && state.N[sel].t !== "load" && (state.N[sel].t !== "chk" || kind === "load") ? sel : undefined;
+      return sel && kindText(kind)[3] && state.N[sel].t !== "load" && state.N[sel].t !== "chk" ? sel : undefined;
     };
     const line = state.es === null ? undefined : state.E[state.es], on = line && state.N[line[0]].t !== "chk" ? line : undefined;
-    const create = (kind: Kind) => {
-      if (on && to === "tr") return add(kind, state.N[on[0]].x, below(on[0]), on[0], { a: on[0], b: on[1], i: state.E.indexOf(on) });
-      addAfter(kind, left(), to === "tr" ? B1 + 16 : 0, after(kind));
-    };
-    if (to !== "sv") {
-      const r = button.getBoundingClientRect();
-      const place = to === "co" ? "" : on ? fill(t("placeBefore"), { name: leadsTo(state, on[1]) }) : placeTitle(after("filt"));
-      return openMenu(button, r.right + 8, r.top, [to === "co" ? "collect" : "transform"], create, place);
-    }
-    guard.run(() => {
-      shut();
-      flushSync(() => create("load"));
-      document.querySelector<HTMLElement>("#ins [data-c]")?.focus();
-    }, button);
+    const r = button.getBoundingClientRect();
+    const place = to === "co" ? "" : on ? fill(t("placeBefore"), { name: leadsTo(state, on[1]) }) : placeTitle(after("filt"));
+    openMenu(button, r.left, r.top, [to === "co" ? "collect" : "transform"], (kind) => void addStep(kind, left), place);
   },
   scrolled: (left, top) => {
     // A scroll queued before the menu opened can arrive on the next frame.
@@ -162,7 +209,8 @@ function follow() {
     on("added", (k: string) => {
       view.autoFit = true;
       // The card is there after the draw which follows.
-      queueMicrotask(() => flushSync(() => view.show(state.N[k])));
+      // A dropped step is in sight already.
+      queueMicrotask(() => view.autoFit && flushSync(() => view.show(toView(state.N[k]))));
     }),
     on("arranged", () => queueMicrotask(view.fit)),
     // Its card is brought into sight, unless the icons stand in place of the cards.

@@ -17,7 +17,7 @@ def test_the_last_run_is_named_over_what_a_stopped_load_says(tmp_path, browser):
     with editor(tmp_path, browser, "en") as page:
         run = page.get_by_role("button", name="Run", exact=True)
         run.click()
-        page.get_by_text("Completed", exact=True).first.wait_for()
+        page.get_by_text("Succeeded", exact=True).first.wait_for()
         (tmp_path / "orders.csv").write_text("id\n1\n1\n", encoding="utf-8")
         run.click()
         page.get_by_text("Failed", exact=True).first.wait_for()

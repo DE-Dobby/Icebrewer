@@ -8,15 +8,17 @@ import pyarrow.compute as pc
 from pyiceberg.catalog import Catalog
 from pyiceberg.io.pyarrow import schema_to_pyarrow
 
+from .arrow_values import readable
 from . import (
-    chosen,
     connections,
     database,
     engine,
     files,
     formats,
+    incremental,
     integrity,
     memory,
+    new_columns,
     raw,
     replace_day,
     run_date,
@@ -63,9 +65,16 @@ def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
             storage.refuse_view(cat, s["table"])
     original = new
     failed = []
-    new = table_step.shape(s, new, table.schema() if table else None, failed=failed)
+    columns = table.schema() if table else None
+    adding = table is not None and new_columns.wanted(s)
+    added, widened, empty = [], [], []
+    if adding:
+        columns, widened = new_columns.check(s, new, columns)
+    new = table_step.shape(s, new, columns, failed=failed)
     new = storage.fit_decimals(formats.microseconds(new))
-    new = storage.signed(new, table.schema() if table else None)
+    new = storage.signed(new, columns)
+    if adding:
+        new, added, empty = new_columns.split(new, columns)
     if not failed:
         storage.concrete_types(new, s, not table)
     if s["mode"] in ("overwrite", "replace_date"):
@@ -74,9 +83,14 @@ def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
     if table:
         with storage.reading(s["table"], table):
             old = memory.scan(table.scan())
+    # The table as the load will leave it, to plan against. Nothing is written.
+    planned = table
+    if added or widened:
+        planned = new_columns.evolve(table, table.transaction(), new, added, widened)
+    gained = added, widened, empty
     kept = None
     if s["mode"] == "replace_date":
-        replace_day.check_column(s, new, table)
+        replace_day.check_column(s, new, planned)
         now = None
         if old is not None:
             found = replace_day.mask(old[s["date_column"]])
@@ -115,7 +129,7 @@ def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
             "remove_missing cannot be checked on a sample. Run verify without --sample",
         )
         del old
-        plan = upsert.plan(table, s, new)
+        plan = upsert.plan(planned, s, new)
         metadata = (
             table.metadata
             if table
@@ -142,7 +156,16 @@ def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
             changes=plan.changes,
             schema={f.name: str(f.type) for f in full.schema},
             new_table=table is None,
-            preview=new.slice(0, 10).to_pylist(),
+            preview=readable(new.slice(0, 10)).to_pylist(),
+        )
+        info.update(
+            new_columns.report(
+                gained,
+                planned,
+                new,
+                len(full),
+                plan.counts["inserted"] + plan.counts["updated"],
+            )
         )
         if rule:
             info["checks"] = table_step.evaluate(s, rule, full, new, original, refs)
@@ -162,7 +185,9 @@ def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
     if s["mode"] == "replace_date":
         replaced = info["day"]["now"]
         info.update(after=n - replaced + len(new), replaced=replaced)
-    schema = table.schema() if table else Catalog._convert_schema_if_needed(new.schema)
+    schema = (
+        planned.schema() if table else Catalog._convert_schema_if_needed(new.schema)
+    )
     dest = schema_to_pyarrow(schema, include_field_ids=False)
     info["schema"] = {f.name: str(f.type) for f in dest}
     info["new_table"] = table is None
@@ -172,7 +197,10 @@ def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
         else table_step.planned_metadata(s.get("table_options", {}), new.schema)
     )
     if found := table_step.notes(s, new, metadata, table):
-        info["notes"] = found
+        # A sample without rows says nothing about the whole input.
+        info["notes"] = [
+            w for w in found if not (info["partial"] and w["kind"] == "emptied")
+        ]
     if table:
         info["differences"] = {
             key: {
@@ -190,6 +218,9 @@ def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
             raise failed[0]
         # The columns are applied already. Only the table's own rules remain.
         checked = {k: v for k, v in s.items() if k not in ("columns", "skip")}
+        if adding:
+            checked["_declared"] = s.get("columns", {})
+            checked["_left_by_skip"] = s.get("skip", [])
         storage.load(cat, checked, new, None, {}, lambda *_: None)
     columns = [
         new[f.name].cast(f.type, safe=not pa.types.is_timestamp(f.type))
@@ -198,11 +229,15 @@ def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
         for f in dest
     ]
     converted = pa.Table.from_arrays(columns, schema=dest)
-    info["preview"] = converted.slice(0, 10).to_pylist()
+    info["preview"] = readable(converted.slice(0, 10)).to_pylist()
+    # A column the table gains is empty in the rows it has.
+    info.update(
+        new_columns.report(gained, planned, new, info["after"], len(new))
+    )
     if kept is not None:
         old = kept
     full = (
-        pa.concat_tables([old.cast(dest), converted])
+        pa.concat_tables([replace_day.conform(old, dest), converted])
         if old is not None and s["mode"] in ("append", "replace_date")
         else converted
     )
@@ -226,7 +261,12 @@ def verify(doc, base, root, sample=None, *, date=None, **options):
         else run_date.ensure(doc.get("run_date"))
     )
     with connections.project(root), memory.monitor(root, job=True), bound as day:
-        report = _verify(doc, base, root, sample, **options)
+        try:
+            report = _verify(doc, base, root, sample, **options)
+        finally:
+            # The editor lives on, and Arrow keeps what it has freed: the jobs
+            # of a small computer would find that much less memory.
+            pa.default_memory_pool().release_unused()
     if day:
         report["run_date"] = day.date.isoformat()
     return report
@@ -268,7 +308,7 @@ def _verify(
     require(sample is None or sample > 0, "--sample must be positive")
     cat = readonly(root)
     steps = doc["steps"]
-    data = {}
+    data, unlisted = {}, {}
     partial = sample is not None
     result = dict(
         ok=True, partial=partial, sample=sample, steps={}, targets={}, errors=[]
@@ -283,7 +323,7 @@ def _verify(
     refs = integrity.References(cat, steps, result["sources"])
     refs.base, refs.later = base, True
     steps = files.prepare(
-        steps,
+        new_columns.mark(doc["steps"], steps),
         engine.order(steps),
         cat,
         base,
@@ -292,6 +332,7 @@ def _verify(
         hints=hints,
     )
     keys = engine.order(steps) if steps else []
+    steps = incremental.bind(cat, steps)
     if then:
         wanted = files.ancestors(steps, then[0]) if then[0] in steps else set()
         keys = [k for k in keys if k in wanted]
@@ -312,6 +353,10 @@ def _verify(
                 record["files"] = s["_files"]
         stats, changes = {}, {}
         started = time.monotonic()
+        fields = []
+        noting = formats.wrapped.set(fields)
+        if s["type"] == "file" and formats.ignores_unreadable(s):
+            stats["unreadable_ignored"] = True
         try:
             memory.step(s.get("table") or s.get("title") or k)
             for dep in deps:
@@ -322,6 +367,10 @@ def _verify(
             if progress:
                 progress(k, keys, s, data, result["steps"])
             kind = "raw" if s.get("save_raw") else s["type"]
+            # What refuses an incremental read does so for the first rows, too.
+            plan = s.get("_incremental") if kind == "database" else None
+            if plan:
+                plan.ready()
             match "head" if k in (heads or ()) else kind:
                 case "head":
                     value = heads[k](s, record)
@@ -329,19 +378,6 @@ def _verify(
                     value = raw.collect(
                         k, s, cat, base, None, record, engine.read_file, sample
                     )
-                case "split":
-                    from .documents import split
-
-                    value = split(
-                        data[deps[0]],
-                        dict(s, _parts=chosen.of_step(steps, k)),
-                        base,
-                    )
-                    stats["pieces"] = len(value)
-                case "embed":
-                    from .vectors import embed
-
-                    value = embed(data[deps[0]], steps, k, cat, stats, True)
                 case "database":
                     value = database.read(s, sample)
                 case "file":
@@ -355,6 +391,8 @@ def _verify(
                     )
                     # The step is compared with that of a past run as it was written.
                     del s["_skipped"]
+                    if new := files.noted(s, value):
+                        record["notes"] = new
                     if found:
                         record["unreadable"] = found
                 case "iceberg":
@@ -411,6 +449,7 @@ def _verify(
                                 base,
                                 cat,
                                 sample,
+                                root,
                             )
                             record["edit"] = compare(
                                 before,
@@ -428,8 +467,11 @@ def _verify(
                     s = dict(
                         s,
                         _left_out=engine.left_out(steps, k),
+                        _new_columns=files.new_above(steps, k, unlisted),
                         _unreadable=unread.above(steps, k, result["steps"]),
                     )
+                    if plan := s.get("_incremental"):
+                        record["incremental"] = plan.report()
                     value = target(
                         cat,
                         s,
@@ -462,33 +504,41 @@ def _verify(
                     record["lineage"] = integrity.lineage(steps, result["steps"], k)
                     continue
                 case _:
-                    value = engine.transform(s, {d: data[d] for d in deps}, stats)
-            require(
-                len(set(value.column_names)) == value.num_columns,
-                "Duplicate column names, use distinct aliases",
-            )
+                    value = engine.calculate(
+                        k, s, steps, data, stats, base, cat,
+                        validate=True, home=root,
+                    )
+            engine.printed(stats, record)
+            engine.checked(value, stats, fields)
             observe(observations, k, s, base, value.schema)
             if then and k == then[0]:
                 record["seconds"] = time.monotonic() - started
-            data[k] = value = memory.without_column_ids(value)
+            if plan:
+                plan.rows = len(value)
+            value = engine.hold(k, s, value, data, unlisted)
             integrity.account(s, {d: data[d] for d in deps}, value, stats)
             if notes := record.pop("notes", None):
                 stats.setdefault("warnings", []).extend(notes)
             record["account"] = stats
             memory.check()
-            record.update(rows=len(value), preview=value.slice(0, 10).to_pylist())
+            record.update(rows=len(value), preview=readable(value.slice(0, 10)).to_pylist())
         except Exception as exc:
             result["ok"] = False
             record["failure_code"] = failure_code(exc)
+            if "unreadable_ignored" in stats:
+                record["account"] = {"unreadable_ignored": True}
             if (bad := getattr(exc, "bad", None)) is not None:
                 record["bad"] = bad
             if missing := getattr(exc, "missing", None):
                 record["missing"] = missing
+            if details := getattr(exc, "details", None):
+                record["python"] = details
             record["error"] = f"{doc['locations'].get(k, k)}: {exc}"
             result["errors"].append(record["error"])
             if isinstance(exc, memory.LimitExceeded):
                 break
         finally:
+            formats.wrapped.reset(noting)
             if rows and s["type"] == "load":
                 rows[1](k, record, changes, refs.failed)
                 refs.failed = []

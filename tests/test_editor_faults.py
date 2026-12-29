@@ -51,7 +51,6 @@ def test_one_part_fails(tmp_path, browser, lang, part, sentence, place):
         page.evaluate("s => window.broken.add(s)", words)
         if part == "panel":
             page.click('#ins [data-b="main"]')
-            page.click('#ins [data-b="cfg"]')
         else:
             page.fill("#nm", "Second name")
         said(page, place, lang)
@@ -96,7 +95,7 @@ def test_a_list_row_fails(tmp_path, browser, lang, path, sentence, place, rest):
 @pytest.mark.parametrize("lang", LANGS)
 def test_a_dialog_fails(tmp_path, browser, lang):
     with editor(tmp_path, browser, lang) as page:
-        page.add_init_script(BREAK % json.dumps([i18n.strings(lang)["memoryDefault"]]))
+        page.add_init_script(BREAK % json.dumps([i18n.strings(lang)["memOverlap"]]))
         page.goto(page.url.split("?")[0].rsplit("/", 1)[0] + "/connections")
         page.click("#setMemory")
         said(page, "#memory", lang)

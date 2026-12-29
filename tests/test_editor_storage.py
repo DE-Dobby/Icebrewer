@@ -22,7 +22,6 @@ def test_without_storage(tmp_path, browser, storage):
         page.add_init_script(storage)
         page.reload()
         page.locator('.n[data-k="paid"]').click()
-        page.locator('[data-b="cfg"]').click()
         page.fill("#nm", "Kept")
         page.press("#nm", "Tab")
         page.locator("#draftKept", has_text="Draft saved").wait_for(state="attached")

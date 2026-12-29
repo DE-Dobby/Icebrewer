@@ -5,17 +5,21 @@
 import { view } from "../canvas/state";
 import { flushSync } from "react-dom";
 import { frameCheck, frameLeft, invalidDraft } from "../core/checks";
+import { codeFiles } from "../core/code-files";
 import { duplicateRule as duplicateRuleOf } from "../core/model";
 import { fill, t } from "../core/i18n";
 import { kindText } from "../core/kinds";
 import { page } from "../core/session";
-import { amendEdit, checkpoint, configuration, endTyping, on, redraw, selectStep, state, subscribe } from "../core/store";
+import { amendEdit, checkpoint, configuration, endTyping, on, redraw, selectStep, use, serialize, state, subscribe } from "../core/store";
 import { composing, num, parseData } from "../core/values";
 import type { Step } from "../core/types";
 import { guard, shut } from "./menu";
+import { stepDefs } from "./registry";
 
 const $ = (id: string) => document.getElementById(id)!;
 const ins = () => $("ins");
+/** The settings column inside it. */
+const column = () => ins().querySelector<HTMLElement>(":scope>.setPane") ?? ins();
 const cardOf = (key: string | null) => document.querySelector<HTMLElement>(`#cv [data-k="${CSS.escape(key || "")}"]`);
 
 function frameState(key: string) {
@@ -30,9 +34,15 @@ const comparable = ({ node, inputs }: any) => {
   return JSON.stringify([rest, inputs]);
 };
 
-interface Frame { key: string; node: Step; isNew: boolean; before: any; attempted: boolean; shown: Set<string>; turnedOn?: boolean }
+interface Frame { key: string; node: Step; isNew: boolean; before: any; ran: Record<string, unknown>; run: string; attempted: boolean; shown: Set<string>; barred?: boolean; turnedOn?: boolean; takeBackCode?: () => void }
 let frame: Frame | null = null, tried = false, quiet = false, reopening = false;
 const added = new WeakSet<Step>();
+
+/** What the last run said of a step. The configuration does not hold it, so
+    that putting a step back would lose its counts. */
+const RAN = ["record", "v", "r", "h", "error", "sn", "cur"];
+const ranOf = (node: any) => Object.fromEntries(RAN.filter((name) => name in node).map((name) => [name, node[name]]));
+const lastRun = () => state.runs[0]?.run_id + " " + state.runs[0]?.status;
 
 const alive = (s: Frame) => {
   const found = Object.keys(state.N).find((k) => state.N[k] === s.node);
@@ -47,7 +57,8 @@ function start(): Frame {
   // Only the panel opened by adding a step is new. Reopening it is not.
   const key = state.sel!, node = state.N[key], check = frameCheck(key), isNew = added.delete(node);
   // Reopened unfinished: what is missing shows at once.
-  return { key, node, isNew, before: frameState(key), attempted: tried, shown: new Set(isNew ? [] : check.missing.map((f) => f.at)) };
+  const code = (serialize()[key] as { code?: string } | undefined)?.code;
+  return { key, node, isNew, takeBackCode: code ? codeFiles.hold(code) : undefined, before: frameState(key), ran: ranOf(node), run: lastRun(), attempted: tried, shown: new Set(isNew ? [] : check.missing.map((f) => f.at)) };
 }
 
 // Put a step back to how the panel found it. commit() records one undo step.
@@ -56,17 +67,23 @@ function restore(s: Frame) {
   const key = s.key;
   if (s.isNew) {
     const parent = s.before.inputs[0];
-    state.E = state.E.filter((e) => !e.includes(key));
+    // What it was put before reads its input again, as when it is deleted.
+    state.E = state.E.flatMap((e): [string, string][] =>
+      e[1] === key ? [] : e[0] !== key ? [e] : state.N[parent] && !state.E.some(([a, b]) => a === parent && b === e[1]) ? [[parent, e[1]]] : []);
     delete state.N[key];
     delete state.S[key];
     if (state.sel === key) state.sel = state.N[parent] ? parent : null;
   } else {
     const node = state.N[key] as any, now = frameState(key);
+    // A run which went on meanwhile has the newer word of this step.
+    const ran = s.run === lastRun() ? s.ran : ranOf(node);
     for (const name of Object.keys(node)) delete node[name];
-    Object.assign(node, parseData(JSON.stringify(s.before.node)));
+    Object.assign(node, parseData(JSON.stringify(s.before.node)), ran);
     if (JSON.stringify(now.inputs) !== JSON.stringify(s.before.inputs))
       state.E = [...state.E.filter((e) => e[1] !== key), ...s.before.inputs.filter((k: string) => state.N[k]).map((k: string) => [k, key] as [string, string])];
   }
+  // Last: the counts put back above are those of the code as it ran.
+  s.takeBackCode?.();
   endTyping();
 }
 /** Hooks of the run date: what a restore must also take back. */
@@ -94,10 +111,14 @@ function noteLater() {
 function note(s: Frame) {
   applied.hidden = false;
   noteLater();
+  const code = (serialize()[s.key] as { code?: string } | undefined)?.code;
+  const left = code ? codeFiles.typed(code) : "";
   applied.querySelector("button")!.onclick = () => {
     applied.hidden = true;
     if (state.busy || state.liveRun) return;
     if (frame?.node === s.node) frame = null;
+    // What was typed since, perhaps in another step of the same file, stays.
+    if (code && codeFiles.typed(code) !== left) s.takeBackCode = undefined;
     restore(s);
     restored.after(s);
     commit();
@@ -132,7 +153,6 @@ function leaveFrame(s: Frame) {
   const to = { sel: state.sel, es: state.es, tab: state.tab, pick: state.pick };
   state.sel = s.key;
   state.es = null;
-  state.tab = "cfg";
   state.pick = null;
   frame = s;
   redraw();
@@ -174,14 +194,14 @@ function sync() {
   let left: Frame | undefined;
   if (frame) {
     if (!alive(frame)) frame = null;
-    else if (frame.node !== node || !["cfg", "main"].includes(state.tab)) {
+    else if (frame.node !== node) {
       // Leaving the step leaves its field. The blur may be noted only after the other step has been drawn.
       if (at?.session === frame) frame.shown.add(at.at);
       left = frame;
       frame = null;
     }
   }
-  const settings = !!node && state.tab === "cfg";
+  const settings = !!node;
   const fresh = settings && !frame;
   if (fresh) frame = start();
   if (frame && tried) frame.attempted = true;
@@ -194,7 +214,7 @@ function sync() {
       <button type="button" id="stepFinish">${t("stepFinish")}</button>`;
       bar.querySelector<HTMLElement>("#stepCancel")!.onclick = cancel;
       bar.querySelector<HTMLElement>("#stepFinish")!.onclick = finish;
-      panel.append(bar);
+      column().append(bar);
     }
     paint();
     // A new step's first field may have taken the focus before the frame was there.
@@ -257,7 +277,7 @@ function unpaint(host: HTMLElement) {
 
 function paint() {
   const panel = ins(), bar = $("stepBar");
-  if (!frame || !bar || state.tab !== "cfg" || state.sel === null || state.N[state.sel] !== frame.node) return;
+  if (!frame || !bar || state.sel === null || state.N[state.sel] !== frame.node) return;
   unpaint(panel);
   const check = frameCheck(state.sel), mixed = check.fields.some((f) => !f.optional), painted = new Set<Element>();
   for (const f of check.fields) {
@@ -269,9 +289,15 @@ function paint() {
       if (label && mixed) tag(label, true);
       continue;
     }
-    element.setAttribute("aria-required", "true");
+    if (!f.unmarked) element.setAttribute("aria-required", "true");
+    const other = f.mark ? panel.querySelector(f.mark) : null;
+    if (other) {
+      other.setAttribute("aria-required", "true");
+      const beside = other.closest("label");
+      if (beside) tag(beside, false);
+    }
     if (label && !label.hidden) {
-      tag(label, false);
+      if (!f.unmarked) tag(label, false);
       if (f.head) panel.querySelector(".reqHead")?.remove();
     } else if (f.head && panel.querySelector(f.head) && !panel.querySelector(".reqHead")) {
       const head = document.createElement("p");
@@ -326,7 +352,15 @@ function paint() {
     line.dataset.html = head + "\n" + what;
     line.title = what;
   }
-  if (panel.lastElementChild !== bar) panel.append(bar);
+  // A step which is only looked at has nothing to finish or to take back.
+  const node = state.N[state.sel];
+  // Typed code is not part of the step, and Cancel takes it back too.
+  const code = (serialize()[state.sel] as { code?: string }).code;
+  // Once there it stays, so that it does not go from under the pointer when a value is put back.
+  frame.barred ||= !!(need || frame.isNew || node.insert || node.placing || changed(frame) ||
+    (code && codeFiles.unsaved(code)) || stepDefs[node.t]?.proposes?.(node));
+  bar.hidden = !frame.barred;
+  if (column().lastElementChild !== bar) column().append(bar);
 }
 
 function showMissing(attempted = true) {
@@ -353,6 +387,13 @@ async function finish() {
     if (frame !== s || s.node.insert) return;
   }
   const key = state.sel;
+  const waited = stepDefs[state.N[key!].t]?.ready?.(state.N[key!]);
+  if (waited) {
+    const ready = await waited;
+    if (!ready || frame !== s || state.busy || state.liveRun) return;
+    if (frameCheck(key!).count) return showMissing();
+  }
+  stepDefs[state.N[key!].t]?.finish?.(key!, state.N[key!]);
   if (state.N[key!].placing) {
     delete state.N[key!].placing;
     amendEdit();
@@ -386,7 +427,7 @@ function findMissing(): boolean {
   for (const [key, n] of Object.entries(state.N)) {
     const invalid = invalidDraft(key, n), duplicate = duplicateRuleOf(n);
     if (invalid || duplicate >= 0) {
-      flushSync(() => selectStep(key, true));
+      flushSync(() => { selectStep(key); use(); });
       sync();
       const field = ins().querySelector<HTMLElement>(invalid ? invalid[0] : `[data-rule="${duplicate}"]`);
       const details = field?.closest("details");
@@ -399,7 +440,8 @@ function findMissing(): boolean {
     if (!frameCheck(key).missing.length) continue;
     state.es = null;
     // As the old page's selectStep: the card comes into sight too.
-    selectStep(key, true);
+    selectStep(key);
+    use();
     // It holds until the next edit or choice, as what the old page drew stayed until it drew again.
     state.validating = true;
     drawNow();
@@ -421,7 +463,7 @@ function findMissing(): boolean {
 // Red appears after a required field was left, not while it is first filled.
 let at: { session: Frame; at: string } | null = null;
 function current() {
-  if (!frame || state.tab !== "cfg" || !$("stepBar")) return null;
+  if (!frame || !$("stepBar")) return null;
   const active = document.activeElement;
   const found = frameCheck(state.sel!).fields.find((f) => {
     const element = !f.optional && ins().querySelector(f.at);
@@ -509,12 +551,17 @@ export function startFrame() {
     paint();
   });
   // A panel may draw again by itself.
-  const observer = new MutationObserver(() => { paint(); observer.takeRecords(); });
+  const observer = new MutationObserver((records) => {
+    // What the result pane beside the settings draws has no marks of ours.
+    if (records.every((r) => (r.target as Element).closest?.(".resPane"))) return;
+    paint();
+    observer.takeRecords();
+  });
   observer.observe(panel, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.defaultPrevented || composing(e)) return;
-    // In the SQL step this key runs the query.
-    if (!frame || state.tab !== "cfg" || state.N[state.sel!]?.t === "sql" || document.querySelector("dialog[open]")) return;
+    // In the code steps this key runs the code.
+    if (!frame || ["sql", "py"].includes(state.N[state.sel!]?.t) || document.querySelector("dialog[open]")) return;
     e.preventDefault();
     if (!e.repeat) finish();
   });

@@ -9,7 +9,9 @@ import re
 import pyarrow as pa
 import pyarrow.compute as pc
 
+from .arrow_values import readable
 from . import (
+    calculation,
     catalog_browse,
     combine,
     files,
@@ -63,8 +65,41 @@ def cells(data, limit=80):
     for column in data.columns:
         if pa.types.is_timestamp(column.type) and column.type.unit == "ns":
             column = column.cast(pa.string())
-        columns.append([catalog_browse.text(v, limit) for v in column.to_pylist()])
+        columns.append([catalog_browse.text(v, limit) for v in readable(column).to_pylist()])
     return [list(row) for row in zip(*columns)]
+
+
+def tallies(inputs, output):
+    """How often each value stands in the text columns the step made, counted
+    over every row which was worked out: at most 3 columns of at most 50 values.
+    """
+    had = {name for table in inputs for name in table.column_names}
+    result = {}
+    for field in output.schema:
+        kind = field.type
+        if pa.types.is_dictionary(kind):
+            kind = kind.value_type
+        if field.name in had or not (
+            pa.types.is_string(kind)
+            or pa.types.is_large_string(kind)
+            or pa.types.is_string_view(kind)
+        ):
+            continue
+        counted = pc.value_counts(output[field.name].cast(pa.large_string()))
+        if len(counted) > 50:
+            continue
+        counts = counted.field("counts")
+        first = pc.sort_indices(counts, sort_keys=[("", "descending")])[:5]
+        values = [
+            [catalog_browse.text(row["values"]), row["counts"]]
+            for row in counted.take(first).to_pylist()
+        ]
+        result[field.name] = dict(
+            values=values, other=len(output) - sum(n for _, n in values)
+        )
+        if len(result) == 3:
+            break
+    return result
 
 
 def pieces(table, document, show):
@@ -123,9 +158,10 @@ def problem(message, location=None):
     if location:
         message = message.removeprefix(location + ": ")
     result = dict(error=message)
+    engine = calculation.errors()
     if found := re.search(
         r"(?:Unknown column|Unknown key|Duplicate column name|Duplicate column(?: source)?"
-        r"|Cannot convert value in column|No field named|^Column|Group)"
+        rf"|Cannot convert value in column|{engine.no_field.strip()}|^Column|Group)"
         r" (\"(?:[^\"]|\"\")*\"|.+?)(?=$|[.,:]| in | to | cannot | must | is | has )",
         message,
     ):
@@ -133,7 +169,7 @@ def problem(message, location=None):
         if name.startswith('"'):
             name = name[1:-1].replace('""', '"')
         result["column"] = name
-    if found := re.search(r"Line: (\d+), Column: \d+", message):
+    if found := re.search(engine.position, message):
         result["line"] = int(found[1])
     return result
 
@@ -434,6 +470,10 @@ def request(root, base, body, observed=None):
             raise ValueError("This step has no effect to show")
         needed.add(key)
     steps = chosen_steps(submitted, needed)
+    # How many first rows of each source the effect is worked out from.
+    sample = body.get("sample") if want == "effect" else None
+    if sample is not None and (type(sample) is not int or sample < 1):
+        raise ValueError("Expected a positive number of rows for sample")
 
     def work():
         try:
@@ -449,12 +489,14 @@ def request(root, base, body, observed=None):
                 doc,
                 base,
                 root,
+                sample,
                 observations=local,
                 keep=data,
                 then=(key, lambda _: None) if want in ("effect", "pieces") else None,
                 hints=step_input.job_hints(root, body["steps"]),
             )
-            if observed is not None:
+            # What the first rows alone look like says nothing of the source.
+            if observed is not None and sample is None:
                 observed.update(local)
             if not report["ok"] or any(k not in data for k in needed):
                 failed = next(
@@ -487,7 +529,7 @@ def request(root, base, body, observed=None):
                     return dict(
                         rows_in=[len(t) for t in received],
                         rows_out=len(output),
-                        partial=False,
+                        partial=sample is not None,
                         account=account(
                             doc["steps"][key],
                             received,
@@ -500,6 +542,7 @@ def request(root, base, body, observed=None):
                             for f in output.schema
                         ],
                         sample=cells(output.slice(0, ROWS)),
+                        tallies=tallies(received, output),
                     )
                 refs = integrity.References(
                     preview.readonly(root), body["steps"], report["sources"]

@@ -2,6 +2,7 @@
 // which step the preview window stands on.
 import { t } from "../core/i18n.ts";
 import { read as recall, write as remember } from "../core/kept-in-browser.ts";
+import { askPython } from "../core/python-ask.ts";
 import { runDate } from "../core/run.ts";
 import { readData, request } from "../core/server.ts";
 import { page, refresh, waitedFor } from "../core/session.ts";
@@ -12,6 +13,7 @@ export interface FlowStep {
   /** False where an input was cut. There are no counts then, only `taken`. */
   whole?: boolean;
   rows?: number;
+  columns?: number;
   taken?: number;
   account?: any;
   partner?: "whole" | "cut";
@@ -33,12 +35,19 @@ export interface FlowStep {
   after?: number;
   replaced?: number;
   new_table?: boolean;
+  // Of a table under new_columns: add, what the load changes in its columns.
+  new_columns?: { name: string; type: string }[];
+  empty_rows?: number;
+  widened_columns?: { column: string; before: string; after: string }[];
+  empty_columns?: string[];
   day?: { column: string; date: string; now: number; after: number };
   differences?: Record<string, { incoming: string | null; target: string | null }>;
   files?: Record<string, string[]>;
   documents?: any;
   unreadable?: any[];
   repeated?: boolean;
+  /** Of a table whose source reads only changed rows. */
+  incremental?: { column: string; type: string; since: string | null; overlap: number; read: number | null; joined: boolean };
 }
 export type Read = "auto" | "head" | "all";
 export interface Options { key: string; tolerance: string; against: string }
@@ -71,6 +80,8 @@ export const flow = {
   options: { key: "", tolerance: "0", against: "" } as Options,
   seq: 0,
   asking: null as Read | null,
+  /** The last run as the calculation began. */
+  after: "",
   /** The calculation took long enough to be shown. */
   shown: false,
   progress: null as { waiting: boolean; step: string | null; index: number; total: number; elapsed: number } | null,
@@ -129,6 +140,11 @@ let opening = false;
 export async function open(step?: string, date: string | null = null) {
   // The dialog says that it was closed a moment after it is gone.
   if (flow.open && !page.dialogOpen()) closed();
+  // A window opened over that check left the question it asks without effect.
+  if (page.checking()) {
+    state.alert = t("actionBusy");
+    return redraw();
+  }
   if (state.busy || state.liveRun || opening || flow.open || page.focusDate()) return;
   opening = true;
   // Behind the window the page is not read anew, so what changed on the disk comes first.
@@ -169,8 +185,13 @@ export function show(step: string, view: string | null = null) {
 }
 
 // ---- asking ----
+/** The last run, which has the same ID again when it was resumed. */
+export function lastRun() {
+  const run = state.runs[0];
+  return run ? [run.run_id, run.started, run.status].join(" ") : "";
+}
 /** One tab of the browser, also after it is loaded again. */
-function tab() {
+export function tab() {
   let id = recall("sessionStorage", "icebrewerTab");
   if (!id) remember("sessionStorage", "icebrewerTab", (id = Math.random().toString(36).slice(2)));
   return id;
@@ -186,9 +207,10 @@ function ended(seq: number) {
   flow.done = Object.create(null);
 }
 
-export async function calculate(read: Read) {
+export async function calculate(read: Read, asked = false): Promise<void> {
   const seq = (flow.seq = Math.max(Date.now(), flow.seq + 1));
   flow.asking = read;
+  flow.after = lastRun();
   flow.shown = false;
   flow.progress = null;
   flow.done = Object.create(null);
@@ -209,12 +231,24 @@ export async function calculate(read: Read) {
     const date = page.runDateFor("preview"), { key, tolerance, against } = flow.options;
     answer = await ask("flow", {
       seq, read, job: state.job, revision: state.revision, steps: serialize(), run_date: state.runDate,
-      key: key.trim(), tolerance, against: against.trim(), ...(date ? { date } : {}),
+      key: key.trim(), tolerance, against: against.trim(), ...(date ? { date } : {}), ...(!asked && { ask_python: true }),
     });
   } catch (error: any) {
     answer = { error: error.message };
   }
   answered = true;
+  if (answer.python_ask && flow.seq === seq) {
+    ended(seq);
+    redraw();
+    try {
+      if (await askPython(answer.python_ask)) return calculate(read, true);
+    } catch (e) {
+      state.alert = (e as Error).message;
+    }
+    // The window's own closing says that it is closed.
+    (document.getElementById("report") as HTMLDialogElement | null)?.close();
+    return;
+  }
   // Once shown it stays for a moment, or it would only flicker.
   if (shownAt) await pause(Math.max(0, LATE - (performance.now() - shownAt)));
   if (flow.seq !== seq || answer.superseded) return;
@@ -229,6 +263,11 @@ export async function calculate(read: Read) {
     flow.problem = answer.conflict ? t("fileChanged") : answer.busy ? t("flowAfterRun") : answer.memory ? t("flowMemory") : answer.error || t("actionError");
   flow.said = answer.stopped ? t("flowStopped") : answer.results && long ? t("flowDone") : flow.problem;
   redraw();
+}
+
+/** The window can be open while the job runs. What it compared with the tables is old then. */
+export function ran() {
+  if (flow.open && flow.after !== lastRun()) void calculate(flow.asking ?? "auto");
 }
 
 /** What is asked of the server while it calculates. */

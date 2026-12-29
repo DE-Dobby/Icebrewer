@@ -39,7 +39,6 @@ def project(tmp_path, condition=None, rows=None):
 
 def settings(page, key="paid"):
     page.locator(f".n[data-k={key}]").click()
-    page.click('[data-b="cfg"]')
 
 
 def condition(drafts):

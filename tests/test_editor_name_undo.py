@@ -14,6 +14,8 @@ def test_native_undo_keeps_other_names(tmp_path, browser):
         page.keyboard.press("End")
         page.keyboard.type("xy")
         added = add_step(page, "load", "paid")
+        # The note of the applied step stays while the pointer rests on it.
+        page.mouse.move(0, 0)
         page.click("#rdChip")
         page.locator("#rdOn").click()
         # The run date panel is a dialog which leaves the rest of the page live.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "icebrewer"
-version = "0.3.0"
+version = "0.4.0"
 description = "Local visual pipeline editor and Apache Iceberg runner"
 readme = "docs/package.md"
 authors = [{name = "Daeseong Kim"}]
@@ -27,7 +27,7 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Topic :: Database",
 ]
-dependencies = ["sqlglot>=30,<31","keyring>=25,<26","psutil>=5.9","datafusion==56.0.0","pyiceberg[sql-sqlite,pyiceberg-core]==0.12.0","pyarrow>=20","ruamel.yaml>=0.19.1","zstandard>=0.22"]
+dependencies = ["sqlglot>=30,<31","keyring>=25,<26","psutil>=5.9","datafusion==56.0.0","pyiceberg[sql-sqlite,pyiceberg-core]==0.12.0","pyarrow>=20","ruamel.yaml>=0.19.1","zstandard>=0.22","jedi>=0.19.2,<0.21"]
 
 [project.urls]
 Documentation = "https://github.com/DE-Dobby/Icebrewer/blob/main/docs/guide.md"
@@ -36,7 +36,7 @@ Issues = "https://github.com/DE-Dobby/Icebrewer/issues"
 Changelog = "https://github.com/DE-Dobby/Icebrewer/blob/main/CHANGELOG.md"
 
 [project.scripts]
-icebrewer = "icebrewer.cli:main"
+icebrewer = "icebrewer.entry:main"
 
 [tool.setuptools]
 packages = ["icebrewer", "icebrewer.examples", "icebrewer.docs"]

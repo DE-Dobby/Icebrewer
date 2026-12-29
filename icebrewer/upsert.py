@@ -22,7 +22,7 @@ from pyiceberg.io.pyarrow import (
     schema_to_pyarrow,
 )
 
-from . import memory, table_step, unread
+from . import datafusion_session, memory, table_step, unread
 from .integrity import normalized
 
 
@@ -124,7 +124,7 @@ def validate_keys(data, columns, side):
     if any(a.null_count for a in fields.values()):
         bad = ", ".join(c for c in columns if data[c].null_count)
         raise ValueError(
-            f"Null key in {side} column {bad} (None). Supply a value for every key"
+            f"Null key in {side} column {bad}. Supply a value for every key"
         )
     return frame
 
@@ -221,9 +221,12 @@ def check_types(schema, incoming, **options):
         missing = sorted(set(dest.names) - set(incoming.names))
         extra = sorted(set(incoming.names) - set(dest.names))
         if missing or extra:
-            raise ValueError(
+            differs = ValueError(
                 f"Source columns differ: missing {missing}, new {extra}"
-            ) from exc
+            )
+            # As values, so that nothing reads the names back out of the words.
+            differs.columns_differ = dict(missing=missing, new=extra)
+            raise differs from exc
         if "Mismatch in fields" not in str(exc):
             raise
         # Converted Arrow fields can all have the same temporary Iceberg ID.
@@ -305,11 +308,12 @@ def plan(table, step, incoming):
     existing = index(old, columns, "existing")
     matches = {}
     if len(old) and len(incoming):
-        ctx = memory.session()
+        # Our own key matching, not the user's engine: see compare.matched.
+        ctx = datafusion_session.session()
         ctx.register_record_batches("src", [fresh.to_batches()])
         ctx.register_record_batches("dst", [existing.to_batches()])
         on = " AND ".join(f"src.k{i} = dst.k{i}" for i in range(len(columns)))
-        hits = memory.collect(
+        hits = datafusion_session.collect(
             ctx.sql(f"SELECT incoming, existing FROM src JOIN dst ON {on}")
         )
         # Two lists of boxed integers plus the matching dictionary.

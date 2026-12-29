@@ -264,7 +264,6 @@ def test_new_keys_survive_the_editor(tmp_path, browser):  # noqa: F811
 def open_check(page):
     """The search rule of the check step, with its button to try it."""
     page.locator("#cv .n[data-k^=verify]").click()
-    page.click('[data-b="cfg"]')
     page.locator('.checksRule[data-kind="search"]').click()
     page.locator('#ins [data-f="checks:trySearch"]:enabled').click()
     page.locator(".checksScore").wait_for()
@@ -383,9 +382,7 @@ def test_pieces_read_on_one_tab_stay_on_the_other(tmp_path, browser, lang):  # n
     with editor(tmp_path, browser, lang) as page:
         page.locator('.n[data-k="pieces"]').click()
         cards = page.locator("#pieces .pcHead span")
-        for tab in ("main", "cfg"):
-            page.click(f'#ins [data-b="{tab}"]')
-            cards.first.wait_for()
+        cards.first.wait_for()
         page.route("**/step", lambda route: route.abort())
         with page.expect_event("requestfailed", lambda r: r.url.endswith("/step")):
             page.evaluate("dispatchEvent(new Event('focus'))")

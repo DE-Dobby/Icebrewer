@@ -57,13 +57,16 @@ export const Card = memo(function Card(p: Props) {
             <em>{p.kind}</em>
             {" " + p.detail}
           </span>
-          <span className={p.unfinished ? "unfinished" : p.tone && "mark " + p.tone}>{p.status}</span>
+          <span className={p.unfinished ? "unfinished" : p.tone && "mark " + p.tone}>
+            {p.status}
+            {p.delta && <i className="delta">{(p.status ? " " : "") + p.delta}</i>}
+          </span>
         </small>
       </span>
       {p.input && <i className="pt in" />}
       {p.output !== null && <i className={`pt out ${p.output}`} />}
       {p.raw != null && <span className="rawBadge">{"↓ " + p.raw}</span>}
-      {p.changed && <span className="changed">{"● " + t("changedMark")}</span>}
+      {p.changed && <span className="changed">{t("changedMark")}</span>}
     </div>
   );
 });

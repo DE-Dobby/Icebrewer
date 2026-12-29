@@ -17,5 +17,5 @@ test("the column shown first and each time once", () => {
   assert.equal(firstColumn("x", { x: 1 }), "x");
   assert.equal(firstColumn(undefined, { "*": 1 }), "*");
   assert.equal(firstColumn("z", {}), "");
-  assert.deepEqual(stamps(data, { path: ["a", "b", "c"] } as never), ["t"]);
+  assert.deepEqual(stamps(data, { path: ["a", "b", "c"] } as never), [["t", ["a", "b"]]]);
 });

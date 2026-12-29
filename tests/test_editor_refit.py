@@ -24,7 +24,7 @@ def zoomed_out(page):
 
 
 def test_fit_after_the_file_changed(tmp_path, browser):
-    with editor(tmp_path, browser, "en") as page:
+    with editor(tmp_path, browser, "en", press=True) as page:
         out = zoomed_out(page)
         path = tmp_path / "orders.yaml"
         path.write_text(path.read_text().replace("amount > 0", "amount > 1"))
@@ -50,7 +50,7 @@ def test_fit_after_steps_laid_out_again(tmp_path, browser, answer):
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_fit_after_another_tab_saves(tmp_path, browser, lang):
-    with editor(tmp_path, browser, lang) as page:
+    with editor(tmp_path, browser, lang, press=True) as page:
         out = zoomed_out(page)
         # Saving asks that the files are there.
         (tmp_path / "orders.csv").write_text("id,amount\n1,10\n2,20\n")
@@ -113,7 +113,7 @@ def test_the_header_still_says_a_run_is_over_after_another_action(tmp_path, brow
     (tmp_path / "orders.yaml").write_text(
         "collect: {orders: orders.csv}\nserve:\n  qa.out: {from: orders, mode: overwrite}\n"
     )
-    done = i18n.strings(lang)["completed"]
+    done = i18n.strings(lang)["success"]
     with editor(tmp_path, browser, lang) as page:
         page.click("#go")
         expect(page.locator("#st")).to_have_text(done, timeout=20000)

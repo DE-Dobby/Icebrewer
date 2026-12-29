@@ -2,5 +2,8 @@ include README.md README.ko.md CHANGELOG.md CONTRIBUTING.md SECURITY.md CODE_OF_
 include docs/releasing.md
 include tests/conftest.py
 include docs/media/orders-en.webp docs/media/jobs.png docs/media/editor.png
+include docs/media/code.png docs/media/changes.png docs/media/runs.png docs/media/tables.png docs/media/flow.png
+include docs/media/orders-ko.webp docs/media/jobs-ko.png docs/media/editor-ko.png
+include docs/media/code-ko.png docs/media/changes-ko.png docs/media/runs-ko.png docs/media/tables-ko.png docs/media/flow-ko.png
 graft web
 prune web/node_modules

@@ -1,23 +1,26 @@
 // The preview window: every step and table with its rows, before a run.
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { codeFiles } from "../core/code-files";
 import { unwired } from "../core/graph";
 import { fill, t } from "../core/i18n";
 import { kindText } from "../core/kinds";
 import { runDate, startRun } from "../core/run";
 import * as rd from "../core/runDateRules";
 import { repeatedKey } from "../core/server";
-import { page, reviewed } from "../core/session";
+import { page, reviewed, taken } from "../core/session";
 import { graphKey, redraw, state } from "../core/store";
 import { num } from "../core/values";
+import { fileNotes, warningText } from "../canvas/words";
 import { Details } from "../editor/details";
+import { ChangedRows } from "./Changed";
 import { DupAdd, resultParts } from "../editor/Result";
 import { repair } from "../editor/RunViews";
 import { useEditor } from "../editor/useEditor";
 import { About } from "./About";
 import { Rows } from "./Rows";
-import { calculate, closed, flow, groups, HEAD, offers, show, sourceOf, stepOf, stop } from "./state";
-import { alerts, count, describe, left, stepMark, settled, waitsFor, type Alert } from "./words";
+import { calculate, closed, flow, groups, HEAD, lastRun, offers, ran, show, sourceOf, stepOf, stop } from "./state";
+import { alerts, columnNews, count, describe, left, stepMark, settled, waitsFor, type Alert } from "./words";
 
 const dialog = () => document.getElementById("report") as HTMLDialogElement;
 const close = () => dialog().close();
@@ -200,7 +203,14 @@ function Notes({ chosen }: { chosen: string }) {
   if (!step.whole && n.t === "file" && n.c[1][1] === "true") notes.push(t("flowHeadLoaded"));
   if (unwired(state).includes(chosen)) notes.push(fill(t("unwiredOnly"), { name: n.n }));
   if (n.t === "load" && step.comparison?.totals && step.comparison.before && step.comparison.scope !== "append") notes.push(t("flowNoKey"));
-  return notes.length ? <p className="mu">{notes.join(" ")}</p> : null;
+  // The line at the top has no room for a query or a command, so they are here in full.
+  const emptied = (step.account?.warnings || []).filter((w: any) => w.kind === "emptied").map((w: any) => warningText(step.account, w));
+  return (
+    <>
+      {[...emptied, ...fileNotes(step.account, chosen)].map((note) => <p key={note} className="warn">⚠ {note}</p>)}
+      {notes.length ? <p className="mu">{notes.join(" ")}</p> : null}
+    </>
+  );
 }
 
 /** What a step says beside its rows and the list. */
@@ -240,6 +250,8 @@ function Step({ chosen }: { chosen: string }) {
       <h3>{n.n}</h3>
       <p className="mu does">{describe(chosen)}</p>
       <Notes chosen={chosen} />
+      {load && step?.incremental && step.state !== "error" ? <ChangedRows step={step} upsert={n.c[1][1] === "upsert"} /> : null}
+      {load && step?.state === "ok" && columnNews(step) ? <p className="warn ncSay">{columnNews(step)}</p> : null}
       {step && !load ? <div className="pvFacts"><Details r={beside(chosen)} /></div> : null}
       {views.length ? (
         <div className="pvViews" role="group" aria-label={t("flowViews")}>
@@ -266,6 +278,7 @@ export function PreviewWindow() {
   useEffect(() => {
     ref.current!.querySelector(".pvSteps [aria-pressed=true]")?.scrollIntoView({ block: "nearest" });
   }, [flow.step]);
+  useEffect(ran, [lastRun()]);
   const said = flow.open ? alerts() : [], bad = said.some((alert) => alert.tone === "bad");
   return (
     <dialog id="report" ref={ref} aria-labelledby="previewTitle" aria-busy={!!flow.asking} onClose={() => {
@@ -282,10 +295,11 @@ export function PreviewWindow() {
             <span className="sp" />
             <small id="readAgain" className="mu">{t("readAgain")}</small>
             <button type="button" className="bt" id="closeReport" onClick={close}>{t("close")}</button>
-            <button type="button" className="bt p" id="loadNow" aria-describedby="readAgain" disabled={!ready || bad || s.busy || !Object.keys(s.N).length} onClick={runNow}>{t("run")}</button>
+            <button type="button" className="bt p" id="loadNow" aria-describedby="readAgain" disabled={!ready || bad || s.busy || taken() || !Object.keys(s.N).length} onClick={runNow}>{t("run")}</button>
             <Bar />
           </header>
           {s.review ? <p id="previewReload" className="warn">{t("fileReloaded")}</p> : null}
+          {codeFiles.dirty() ? <p id="previewUnsavedCode" className="warn">{t("pyUsesSaved")}</p> : null}
           {ready ? <Line said={said} /> : null}
           <div className="pvBody">
             {ready ? <><Steps />{flow.step && s.N[flow.step] ? <Step chosen={flow.step} /> : null}</> : null}

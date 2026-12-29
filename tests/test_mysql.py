@@ -199,7 +199,7 @@ def running(mysql):
 
 
 # A query which computes does not notice that its client has left.
-BUSY = "SELECT BENCHMARK(1000000000, MD5(1)) AS a"
+BUSY = "SELECT BENCHMARK(1000000000, SHA2(1, 256)) AS a"
 
 
 def test_timeout_ends_the_query_on_the_server(mysql, monkeypatch):

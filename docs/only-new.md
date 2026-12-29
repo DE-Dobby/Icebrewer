@@ -13,7 +13,7 @@ serve:
     mode: append
 ```
 
-Paths resolve beside the YAML file. Without `only_new`, `orders: orders/*.csv` reads all matches in sorted path order on every run. No matches is an error. Files must agree on column names, order and compatible types. Quote patterns that begin with `*`.
+Paths resolve beside the YAML file. Without `only_new`, `orders: orders/*.csv` reads all matches in sorted path order on every run. No matches is an error. Files must agree on column names, order and compatible types, unless the [header is named](formats.md#titles-above-the-header). Quote patterns that begin with `*`.
 
 With `only_new: true`, run `icebrewer verify orders.yaml` to see the pending paths for each target. In the editor choose **New files only** and expand **Files to read** under **How it is compared** in Preview. Sampling limits parsed rows per source, but file identity still requires scanning bytes. A target with no new files reports `no_new_files` and writes no snapshot, even when no files match. Use append for recurring jobs. Create works for the first load. Overwrite is rejected.
 

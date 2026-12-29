@@ -6,6 +6,7 @@ the same. To write them anew, set ICEBREWER_GOLDEN=update and say why.
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -55,17 +56,30 @@ def test_the_requests_of_an_example_job(tmp_path, browser, monkeypatch, job):  #
     with editor(tmp_path, browser, "en") as page:
         first = page.locator("#cv .n").first
         first.click()
-        page.click('#ins [data-b="cfg"]')
         with page.expect_request("**/draft_put") as draft:
             page.fill("#nm", "Golden")
         with page.expect_response("**/save") as save:
             page.click("#save")
         assert save.value.ok, save.value.text()
         saved(page)
+    # Since 0.4.0 both requests also say which browser and tab sent them, so
+    # that another page can be told who changed the job. It is no part of the
+    # job: it is checked here, and the rest is still what 0.2.0 sent.
+    bodies = draft.value.post_data_json, save.value.request.post_data_json
+    client = bodies[1]["client"]
+    assert re.fullmatch(r"[0-9a-f-]{36}/[0-9a-f-]{36}", client)
+    assert bodies[0]["state"]["client"] == client
+    assert client not in (tmp_path / "orders.yaml").read_text()
     sent = {
-        "draft_put": same_every_time(draft.value.post_data_json),
-        "save": same_every_time(save.value.request.post_data_json),
+        "draft_put": same_every_time(bodies[0]),
+        "save": same_every_time(bodies[1]),
     }
+    del sent["draft_put"]["state"]["client"], sent["save"]["client"]
+    # A draft also says where the cards stood in the file which the page opened,
+    # so that a move made only by a new registration asks nothing.
+    cards = sent["draft_put"]["state"].pop("cards")
+    assert set(cards) == set(sent["draft_put"]["state"]["steps"])
+    assert all(len(place) == 2 for place in cards.values())
     # The order of the steps is the order of the YAML file.
     order = {
         "draft_put": list(sent["draft_put"]["state"]["steps"]),

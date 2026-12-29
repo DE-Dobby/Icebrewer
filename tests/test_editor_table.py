@@ -481,7 +481,8 @@ def test_name_save_would_refuse_is_refused_in_the_panel(
         page.fill("#newName", "a주문_2024")
         page.locator("#tsNameError").wait_for(state="detached")
         page.click("#stepFinish")
-        page.locator("#newName").wait_for(state="detached")
+        # The settings stay beside the result: finished, there is nothing left to finish.
+        page.locator("#stepBar").wait_for(state="hidden")
         press_save(page)
     assert "shop.a주문_2024" in (tmp_path / "orders.yaml").read_text(encoding="utf-8")
 

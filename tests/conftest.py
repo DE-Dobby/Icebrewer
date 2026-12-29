@@ -47,6 +47,7 @@ def refuse_downloads():
 
 
 def pytest_addoption(parser):
+    parser.addoption("--care-seeds", help="FIRST:END of test_care_model.py")
     for service in SERVICES:
         parser.addoption(
             "--" + service,
@@ -57,6 +58,9 @@ def pytest_addoption(parser):
         "--browser-part",
         metavar="I/N",
         help="Run only the tests which use a browser, the Ith of N parts of them",
+    )
+    parser.addoption(
+        "--part", metavar="I/N", help="Run only the Ith of N parts of the tests"
     )
 
 
@@ -85,6 +89,14 @@ def isolate_profiles():
         os.environ[variable] = path
     os.environ.pop("AWS_PROFILE", None)
     os.environ.update(HOME=home, PYICEBERG_HOME=home, ICEBREWER_TEST_HOME=home)
+    # Nor does one wait for the jobs of that person or for another test process.
+    line = os.path.join(home, "line")
+    os.mkdir(line, 0o700)
+    with open(os.path.join(line, "memory.json"), "w") as chosen:
+        chosen.write('{"choice": "much"}\n')
+    os.environ["ICEBREWER_SHARED"] = line
+    os.environ.pop("ICEBREWER_MEMORY", None)
+    os.environ.pop("XDG_CONFIG_HOME", None)
 
 
 def pytest_unconfigure(config):
@@ -108,17 +120,19 @@ def pytest_collection_modifyitems(config, items):
                 if item.get_closest_marker(service):
                     item.add_marker(pytest.mark.skip(reason=f"requires --{service}"))
     if part := config.getoption("--browser-part"):
-        keep_browser_part(config, items, part)
+        browser = [i for i in items if "browser" in getattr(i, "fixturenames", ())]
+        keep_part(config, items, browser, "--browser-part", part)
+    if part := config.getoption("--part"):
+        keep_part(config, items, list(items), "--part", part)
 
 
-def keep_browser_part(config, items, part):
-    """CI splits the browser tests among jobs. The fixture chooses them, so that
-    no file has to be named. Every Nth test goes to a part, which spreads the
-    slow files over all of them."""
+def keep_part(config, items, chosen, option, part):
+    """CI splits tests among jobs which run side by side. No file has to be
+    named: every Nth test goes to a part, which spreads the slow files over all
+    of them."""
     index, count = map(int, part.split("/"))
     if not 1 <= index <= count:
-        raise pytest.UsageError(f"--browser-part: there is no part {part}")
-    chosen = [i for i in items if "browser" in getattr(i, "fixturenames", ())]
+        raise pytest.UsageError(f"{option}: there is no part {part}")
     chosen = chosen[index - 1 :: count]
     kept = set(chosen)
     config.hook.pytest_deselected(items=[i for i in items if i not in kept])

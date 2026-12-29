@@ -1,8 +1,11 @@
-// The settings column: name, tabs and the chosen step's panel.
-import { useEffect, useLayoutEffect, useRef } from "react";
+// The chosen step: its settings in the column on the right (.setPane) and its
+// result in the drawer under the canvas (.resPane). Both stand inside #ins,
+// which has no box of its own (styles/work.css places the two).
+import { strayName } from "../core/store";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../core/i18n";
-import { edit, remove, setTab, stepId } from "../core/store";
-import { ErrorLine, PreviousError, Result, SampleSlot } from "./Result";
+import { edit, remove, setTab, stepId, use } from "../core/store";
+import { FailNote, ErrorLine, PreviousError, Result, SampleSlot } from "./Result";
 import { finishInsert } from "../core/insert";
 import { phaseLabel } from "../core/outcome";
 import { reach } from "../core/graph";
@@ -14,6 +17,9 @@ import { PlaceStep } from "../ui/PlaceStep";
 import { stepDefs, searchTab } from "./registry";
 import { open as openPreview } from "../flow/state";
 import { useEditor } from "./useEditor";
+import { Station } from "../canvas/Station";
+import { station } from "../canvas/cards";
+import { bandOf } from "../core/kinds";
 import { EditorPart } from "./EditorPart";
 
 /** The whole name under its box, where the box cuts it off. */
@@ -26,68 +32,78 @@ function FullName({ name }: { name: string }) {
   useLayoutEffect(measure);
   useEffect(() => {
     const sizes = new ResizeObserver(measure);
-    sizes.observe(document.getElementById("ins")!);
+    sizes.observe(ref.current!.closest(".setPane")!);
     return () => sizes.disconnect();
   }, []);
   return <div id="fullName" ref={ref} style={{ overflowWrap: "anywhere" }}>{name}</div>;
 }
 
+const BAND = { collect: "co", transform: "tr", serve: "sv" } as const;
+
 export function Inspector() {
   const s = useEditor();
+  const [shut, setShut] = useState(false);
+  // The step, with nothing to show, whose drawer was asked for all the same.
+  const [asked, setAsked] = useState(0);
   const step = s.sel, n = step === null ? undefined : s.N[step];
-  if (s.es !== null && s.E[s.es]) return <EditorPart><LinePanel index={s.es} /></EditorPart>;
+  if (s.es !== null && s.E[s.es]) return <div className="setPane"><EditorPart><LinePanel index={s.es} /></EditorPart></div>;
   // Nothing is said of the steps before the job has been read.
-  if (step === null || !n) return <p className="mu">{s.baseline || s.unopened ? t("help") : ""}</p>;
+  if (step === null || !n)
+    return (
+      <div className="resPane shut">
+        <div className="resHead">
+          <b>{t("result")}</b>
+          <p className="mu">{s.baseline || s.unopened ? t("help") : ""}</p>
+        </div>
+      </div>
+    );
   const Search = searchTab.Panel;
   const searchable = !!Search && n.t === "load" && Object.keys(s.N).some((k) => s.N[k].t === "embed" && reach(s.E, k, step));
   const id = stepId(n), Panel = stepDefs[n.t]?.Panel;
   const parents = s.E.filter((e) => e[1] === step).map((e) => s.N[e[0]].n);
-  // Under the settings, and on the result above what the last run says.
+  // Under the result.
   const pieces = n.t === "split" ? <EditorPart key={"pieces " + id}><Pieces step={step} n={n} /></EditorPart> : null;
+  // With nothing to show yet, the drawer waits shut until it is asked for.
+  // A source which reads only changed rows offers to read them there.
+  const bare = s.tab === "main" && !(n.record || n.sn?.length || n.v || n.error || pieces || (n.t === "db" && n.incremental));
+  const open = !shut && (!bare || asked === id);
+  const show = (tab: "main" | "search") => {
+    setShut(false);
+    setAsked(id);
+    setTab(tab);
+  };
   return (
     <>
-      <div data-bar="">
-        <div className="ih">
-          <input
-            key={id} id="nm" title={n.n}
-            aria-label={t("stepName")}
-            value={n.n}
-            onInput={(e) => {
-              const text = e.currentTarget.value;
-              edit(() => {
-                n.defaultTitle = false;
-                n.n = text;
-              }, `${id}:name`);
-            }}
-          />
-          <span className="sp"></span>
-          {s.tab === "main" ? <EditorPart><SampleSlot step={step} n={n} /></EditorPart> : null}
-          <button className="tx" id="del" onClick={remove}>{t("remove")}</button>
-        </div>
-        <FullName name={n.n} />
-        <div className="tabRow">
-          <div className="tabs" role="tablist">
-            {searchable ? <button role="tab" data-b="search" aria-selected={s.tab === "search"} onClick={() => setTab("search")}>{t("trySearch")}</button> : null}
-            <button role="tab" data-b="main" aria-selected={s.tab === "main"} onClick={() => setTab("main")}>
-              {t(n.t === "load" ? "snapshot" : "result")}
-            </button>
-            <button role="tab" data-b="cfg" aria-selected={s.tab === "cfg"} onClick={() => setTab("cfg")}>
-              {t("settings")}
-            </button>
+      <div className="setPane">
+        <div data-bar="">
+          <div className="ih">
+            <Station {...station(BAND[bandOf(n.t)], n.t, "new")} />
+            <input
+              key={id} id="nm" title={n.n}
+              aria-label={t("stepName")}
+              value={n.n}
+              onInput={(e) => {
+                const text = e.currentTarget.value;
+                edit(() => {
+                  n.defaultTitle = false;
+                  n.n = text;
+                }, `${id}:name`);
+              }}
+            />
+            <span className="sp"></span>
+            <button className="tx" id="del" onClick={remove}>{t("remove")}</button>
           </div>
-            <button className="tx" id="previewStep" disabled={s.busy || !!s.rawConflict} onClick={() => openPreview(step)}>{t("preview")}</button>
+          <FullName name={n.n} />
         </div>
-      </div>
-      {/* On the result they stand lower, under what is said about the rows. */}
-      {s.tab !== "main" && n.record?.status === "blocked" && <p>{phaseLabel(n.record)}</p>}
-      {s.tab !== "main" && <PreviousError n={n} />}
-      {/* What was found goes with the table it was found in, and with a newer run, which builds the index anew. */}
-      {s.tab === "search" && searchable && <div key={JSON.stringify(["search", id, n.c[0][1], s.runs[0]?.run_id, s.runs[0]?.started, s.runs[0]?.status])} style={{ display: "contents" }}><EditorPart><Search step={step} n={n} /></EditorPart></div>}
-      {s.tab === "main" && <div key={"main " + id} style={{ display: "contents" }}><EditorPart><Result step={step} n={n} pieces={pieces} /></EditorPart></div>}
-      {s.tab === "cfg" && (
-        <div key={"cfg " + id} style={{ display: "contents" }}>
-          <EditorPart><ErrorLine step={step} n={n} /></EditorPart>
+        {n.record?.status === "blocked" && <p>{phaseLabel(n.record)}</p>}
+        <PreviousError n={n} />
+        <div key={"error " + id} style={{ display: "contents" }}>
+          <EditorPart><ErrorLine step={step} n={n} /><FailNote step={step} n={n} /></EditorPart>
+        </div>
+        {/* What a panel would read from a database or a server waits until one of these is touched. */}
+        <div key={"cfg " + id} style={{ display: "contents" }} onPointerDownCapture={use} onFocusCapture={use}>
           {parents.length > 0 && <p className="mu" id="stepInputs">{t("stepInputs", { names: parents.join(", ") })}</p>}
+          {strayName(step) ? <p className="error" id="sqlName" role="alert">{strayName(step)}</p> : null}
           <EditorPart><PlaceStep step={step} /></EditorPart>
           {Panel ? <EditorPart><Panel step={step} n={n} /></EditorPart> : null}
           <EditorPart><SourceOptions step={step} n={n} /></EditorPart>
@@ -96,8 +112,33 @@ export function Inspector() {
             <button id="applyInsertion" className="bt p" onClick={() => finishInsert(step)}>{t("beforeStep").replace("{name}", () => s.N[n.insert!.b]?.n || n.insert!.b)}</button>
           ) : null}
         </div>
-      )}
-      {s.tab === "cfg" && pieces}
+      </div>
+      <div className={"resPane" + (open ? "" : " shut")}>
+        <div className="resHead">
+          <button className="fold" aria-expanded={open} aria-label={t(n.t === "load" ? "snapshot" : "result")} onClick={() => {
+            if (open) setShut(true);
+            else show("main");
+          }}>
+            {open ? "⌄" : "⌃"}
+          </button>
+          <b className="resName">{n.n}</b>
+          <div className="tabs" role="tablist">
+            <button role="tab" data-b="main" aria-selected={s.tab === "main"} onClick={() => show("main")}>
+              {t(n.t === "load" ? "snapshot" : "result")}
+            </button>
+            {searchable ? <button role="tab" data-b="search" aria-selected={s.tab === "search"} onClick={() => show("search")}>{t("trySearch")}</button> : null}
+          </div>
+          <span className="sp"></span>
+          {s.tab !== "search" ? <EditorPart><SampleSlot step={step} n={n} /></EditorPart> : null}
+          <button className="tx" id="previewStep" disabled={s.busy || !!s.rawConflict} onClick={() => openPreview(step)}>{t("preview")}</button>
+        </div>
+        <div className="resBody" hidden={!open}>
+          {/* What was found goes with the table it was found in, and with a newer run, which builds the index anew. */}
+          {s.tab === "search" && searchable
+            ? <div key={JSON.stringify(["search", id, n.c[0][1], s.runs[0]?.run_id, s.runs[0]?.started, s.runs[0]?.status])} style={{ display: "contents" }}><EditorPart><Search step={step} n={n} /></EditorPart></div>
+            : <div key={"main " + id} style={{ display: "contents" }}><EditorPart><Result step={step} n={n} pieces={pieces} /></EditorPart></div>}
+        </div>
+      </div>
     </>
   );
 }

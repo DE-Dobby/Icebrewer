@@ -52,7 +52,6 @@ def union_project(root, store="order_id,amount\n3,30\n", tail=""):
 
 def settings(page, key):
     page.locator(f".n[data-k={key}]").click()
-    page.click('[data-b="cfg"]')
     page.locator("#combine").wait_for()
 
 

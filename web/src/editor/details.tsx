@@ -2,6 +2,7 @@
 // details() and what it uses in index.html.
 import type { ReactNode } from "react";
 import { flushSync } from "react-dom";
+import { fileNotes, warningText } from "../canvas/words";
 import { ruleLabel } from "../core/checks";
 import { fill, t } from "../core/i18n";
 import { netRows, numRows, rawNote, rowLabel, stepRows } from "../core/outcome";
@@ -27,17 +28,6 @@ const stepName = (k: string) => {
   if (!n) return k;
   return Object.entries(state.N).some(([j, m]) => j !== k && m.n === n.n) ? `${n.n} (${k})` : n.n;
 };
-
-function warningText(a: any, w: any) {
-  if (w.kind === "rawAppend") return t("rawAppend");
-  if (w.kind === "tableOptionsIgnored") return t("tableOptionsIgnored");
-  if (w.kind === "filledNull") return t("filledNull") + " · " + w.columns.join(", ");
-  if (w.kind === "manyPartitions") return t("manyPartitions") + " · " + num(w.count);
-  const parts = w.kind === "dropped" ? [t("dropped"), numRows(a.dropped)]
-    : [t("multiplied"), ...["added_left", "added_right"].filter((k) => a[k]).map((k) => measureText(k, a[k], " "))];
-  if (w.keys?.length) parts.push(t("exampleKeys"), w.keys.map(String).join(", "));
-  return parts.join(" · ");
-}
 
 function CheckSummary({ c, examples }: { c: any; examples?: ReactNode }) {
   if (c.rule === "search" && c.found !== undefined)
@@ -122,7 +112,7 @@ export function ChainOf({ step }: { step: string }) {
   const uses = (k: string | null) => !!k && state.N[k]?.t === "load" && state.N[k].record?.lineage?.some((x: any) => x.step === step);
   const table = uses(view.table) ? view.table : Object.keys(state.N).find(uses);
   const steps = chainSteps((table && state.N[table].record) || {});
-  return steps.length ? <><b>{t("lastRun")}</b><Chain steps={steps} /></> : null;
+  return steps.length ? <><p><b>{t("lastRun")}</b></p><Chain steps={steps} /></> : null;
 }
 
 /** Whether the record has anything which `Details` says. */
@@ -131,11 +121,11 @@ export function detailed(r: any) {
   const a = r.account || {};
   return !!(r.raw_status || a.embedded != null || a.anew != null || chainSteps(r).length || Object.keys(a.inputs || {}).length
     || a.inserted != null || r.changes?.length || a.renamed || (r.committed != null && r.committed !== stepRows(r))
-    || a.warnings?.length || Object.keys(measures).some((k) => a[k] > 0) || r.checks?.length);
+    || a.warnings?.length || a.wrapped_list || a.unreadable_ignored || Object.keys(measures).some((k) => a[k] > 0) || r.checks?.length);
 }
 
-/** `examples` follows the note that a record kept none. */
-export function Details({ r, listed = false, examples }: { r: any; listed?: boolean; examples?: ReactNode }) {
+/** `examples` follows the note that a record kept none. `step` names the step whose file notes are said. */
+export function Details({ r, step, listed = false, examples }: { r: any; step?: string; listed?: boolean; examples?: ReactNode }) {
   if (!r) return null;
   const a = r.account || {};
   const warned = new Set(a.warnings?.map((w: any) => w.kind));
@@ -164,6 +154,7 @@ export function Details({ r, listed = false, examples }: { r: any; listed?: bool
       {/* Said only when it differs from the rows already shown. */}
       {r.committed != null && r.committed !== stepRows(r) ? <p>{t("committed")} · {num(r.committed)}{rowLabel(r.committed)}</p> : null}
       {(a.warnings || []).map((w: any, i: number) => <p key={i} className="warn">⚠ {warningText(a, w)}</p>)}
+      {step ? fileNotes(a, step).map((note) => <p key={note} className="warn">⚠ {note}</p>) : null}
       {Object.keys(measures).filter((k) => a[k] > 0 && !warned.has(k) && !(k.startsWith("added_") && warned.has("multiplied")))
         .map((k) => <div key={k}>{measureText(k, a[k], " · ")}</div>)}
       {(r.checks || []).map((c: any, i: number) => (

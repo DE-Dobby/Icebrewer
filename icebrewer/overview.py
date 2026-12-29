@@ -10,12 +10,25 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-from . import drafts, jobs, resume, run_date
+from . import chains, drafts, jobs, resume, run_date
 from .pipeline import compile_graph, parse
 from .state import utf8_text
 
 HISTORY = 7
 FAILED = ("failed", "partial", "interrupted")
+# The names which the drawings of the steps have.
+KINDS = dict(
+    database="db",
+    iceberg="ice",
+    tidy="cols",
+    filter="filt",
+    aggregate="agg",
+    dedupe="dd",
+    check="chk",
+    python="py",
+)
+# So many drawings stand in one row of the job list.
+DRAWN = 5
 
 
 @lru_cache(maxsize=2048)
@@ -36,6 +49,23 @@ def definition(version):
         tuple(tables),
         dict(rule) if isinstance(rule, dict) else rule,
     )
+
+
+@lru_cache(maxsize=2048)
+def shape(version):
+    """The kinds of a job's steps in their order, for the job list."""
+    try:
+        steps = compile_graph(parse(version), editor=True)["steps"]
+    except (ValueError, AttributeError, TypeError, RecursionError):
+        return ()
+    found = []
+    for step in steps.values():
+        kind = KINDS.get(step["type"], step["type"])
+        if not found or found[-1] != kind:
+            found.append(kind)
+    if len(found) > DRAWN:
+        found[DRAWN - 2 : -1] = ["more"]
+    return tuple(found)
 
 
 def load_modes(version):
@@ -117,7 +147,11 @@ def latest(row, steps, sources):
     if row["run_date"]:
         last["run_date"] = row["run_date"]
     steps = json.loads(steps) if steps else {}
-    state = json.loads(sources).get(resume.KEY) if sources else None
+    sources = json.loads(sources) if sources else {}
+    state = sources.get(resume.KEY)
+    if last["status"] == "not_run":
+        held = sources.get(chains.HELD) or {}
+        last["blocked_by"] = dict(job=held.get("job"), name=held.get("name"))
     last["tables_loaded"] = len(state["loaded"]) if state else 0
     last["tables_total"] = len(state["targets"]) if state else 0
     uncertain = []
@@ -127,7 +161,10 @@ def latest(row, steps, sources):
             last["needs_reconciliation"] = uncertain
         if state.get("interrupted"):
             last["interrupted"] = True
+        last.update(jobs.stop_said(state))
     if last["status"] == "running":
+        if state and state.get("retry"):
+            last["retry"] = state["retry"]
         seconds = (
             datetime.now(timezone.utc) - datetime.fromisoformat(last["started"])
         ).total_seconds()
@@ -204,10 +241,12 @@ def listing(root):
         registered = jobs.definitions(db)
         described = {k: definition(v["version"]) for k, v in registered.items()}
         data = summaries(db, root, {k: d[2] for k, d in described.items()})
-    after = {}
-    for name, (_, parents, _tables, _rule) in described.items():
-        for parent in parents:
-            after.setdefault(parent, []).append(name)
+    deps = {name: parents for name, (_, parents, _t, _r) in described.items()}
+    for name, found in data.items():
+        if blocked := (found["last"] or {}).get("blocked_by"):
+            # By the name which the list shows for it now.
+            if known := described.get(blocked["job"]):
+                blocked["name"] = blocked["job"] if known[0] is None else str(known[0])
     result = []
     for name, item in registered.items():
         path = Path(item["path"])
@@ -230,8 +269,9 @@ def listing(root):
                 file=path.name,
                 changed=changed,
                 revision=jobs.applied(item),
-                next=after.get(name, []),
+                next=jobs.runs_next(deps, name),
                 run_date=rule,
+                flow=shape(item["version"]),
                 **data[name],
             )
         )

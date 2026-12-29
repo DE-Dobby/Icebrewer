@@ -122,6 +122,8 @@ def test_memory(tmp_path, monkeypatch):
         return value
 
     monkeypatch.setattr(memory.Meter, "sample", limited)
+    # A limit given for the run, which cannot take more of what jobs share.
+    monkeypatch.setenv("ICEBREWER_MEMORY", "4GB")
     with pytest.raises(ValueError, match="Memory limit"):
         jobs.run(tmp_path, path)
     assert not storage.catalog(tmp_path).table_exists("out.one")

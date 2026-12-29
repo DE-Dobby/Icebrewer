@@ -11,6 +11,7 @@ export function createStore<State extends object>(initial: State) {
     return () => listeners.delete(listener);
   };
   return {
+    subscribe,
     get: () => state,
     set(patch: Partial<State>) {
       state = { ...state, ...patch };

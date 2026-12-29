@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -413,6 +414,38 @@ def test_the_browser_jobs_together_run_every_browser_test():
     assert sorted(pieces) == sorted(whole)
 
 
+def test_the_two_halves_of_the_tests_are_together_all_of_them():
+    root = Path(__file__).resolve().parents[1]
+
+    def collect(*part):
+        command = [sys.executable, "-m", "pytest", "--collect-only", "-q"]
+        command += ["-p", "no:cacheprovider", *part]
+        said = subprocess.check_output(command, cwd=root, text=True, timeout=300)
+        return [line for line in said.splitlines() if "::" in line]
+
+    whole = collect()
+    halves = collect("--part", "1/2") + collect("--part", "2/2")
+    assert len(whole) > 1000
+    assert sorted(halves) == sorted(whole)
+
+
+@pytest.mark.parametrize("name", ["ci", "macos", "release"])
+def test_both_halves_of_the_tests_run_and_a_red_one_holds_back_pypi(name):
+    workflow = Path(__file__).resolve().parents[1] / f".github/workflows/{name}.yml"
+    if not workflow.exists():
+        pytest.skip("the workflows are only in a checkout")
+    jobs_ = yaml.safe_load(workflow.read_text())["jobs"]
+    test = jobs_["test"]
+    assert test["strategy"]["matrix"]["part"] == [1, 2]
+    said = [s["run"] for s in test["steps"] if "-m pytest" in s.get("run", "")]
+    assert len(said) == 1 and "--part ${{ matrix.part }}/2" in said[0]
+    assert "continue-on-error" not in test and "if" not in test
+    if name == "release":
+        # A job is skipped where one which it needs failed, unless an "if"
+        # of its own says otherwise.
+        assert "test" in jobs_["pypi"]["needs"] and "if" not in jobs_["pypi"]
+
+
 def test_the_tests_are_collected_without_playwright():
     """The test jobs of CI install no Playwright: a test file which imports it
     at the top stops the collection of all of them."""
@@ -460,7 +493,12 @@ def test_the_release_asks_pypi_for_the_wheel_and_the_sdist(tmp_path, files, pass
         (dist / name).write_text(name)
 
     def tool(name, code):
-        (tools / name).write_text(f"#!{sys.executable}\n{code}")
+        # Through the shell: a "#!" line cannot name a Python in a folder with
+        # a space in its name.
+        script = tools / f"{name}.py"
+        script.write_text(code)
+        command = shlex.join([sys.executable, str(script)])
+        (tools / name).write_text(f'#!/bin/sh\nexec {command} "$@"\n')
         (tools / name).chmod(0o755)
 
     # PyPI has the two distributions and nothing else.

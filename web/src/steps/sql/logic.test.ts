@@ -37,3 +37,15 @@ test("the unknown name is found and a near one offered", () => {
   assert.deepEqual(lineSpan("a\nbb", 2), { start: 2, end: 4 });
   assert.equal(lineSpan("a", 3), undefined);
 });
+test("after FROM and JOIN the inputs are offered, and a known name is left as typed", () => {
+  const two = () => [...sources(), { step: "product", title: "Product", columns: [{ name: "product_id", type: "int" }] }];
+  const said = (sql: string, forced = false) => suggest(sql, sql.length, forced, two, say)?.items.map((i) => i.label) ?? null;
+  assert.equal(said("select * from product"), null);
+  assert.deepEqual(said("select * from pro"), ["product"]);
+  assert.deepEqual(said("select * from orders join ", true), ["orders", "product"]);
+  assert.deepEqual(said("select * from orders o, pro"), ["product"]);
+  assert.equal(said("select product"), null);
+  assert.deepEqual(said("select product_i"), ["product_id"]);
+  assert.equal(said("select 1 as prod"), null);
+  for (const value of ["select extract(year from produ", "select a is distinct from produ"]) assert.ok(said(value)!.includes("product_id"), value);
+});

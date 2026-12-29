@@ -92,7 +92,6 @@ def test_a_missing_dated_file_is_named_before_and_after_the_run(
     missing = f"more_{days[0]}.csv"
     with editor(tmp_path, browser, lang) as page:
         page.locator(".n:has-text('more.csv')").click()
-        page.click('[data-b="cfg"]')
         page.click('#rdPath [data-f="rdInsert"]')
         note = page.locator(".rdMissing")
         note.wait_for()
@@ -189,7 +188,6 @@ serve:
     )
     with editor(tmp_path, browser, "en") as page:
         page.locator(".n[data-k=step]").click()
-        page.click('[data-b="cfg"]')
         page.click('[data-f="0:col"]')
         page.click('#conditions [data-name="at"]')
         page.select_option('[data-f="0:op"]', "on")
@@ -219,7 +217,6 @@ def test_the_name_to_be_read_is_the_one_the_run_reads(
         read = run_date.fill_path(path)
     with editor(tmp_path, browser, lang) as page:
         page.locator(".n:has-text('more_')").click()
-        page.click('[data-b="cfg"]')
         page.get_by_text(f"{i18n.strings(lang)['rdWillRead']} {read}").wait_for()
 
 
@@ -231,7 +228,6 @@ def test_the_date_goes_before_the_whole_ending_of_a_compressed_file(
     endings += [ending.upper() for ending in endings] + [".Jsonl.Zst"]
     with editor(tmp_path, browser, "en") as page:
         page.locator(".n[data-k=orders]").click()
-        page.click('[data-b="cfg"]')
         field = page.locator('#ins [data-c="0"]')
         written = []
         for ending in endings:
@@ -249,7 +245,6 @@ def test_a_name_the_server_refuses_stays_as_typed(tmp_path, browser, lang):  # n
     (tmp_path / "orders.yaml").write_text(JOB.replace("orders.csv", '"orders_{run_date}.csv"'))
     with editor(tmp_path, browser, lang) as page:
         page.locator(".n[data-k=orders]").click()
-        page.click('[data-b="cfg"]')
         name = page.locator("#rdPath > .rdHint b")  # not the warning that no such file is there
         expect(name).to_have_text(f"orders_{days[0]}.csv")
         page.route("**/dated_file", lambda route: route.fulfill(json={"error": "no"}))

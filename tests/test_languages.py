@@ -32,6 +32,53 @@ def test_languages():
         assert not re.search("[가-힣]", built.read_text(encoding="utf-8")), built.name
 
 
+def test_no_word_is_asked_for_which_is_gone():
+    # The pages in web/src are held to this by their types (npm run check).
+    # The Korean keys are the same, above. The server adds three of its own to a page.
+    keys = i18n.strings("en").keys() | {"lang", "nextLang", "otherNames"}
+
+    def texts(node):
+        return isinstance(node, ast.Call) and "strings" in (
+            getattr(node.func, "attr", None),
+            getattr(node.func, "id", None),
+        )
+
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+    def check(scope, inherited, file):
+        # A name stands for the texts in the function which gives it them, and in
+        # those inside which do not use the name for something else.
+        own, inner, todo = [], [], list(ast.iter_child_nodes(scope))
+        while todo:
+            node = todo.pop()
+            if isinstance(node, functions):
+                inner.append(node)
+            else:
+                own.append(node)
+                todo.extend(ast.iter_child_nodes(node))
+        bound = {n.id for n in own if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        bound |= {n.arg for n in ast.walk(getattr(scope, "args", scope)) if isinstance(n, ast.arg)}
+        named = (inherited - bound) | {
+            target.id
+            for node in own
+            if isinstance(node, ast.Assign) and texts(node.value)
+            for target in node.targets
+            if isinstance(target, ast.Name)
+        }
+        for node in own:
+            if (
+                isinstance(node, ast.Subscript)
+                and isinstance(node.ctx, ast.Load)
+                and isinstance(node.slice, ast.Constant)
+                and (texts(node.value) or getattr(node.value, "id", None) in named)
+            ):
+                assert node.slice.value in keys, f"{file}:{node.lineno}"
+        for node in inner:
+            check(node, named, file)
+
+    for path in Path(i18n.__file__).parent.glob("*.py"):
+        check(ast.parse(path.read_text(encoding="utf-8")), set(), path.name)
+
 def test_choice(monkeypatch):
     monkeypatch.setattr(locale, "getlocale", lambda: ("ko_KR", "UTF-8"))
     monkeypatch.delenv("ICEBREWER_LANG", raising=False)
@@ -48,6 +95,7 @@ def test_choice(monkeypatch):
     "args", [["list"], ["verify", "examples/orders.yaml"], ["run", "unknown"]]
 )
 def test_machine_output(args, tmp_path, monkeypatch, capsys):
+    (tmp_path / ".icebrewer").mkdir()  # A project, so that list reads it.
     out = []
     for lang in ("ko", "en"):
         monkeypatch.setattr(
@@ -392,6 +440,7 @@ _KEPT_ENGLISH = (
     "SELECT",
     "run_date: {days_ago: 1}",
     "--memory auto",
+    "icebrewer python on",
     "CSV UTF-8",  # As Excel names the format.
 )
 
@@ -419,15 +468,23 @@ def test_every_sentence_written_in_the_product_comes_out_in_korean():
 
 # Raised in a way the reading above does not follow.
 _RAISED_ANOTHER_WAY = {
+    # reasons.say hands the key on.
+    "whyCheck", "whyColumns", "whyNewColumns", "whyMissingColumns", "whyConvert", "whyDenied", "whyDiskFull", "whyDuplicate",
+    "newRenamedKept", "newAlikeKept", "newTextKept", "newPartitionKept",
+    "whyCsvType", "whyMixed", "whySql", "whySqlSyntax", "whyTable", "whyType",
     "dbInstall",  # "icebrewer[...]" stands where the package name goes.
     "draftNoAccessDetail",  # The system adds its words to the sentence.
     "fileChanged",  # The default of state.Changed.
+    "headerNone",  # The number of lines is a constant in the sentence.
     "requestJson",  # The server hands it to a helper of its own.
     "storeDamaged",  # StoreError gets the key chosen by what SQLite said.
     "storeUnavailable",
     "partsMissing",  # chosen.Missing carries the names for the screen.
     "partsEmpty",
     "partsFile",
+    # Said beside a Python step's result, not raised.
+    "pyNoteEmpty", "pyNoteWhole", "pyNoteDecimal", "pyNoteExact", "pyNoteTime",
+    "pyNoteZone", "pyNoteType", "pyNoteNan", "pyTrusted",
 }
 
 
@@ -501,7 +558,7 @@ def test_pipeline_errors_in_korean(document, korean):
     with pytest.raises(ValueError) as caught:
         pipeline.compile_graph(pipeline.parse(document))
     out = i18n.translate_error(str(caught.value), "ko")
-    assert i18n.strings("ko")[korean] in out, out
+    assert i18n.strings("ko")[korean].replace("{mode}", "other") in out, out
     assert not re.search(r"[A-Za-z]{2,} [A-Za-z]{2,}", out), out
     if korean == "badMode":
         assert "replace_date" in out

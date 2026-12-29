@@ -8,6 +8,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.compute as pc
 
+from .arrow_values import readable
 from . import (
     catalog_browse,
     connections,
@@ -36,7 +37,7 @@ def small(root, base, steps, keys, limit=None):
     catalog = None
     for k in keys:
         step = steps[k]
-        if step["type"] in ("database", "embed"):
+        if step["type"] in ("database", "embed", "python"):
             return False
         if step["type"] == "file":
             pattern = files.pattern_for(base, step["path"])
@@ -77,7 +78,7 @@ def within_budget(root, base, steps, needed, load, work):
     if tiny:
         return work()
     try:
-        with memory.yielding():
+        with memory.yielding(to_apart=True):
             return work()
     except memory.RunStarted:
         return waiting
@@ -156,7 +157,7 @@ def values(table, column, search):
 def examples(table):
     result = {}
     for name in table.column_names:
-        data = table[name].slice(0, 100).drop_null()
+        data = readable(table[name].slice(0, 100)).drop_null()
         if len(data) and not pa.types.is_nested(data.type):
             value = data[0].as_py()
             if value != "" and not isinstance(value, bytes):

@@ -8,34 +8,45 @@ YAML 파일 하나로 데이터를 수집하고 변환해 Apache Iceberg에 적�
 [![Python](https://img.shields.io/pypi/pyversions/icebrewer?label=Python)](https://pypi.org/project/icebrewer/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-![영어 화면에서 일별 매출 작업이 주문과 고객을 조인하고, 기준일자를 미리 본 뒤 적재하고 열의 출처를 파일까지 추적하는 과정](docs/media/orders-en.webp)
+![일별 매출 작업이 주문과 고객을 조인하고, 기준일자를 미리 본 뒤 적재하고 열의 출처를 파일까지 추적하는 과정](docs/media/orders-ko.webp)
 
 [English](README.md) · [사용 안내](docs/guide.ko.md) · [실행 옵션](docs/reference.ko.md) · [명령어와 YAML 참고 자료](docs/reference.md)
 
 <details>
-<summary>작업 목록과 편집기 화면</summary>
+<summary>화면 더 보기</summary>
 
-![완료한 작업과 기준일자, 실행 중인 주간 내보내기, 실패한 재고 검사가 있는 작업 목록](docs/media/jobs.png)
-![기준일자, 조인, 검사와 테이블 두 개가 있는 일별 매출 그래프](docs/media/editor.png)
+![완료한 작업과 기준일자, 실행 중인 주간 내보내기, 실패한 재고 검사가 있는 작업 목록](docs/media/jobs-ko.png)
+![기준일자, 조인, 검사와 테이블 두 개가 있는 일별 매출 그래프](docs/media/editor-ko.png)
+![넓은 Python 화면: 입력 열, 코드, 옆에 보이는 결과](docs/media/code-ko.png)
+![작업의 변경 기록: 위는 바꾸기 전, 아래는 바꾼 뒤의 그래프](docs/media/changes-ko.png)
+![그림 + YAML: 그래프 옆의 작업 파일과 선택한 단계의 줄 표시](docs/media/flow-ko.png)
+![실행 기록: 7일의 실행 수와 오늘의 실행 목록](docs/media/runs-ko.png)
+![테이블: 만드는 과정, 스냅샷, 정리, 앞쪽 행](docs/media/tables-ko.png)
 
 </details>
 
 Icebrewer는 클러스터를 운영하지 않고 파일이나 데이터베이스의 데이터를 Apache Iceberg
 테이블로 만들고 싶은 사람을 위한 로컬 편집기와 명령줄 도구예요. 컴퓨터 한 대의 메모리에
-들어가는 데이터를 혼자 다루는 분석가와 엔지니어에게 잘 맞아요. 변환은 DataFusion이,
-테이블 쓰기는 PyIceberg가 맡아요.
+들어가는 데이터를 혼자 다루는 분석가와 엔지니어에게 잘 맞아요. 작업은 편집기나 YAML에서
+단계를 이어 만들고, 단계만으로 모자라면 SQL이나 Python을 써요. 기본 변환과 SQL은
+DataFusion이, 테이블 쓰기는 PyIceberg가 맡아요.
 
-0.3.0은 알파 버전이에요. 0.x 버전 사이에는 명령줄 옵션, 출력 형식, 편집기와 동작이 바뀔 수 있지만
+0.4.0은 알파 버전이에요. 0.x 버전 사이에는 명령줄 옵션, 출력 형식, 편집기와 동작이 바뀔 수 있지만
 버전 1 YAML은 계속 읽어요([호환성](docs/maintenance.ko.md)).
 [GitHub 이슈](https://github.com/DE-Dobby/Icebrewer/issues/new/choose)로 의견을 보내 주세요.
 
 - 작업 전체를 YAML 파일 하나에 담아요. 브라우저에서 그래프로 고치거나 텍스트로 고쳐요.
 - 로컬 파일, PostgreSQL, MySQL, S3, Iceberg 스냅샷을 읽어요. 열을 정리하고, 거르고,
-  중복을 없애고, 조인하고, 합치고, 집계하거나 SQL을 써요.
-- 작업에 [기준일자](docs/guide.ko.md#기준일자)를 두면 하루치 파일을 읽고 테이블에서 그날만 교체해요.
+  중복을 없애고, 조인하고, 합치고, 집계하거나 SQL을 쓰고,
+  [직접 만든 Python 함수](docs/python.ko.md)를 불러요.
+- 작업에 [기준일자](docs/guide.ko.md#기준일자)를 두면 하루치 파일을 읽고 테이블에서 그날만
+  교체해요. [여러 날을 한 번에 실행](docs/guide.ko.md#여러-날-실행하기)할 수도 있어요.
 - 게시하기 전에 검사해요. 검사를 통과하지 못한 테이블은 바뀌지 않아요.
 - 적재 전에 바뀔 행을 미리 보고 열이 어느 원본에서 왔는지 추적해요.
-- 실패한 실행을 이어서 실행하고, 스냅샷 기록을 살펴보고 이전 시점으로 되돌려요.
+- 실패한 실행을 이어서 실행하고, 자동으로 다시 시도하고, 명령 하나로 모든 작업을 실행해요.
+- 날짜별 실행 기록과 테이블의 스냅샷을 살펴보고 이전 시점으로 되돌려요. 커진 테이블은
+  [정리](docs/care.ko.md)해요.
+- 작업의 [변경 기록](docs/changes.ko.md)을 Git에 남기고, 원하면 GitHub로 공유해요.
 - 내 컴퓨터의 모델로 [문서를 검색](docs/vectors.ko.md)해요. AI 도구에서도 검색해요(실험 단계).
 
 ## 설치하기
@@ -86,7 +97,7 @@ icebrewer ui --port 0
 
 기본 언어는 영어예요. 명령에 `--lang ko`를 붙이거나 `export ICEBREWER_LANG=ko`를 실행하면 한국어로 볼 수 있어요.
 `init`에 `--lang ko`를 붙이면 작업과 단계 이름도 한국어로 만들어요.
-처음부터 한국어로 열려면 `icebrewer ui --lang ko`를 실행하세요. 편집기에서는 **⚙ → Language**를, 작업 목록에서는 **Settings → English → Korean**을 누르세요. 브라우저가 선택을 기억해요.
+처음부터 한국어로 열려면 `icebrewer ui --lang ko`를 실행하세요. 편집기에서는 왼쪽 아래 톱니바퀴의 **Language**를 누르고, 다른 화면에서는 왼쪽의 **Connections**에서 **English → Korean**을 누르세요. 브라우저가 선택을 기억해요.
 
 ## 내리기 · 주문을 읽고 걸러 내요
 
@@ -165,7 +176,7 @@ icebrewer history demo.order_lines
 icebrewer ui --port 0
 ```
 
-새 스냅샷에는 43행이 있어요. 터미널에 나온 주소를 열고, 작업 목록이 보이면 **Shop sales**를 누르세요. 다시 42행으로 돌아가려면 **demo.order_lines**의
+새 스냅샷에는 43행이 있어요. 터미널에 나온 주소를 열고, 작업 목록이 보이면 **Shop sales**를 누르세요. 왼쪽의 **History**(실행 기록)에는 날짜별 실행이 보여요. 다시 42행으로 돌아가려면 **demo.order_lines**의
 **Snapshot**(스냅샷) 탭에서 이전 시점을 고르고 **Restore snapshot**(이 시점으로 되돌리기) 버튼을 눌러요.
 다 봤으면 Ctrl+C로 서버를 꺼 주세요. 나중에 복원하려면 스냅샷 기록을 남겨 두세요.
 
@@ -180,16 +191,18 @@ icebrewer ui --port 0
 ## 어떤 작업에 잘 맞을까요?
 
 한 사람이 컴퓨터 한 대에서 작업하고 원본, 중간 결과, 적재 직전의 테이블이 메모리에
-한꺼번에 들어갈 때 쓰기 좋아요. 실행과 미리 보기의 기본 한도는 컴퓨터나 컨테이너
-메모리의 70%예요. `--memory 8GB`나 편집기의 **Memory limit**(메모리 한도)에서 바꿀 수 있어요.
+한꺼번에 들어갈 때 쓰기 좋아요. 컴퓨터의 모든 작업이 기본으로 메모리의 25%를 나눠 쓰고,
+모자라면 차례를 기다려요. 편집기의 **Memory limit**(메모리 한도)이나 `icebrewer memory`에서
+바꿀 수 있어요.
 한도를 넘을 수 있는 경우는 [메모리 한도](docs/guide.ko.md#메모리-한도)를 참고하세요.
 
 다음이 필요하다면 맞지 않거나 따로 대비해야 해요.
 
 - 여러 테이블을 한 번에 반영하기. 테이블별로 저장하기 때문에 도중에 멈추면 일부만 반영될 수 있어요.
 - 예약 실행. 예약 실행 기능은 없어요. [작업을 등록](docs/guide.ko.md#작업-등록)한 뒤 외부에서 실행해 주세요.
-  기준일자가 있는 작업은 `--date`로 날짜를 정해요.
-- 여러 사람이 함께 쓰거나 공유 서버에 띄우기. 편집기에는 로그인이 없어요.
+  기준일자가 있는 작업은 `--date`로 날짜를 정해요. [서버에서 실행하기](docs/operations.ko.md)를 보세요.
+- 여러 사람이 함께 쓰기. 편집기에는 로그인이 없고 내 컴퓨터에서만 접속을 받아요. 서버의 편집기는
+  [SSH로 연결](docs/operations.ko.md#서버의-편집기)해서 써요.
 - Windows. 작업 잠금에 POSIX `fcntl`을 써요.
 - 신뢰할 수 없는 프로젝트 실행하기. 다른 사람이 만든 프로젝트를 열기 전에는 [보안 안내](SECURITY.md)를 읽어 주세요.
 - [REST 카탈로그](docs/catalog.ko.md)에 게시하는 동안 다른 도구로 되돌리기. 마지막 반영 사이에
@@ -209,13 +222,15 @@ Hugging Face Hub의 사용 통계 전송을 꺼요. [네트워크 연결, 업그
 
 더 읽을 안내: [ETL과 ELT](docs/elt.ko.md) · [테이블 내보내기](docs/export.ko.md) ·
 [연결](docs/connections.ko.md) · [Docker](docs/docker.ko.md) ·
+[서버에서 실행하기](docs/operations.ko.md) · [Python 단계](docs/python.ko.md) ·
+[변경 기록](docs/changes.ko.md) · [테이블 관리](docs/care.ko.md) ·
 [키로 갱신·추가하기](docs/upsert.ko.md) · [열의 출처](docs/lineage.ko.md) ·
 [PostgreSQL과 MySQL](docs/database.ko.md) · [문서 검색](docs/vectors.ko.md)
 
 ## 라이선스와 상표
 
-Icebrewer는 [Apache 2.0](LICENSE) 라이선스를 따라요. 편집기에 함께 담은 IBM Plex
-Sans KR 글꼴은 [SIL Open Font License 1.1](icebrewer/fonts/LICENSE.txt)을 따라요.
+Icebrewer는 [Apache 2.0](LICENSE) 라이선스를 따라요. 편집기에 함께 담은 Pretendard와
+IBM Plex Mono 글꼴은 [SIL Open Font License 1.1](icebrewer/fonts/LICENSE.txt)을 따라요.
 
 [Apache Iceberg®](https://iceberg.apache.org/)와 [Apache DataFusion™](https://datafusion.apache.org/)은 [Apache Software Foundation](https://www.apache.org/)의 [상표](https://www.apache.org/foundation/marks/)예요.
 Icebrewer는 재단과 제휴 관계가 없으며 재단의 공식 추천을 받지 않은 독립 프로젝트예요.

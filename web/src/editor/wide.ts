@@ -30,7 +30,8 @@ function markWide() {
     const wide = box.scrollWidth > box.clientWidth + 1;
     const more = wide && box.scrollLeft + box.clientWidth < box.scrollWidth - 1;
     box.classList.toggle("more", more);
-    hint.hidden = !wide;
+    // Only when it changes: the field marks watch `hidden`, and would paint for ever.
+    if (hint.hidden === wide) hint.hidden = !wide;
     // Keep its height at the right end, so the table does not jump while scrolling.
     hint.style.visibility = more ? "" : "hidden";
   }

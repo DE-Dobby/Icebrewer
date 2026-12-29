@@ -2,11 +2,13 @@
 // A port of startRun and resumeRun of studio.html and the run part of run-date.html.
 import { fill, t } from "./i18n.ts";
 import { readData, request } from "./server.ts";
+import { closeWide, codeFiles } from "./code-files.ts";
+import { forget } from "../ui/range.ts";
 import { canResume, resumeReason, uncertainTables } from "./outcome.ts";
 import { action, page, refresh, waitedFor } from "./session.ts";
 import { leadsTo, placesFor, reach, unwired } from "./graph.ts";
 import { wire } from "./insert.ts";
-import { graphKey, redraw, serialize, state } from "./store.ts";
+import { graphKey, opens, redraw, serialize, state } from "./store.ts";
 
 export interface Confirm {
   button: string;
@@ -86,6 +88,7 @@ export function shifted(rule: { days_ago?: number; timezone?: string }) {
 
 // A later Resume withdraws a Run or Start over that is still being checked.
 let inspecting = false, inspection = 0;
+page.checking = () => inspecting;
 
 const say = (sentence: string) => {
   state.alert = sentence;
@@ -95,11 +98,27 @@ const say = (sentence: string) => {
 export function resumeRun() {
   if (!canResume()) return say(resumeReason(state.outcome?.resume) || t("resumeEdited"));
   inspection++;
+  opens.atRun = opens.count;
+  forget();
   return action("run", { steps: serialize(), resume: true, run_id: state.outcome.run_id });
 }
 
-export async function startRun(transformOnly: boolean, opener: HTMLElement | null, confirmed?: string, changed = false, wired = false): Promise<void> {
-  if (confirmed === undefined && !wired && askUnwired((ok) => startRun(transformOnly, opener, undefined, false, ok), opener)) return;
+/**
+ * Resume pressed over a wide code screen: code typed there is written first, and
+ * the screen is closed, so that the run and what it refuses are seen.
+ */
+export async function resumeOverCode() {
+  const why = await codeFiles.write(false);
+  closeWide();
+  if (why) return say(why);
+  // Waited for, so that a button knows when its press is over.
+  return resumeRun();
+}
+
+export async function startRun(transformOnly: boolean, opener: HTMLElement | null, confirmed?: string, changed = false, wired = false, fromStart = false): Promise<void> {
+  // A step opened from here on stays open when the run ends.
+  if (confirmed === undefined && !wired) opens.atRun = opens.count;
+  if (confirmed === undefined && !wired && askUnwired((ok) => startRun(transformOnly, opener, undefined, false, ok, fromStart), opener)) return;
   // A later step of the same run already has its date.
   if (confirmed === undefined) {
     runDate.choice = null;
@@ -112,7 +131,11 @@ export async function startRun(transformOnly: boolean, opener: HTMLElement | nul
       if (graph !== graphKey()) return say(t("stale"));
     }
   }
-  const run = () => action("run", { steps: serialize(), transform_only: transformOnly });
+  const run = () => {
+    // A range which ended is not what the head speaks of any more.
+    forget();
+    return action("run", { steps: serialize(), transform_only: transformOnly, ...(fromStart && { from_start: true }) });
+  };
   const prior: string[] = state.outcome?.loaded_appends || [];
   const graph = graphKey(), reviewedRun = state.outcome?.run_id;
   let repeated: string[] = [], token: string | undefined;
@@ -172,7 +195,7 @@ export async function startRun(transformOnly: boolean, opener: HTMLElement | nul
       repeated.length ? fill(t("sameContent"), { tables: repeated.join(", ") }) : ""].filter(Boolean).join(" "),
     resume: canResume(),
     cancel: () => { close(); restoreFocus(); },
-    start: then(token === undefined ? run : () => startRun(transformOnly, opener, token)),
+    start: then(token === undefined ? run : () => startRun(transformOnly, opener, token, false, false, fromStart)),
     resumeInstead: then(resumeRun),
   };
   redraw();

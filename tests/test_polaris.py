@@ -463,10 +463,16 @@ serve:
             for x in store.get_file_info(fs.FileSelector("warehouse", recursive=True))
         }
 
-    before = objects()
+    def state():  # The first load has left the lock of the table there.
+        return {
+            p: (p.stat().st_size, p.stat().st_mtime_ns)
+            for p in (tmp_path / ".icebrewer").rglob("*")
+        }
+
+    before = objects(), state()
     info = preview.verify(doc, tmp_path, tmp_path)["targets"][name]
     assert info["updated"] == info["inserted"] == 1 and info["deleted"] == int(group)
-    assert before == objects() and not (tmp_path / ".icebrewer").exists()
+    assert before == (objects(), state())  # A check writes nothing.
     execute(doc, tmp_path, "second")
     assert target().scan().to_arrow().sort_by("id")["value"].to_pylist() == [
         "new",

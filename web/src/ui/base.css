@@ -1,0 +1,109 @@
+/* The shared look of every page. Each page imports this first.
+ *
+ * Tokens (on :root)
+ *   --tx ink, --mu grey text, --ln hairline, --ln2 border of a control, --bg quiet ground
+ *   --o brand orange (main button, selection), --od its text colour, --o1 --o2 --o3 its tints
+ *   --green --red and their grounds --greens --reds; --ink2 dark button
+ *   --sans (text) and --mono (code) are named in icebrewer/fonts.html, and only there
+ *
+ * Parts
+ *   .bt          button; .bt.p the one main action (orange); .bt.dk dark, finishes a panel
+ *   .chip        small label; .chip.o .g .r for note, good, bad
+ *   inputs, selects and textareas are styled by element; a column combobox is .sfCombo
+ *                with its list .sfPop/.sfOption (ui/ColumnPicker.tsx)
+ *   dialog       rounded sheet; its title stays in [data-bar]
+ *   #rail        the left rail (icebrewer/header.html). --rail is its width.
+ *
+ * The element rules use :where so that any class or id of a page wins over them.
+ */
+:root {
+  --tx: #241c17; --mu: #6d625a; --ln: #ebe4de; --ln2: #d9cec5; --bg: #fbf9f7;
+  --o: #d9480f; --od: #a8380b; --o1: #fff1e8; --o2: #ffe6d6; --o3: #f6d3bf;
+  --green: #23794a; --greens: #e5f4ea; --red: #c21a47; --reds: #fde9ee; --ink2: #241c17;
+  --rail: 72px;
+  color-scheme: light;
+}
+*, *::before, *::after { box-sizing: border-box; }
+:where(body) { margin: 0; color: var(--tx); font: 14px/1.45 var(--sans); letter-spacing: -.005em; }
+:where(code, pre, textarea) { font-family: var(--mono); letter-spacing: 0; }
+:where(a) { color: inherit; text-decoration: none; }
+
+/* ---- buttons ---- */
+:where(button) {
+  font: inherit; color: inherit; cursor: pointer; background: #fff; border: 1px solid var(--ln2);
+  border-radius: 8px; padding: 6px 12px;
+}
+:where(button:disabled) { opacity: .5; cursor: default; }
+.bt {
+  min-height: 34px; padding: 5px 13px; border: 1px solid var(--ln2); border-radius: 8px; background: #fff;
+  font-weight: 600; white-space: nowrap;
+}
+.bt:hover:not(:disabled) { background: var(--o1); border-color: var(--o3); }
+.bt.p { background: var(--o); border-color: var(--o); color: #fff; }
+.bt.p:hover:not(:disabled) { background: #b93a06; border-color: #b93a06; }
+.bt.dk { background: var(--ink2); border-color: var(--ink2); color: #fff; }
+.bt:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--o); outline-offset: 2px; }
+
+/* ---- fields ---- */
+:where(input:not([type=checkbox], [type=radio], [type=range], [type=file]), select, textarea) {
+  font: inherit; font-size: 15px; color: inherit; min-height: 42px; padding: 6px 12px; background: #fff;
+  border: 1.5px solid #bfb1a6; border-radius: 9px;
+}
+:where(input, select, textarea):focus-visible { outline: 2px solid var(--o); outline-offset: 0; border-color: var(--o); }
+:where(input, textarea)::placeholder { color: #85776c; }
+:where([aria-invalid=true]) { border-color: var(--red); }
+:where(input[type=checkbox], input[type=radio]) { accent-color: var(--o); }
+
+/* A closed list has its arrow in a cell of its own. Drawn with gradients: the
+ * page's policy takes no picture from the style sheet. */
+select:not([multiple], [size]) {
+  appearance: none; padding-right: 44px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--mu) 50%), linear-gradient(-45deg, transparent 50%, var(--mu) 50%), linear-gradient(var(--ln2), var(--ln2));
+  background-position: right 18px top 50%, right 13px top 50%, right 34px top 0;
+  background-size: 5px 5px, 5px 5px, 1px 100%;
+  background-repeat: no-repeat;
+}
+
+/* ---- chips ---- */
+.chip { display: inline-block; padding: 1px 8px; border-radius: 5px; background: #f3efeb; font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.chip.o { background: var(--o1); color: var(--od); }
+.chip.g { background: var(--greens); color: var(--green); }
+.chip.ver { padding: 0 6px; color: var(--mu); font-size: 12px; }
+.ident + .chip.ver { margin-left: 6px; }
+.chip.r { background: var(--reds); color: var(--red); }
+
+/* ---- dialogs ---- */
+:where(dialog) { border: 0; border-radius: 14px; padding: 1em; color: var(--tx); box-shadow: 0 18px 50px #4a2a1433; }
+dialog::backdrop { background: #27160740; }
+
+/* ---- the left rail ---- */
+body:has(> #rail) { padding-left: var(--rail); }
+#rail {
+  position: fixed; z-index: 25; inset: 0 auto 0 0; width: var(--rail); display: flex; flex-direction: column;
+  align-items: center; gap: 4px; padding: 10px 0; background: #fff; border-right: 1px solid var(--ln); overflow: hidden auto;
+}
+#rail a, .app .railButton, #rail .railButton, .railButton {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; flex: none;
+  width: 66px; min-height: 52px; padding: 4px 2px; border: 0; border-radius: 10px; background: none;
+  color: var(--mu); font-size: 11px; font-weight: 600; line-height: 1.2; text-align: center; word-break: keep-all; white-space: nowrap;
+}
+#rail a:hover, .railButton:hover:not(:disabled) { background: var(--bg); color: var(--tx); }
+#rail [aria-current=page] { background: var(--o1); color: var(--od); }
+#rail .home { min-height: 44px; margin-bottom: 8px; }
+#rail svg, .railButton svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+/* The editor's own buttons which stand on the rail. */
+.railButton { position: fixed; left: 3px; z-index: 26; }
+/* The editor's own button, #railLogs, stands where the other pages link to the run history. */
+body:has(> #root) #rail .runs { visibility: hidden; }
+body:has(> #root) #rail .gear { display: none; }
+#railLogs { top: 178px; }
+#rail .gear { margin-top: auto; }
+.app #gear.railButton, #rail #gear.railButton { bottom: 12px; }
+@media (max-width: 900px) {
+  body:has(> #rail) { padding-left: 0; }
+  #rail { position: static; width: auto; flex-direction: row; justify-content: flex-start; padding: 4px 8px; border-right: 0; border-bottom: 1px solid var(--ln); overflow: auto; }
+  #rail .home { margin: 0; }
+  #rail a { flex-direction: row; min-height: 40px; width: auto; padding: 4px 10px; }
+  .railButton, .app #gear.railButton, #rail #gear.railButton { position: static; flex-direction: row; min-height: 34px; width: auto; min-width: 40px; }
+}

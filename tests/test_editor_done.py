@@ -1,5 +1,6 @@
 """Required values, Finish step, Cancel, leaving a step and Save job."""
 
+import json
 import os
 from pathlib import Path
 
@@ -8,7 +9,7 @@ import pytest
 from icebrewer import i18n
 from icebrewer.pipeline import parse
 from editor_core import (  # noqa: F401  (browser is a fixture)
-    add_step, browser, card, chosen, draft_state, editor, focused, frames, kept, open_step, page_job, shown_tab, step, to_finish, until, view,
+    add_step, browser, card, chosen, draft_state, drafts, editor, focused, frames, kept, open_step, page_job, shown_tab, step, to_finish, until, view,
 )
 
 LANGS = ["en", "ko"]
@@ -222,7 +223,7 @@ def test_required_values_of_every_step(tmp_path, browser, monkeypatch, kind, lan
             arg=first,
         )
         assert page.locator("#stepBar p small").inner_text().strip()
-        assert shown_tab(page) == "cfg"
+        assert shown_tab(page) == "main"
         shot(page, f"missing-{kind}-{lang}")
 
         values(page)
@@ -233,7 +234,8 @@ def test_required_values_of_every_step(tmp_path, browser, monkeypatch, kind, lan
         assert "!" not in card(page, key).inner_text()
         shot(page, f"ready-{kind}-{lang}")
         page.click("#stepFinish")
-        assert not page.locator("#stepBar").count()
+        # A CSV whose path was just typed is looked at first.
+        page.locator("#stepBar").wait_for(state="hidden")
         assert card(page, key).evaluate("e=>e===document.activeElement")
         # Finishing a step never writes the job file.
         assert (tmp_path / "orders.yaml").read_text() == YAML
@@ -315,7 +317,6 @@ def test_leaving_a_finished_step(tmp_path, browser, lang):  # noqa: F811
         # The result tab of the same step is not leaving.
         page.click('[data-b="main"]')
         assert not page.locator("#applied").is_visible()
-        page.click('[data-b="cfg"]')
         card(page, "paid").click()
         note = page.locator("#applied")
         assert t["stepApplied"] in note.inner_text()
@@ -346,7 +347,7 @@ def test_leaving_an_unfinished_step(tmp_path, browser, lang):  # noqa: F811
         assert dialog.count() == 1
         assert t["stepNotFinished"].format(step="orders") in dialog.inner_text()
         # Nothing moves until it is answered.
-        assert view(page) == ["orders", "cfg"]
+        assert view(page) == ["orders", "main"]
         assert page.locator("#stepBar").is_visible() and path.is_visible()
         assert "s" in card(page, "orders").get_attribute("class").split()
         assert t["leaveEmptyOne"].split(":")[0].format(n=1) in dialog.inner_text()
@@ -359,7 +360,7 @@ def test_leaving_an_unfinished_step(tmp_path, browser, lang):  # noqa: F811
         page.keyboard.press("Escape")
         # The dialog closes before the focus reaches the field.
         page.locator('#ins [data-c="0"]:focus').wait_for()
-        assert path.input_value() == "" and view(page) == ["orders", "cfg"]
+        assert path.input_value() == "" and view(page) == ["orders", "main"]
 
         card(page, "paid").click()
         page.click('#stepLeave [data-choice="keep"]')
@@ -431,7 +432,7 @@ def test_inserting_between_two_steps(tmp_path, browser, lang):  # noqa: F811
         key = chosen(page)
         pick(page, "addKey", "id")
         page.click("#stepFinish")
-        page.locator("#stepBar").wait_for(state="detached")
+        page.locator("#stepBar").wait_for(state="hidden")
         assert not page.locator("#applyInsertion").count()
         # The new step stands between two which were connected before.
         steps = page_job(page)["steps"]
@@ -464,7 +465,7 @@ def test_status_changed_marks_and_save_job(tmp_path, browser, lang):  # noqa: F8
         card(page, "paid").click()
         page.click('#stepLeave [data-choice="leave"]')
         page.click("#save")
-        assert view(page) == ["orders", "cfg"]
+        assert view(page) == ["orders", "main"]
         assert t["cannotSaveJob"] in page.inner_text("#alert")
         assert not page.locator("#stepLeave[open]").count()
         assert (tmp_path / "orders.yaml").read_text() == YAML
@@ -476,7 +477,7 @@ def test_status_changed_marks_and_save_job(tmp_path, browser, lang):  # noqa: F8
         saved_to_file = page.locator("#saveState.clean")
         saved_to_file.wait_for()
         assert state.inner_text() == t["savedToFile"]
-        page.locator("#ins:not([inert]) #stepBar").wait_for()
+        page.locator("#ins:not([inert]) #stepBar").wait_for(state="attached")
         assert not page.locator(".changed").count()
         saved = parse((tmp_path / "orders.yaml").read_text())
         assert saved["collect"]["orders"] in ("other.csv", {"path": "other.csv"})
@@ -497,7 +498,7 @@ def test_run_and_preview_open_the_unfinished_step(tmp_path, browser, button, lan
         card(page, "paid").click()
         page.click('#stepLeave [data-choice="leave"]')
         to_finish(page) if button == "#verify" else page.click(button)
-        assert view(page) == ["orders", "cfg"]
+        assert view(page) == ["orders", "main"]
         assert t["path"] in page.inner_text("#alert") or "orders" in page.inner_text(
             "#alert"
         )
@@ -566,14 +567,14 @@ def test_saving_when_the_answer_about_the_draft_is_lost(tmp_path, browser, heals
         page.locator("#leave[open]").wait_for()
         if heals:
             # Nothing is unconfirmed, and no complaint about the draft.
-            assert page.inner_text("#discard") == i18n.strings("en")["leaveAsDraft"]
+            assert page.inner_text("#keepLeave") == i18n.strings("en")["leaveAsDraft"]
             assert not page.locator("#draftMessage.error").count()
         page.click("#saveLeave")
         page.wait_for_url("**/jobs")
     assert "other.csv" in (tmp_path / "orders.yaml").read_text()
 
 
-def test_a_save_refused_for_the_draft_says_why(tmp_path, browser):  # noqa: F811
+def test_a_save_beside_another_tabs_draft_asks_first(tmp_path, browser):  # noqa: F811
     t = i18n.strings("en")
     project(tmp_path)
     before = (tmp_path / "orders.yaml").read_text()
@@ -594,12 +595,99 @@ def test_a_save_refused_for_the_draft_says_why(tmp_path, browser):  # noqa: F811
         page.bring_to_front()
         page.fill('#ins [data-c="0"]', "mine.csv")
         page.click("#save")
-        page.wait_for_function(
-            "said=>document.querySelector('#alert').textContent===said",
-            arg=t["draftChanged"],
-        )
+        asked = page.locator("#conflict[open] #changedTitle")
+        asked.wait_for()
+        assert asked.inner_text() == t["draftOtherTitle"]
         assert draft_state(tmp_path)["steps"]["orders"]["path"] == "theirs.csv"
     assert (tmp_path / "orders.yaml").read_text() == before
+
+
+def edited(page, value="other.csv"):
+    """An edit of the orders step whose draft is on the disk."""
+    open_step(page, "orders")
+    page.fill('#ins [data-c="0"]', value)
+    kept(page)
+
+
+@pytest.mark.parametrize("lang", LANGS)
+@pytest.mark.parametrize("way", ['a[href="/jobs"]', "#rail .home", "#railLogs"])
+def test_leaving_without_saving_drops_the_draft(tmp_path, browser, lang, way):  # noqa: F811
+    t = i18n.strings(lang)
+    project(tmp_path)
+    with editor(tmp_path, browser, lang) as page:
+        url = page.url
+        edited(page)
+        page.click(way)
+        dialog = page.locator("#leave[open]")
+        dialog.wait_for()
+        assert page.inner_text("#leaveWithout") == t["leaveWithout"]
+        assert page.inner_text("#keepLeave") == t["leaveAsDraft"]
+        shot(page, f"leave-without-{lang}")
+        page.click("#leaveWithout")
+        page.wait_for_url(lambda now: now != url)
+        assert not list((tmp_path / ".icebrewer/drafts").glob("*.json"))
+        page.goto(url)
+        open_step(page, "orders")
+        assert page.input_value('#ins [data-c="0"]') == "orders.csv"
+        assert page.locator("#draftNotice").is_hidden()
+    assert (tmp_path / "orders.yaml").read_text() == YAML
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_a_draft_which_cannot_be_removed_keeps_the_page(tmp_path, browser, lang):  # noqa: F811
+    t = i18n.strings(lang)
+    project(tmp_path)
+    with editor(tmp_path, browser, lang) as page:
+        url = page.url
+        edited(page)
+        page.route("**/draft_drop", lambda route: route.fulfill(status=500, json={"error": "no"}))
+        page.click("#rail .home")
+        page.click("#leaveWithout")
+        said = page.locator("#leave[open] #leaveFailed")
+        said.wait_for()
+        assert said.inner_text() == t["leaveFailed"]
+        assert page.url == url and draft_state(tmp_path)
+        page.click("#stay")
+        assert page.input_value('#ins [data-c="0"]') == "other.csv"
+        page.unroute("**/draft_drop")
+        page.click("#rail .home")
+        assert not page.locator("#leaveFailed").count()
+        page.click("#leaveWithout")
+        page.wait_for_url("**/jobs")
+        assert not list((tmp_path / ".icebrewer/drafts").glob("*.json"))
+
+
+def test_with_the_server_gone_and_no_draft_the_page_is_left(tmp_path, browser):  # noqa: F811
+    project(tmp_path)
+    with editor(tmp_path, browser, "en") as page:
+        # Nothing reaches the server, as where it was stopped.
+        page.route("**/draft_*", lambda route: route.abort("connectionrefused"))
+        open_step(page, "orders")
+        page.fill('#ins [data-c="0"]', "other.csv")
+        page.click("#rail .home")
+        page.click("#leaveWithout")
+        page.wait_for_url("**/jobs")
+
+
+def test_leaving_without_saving_keeps_the_draft_of_another_tab(tmp_path, browser):  # noqa: F811
+    project(tmp_path)
+    with editor(tmp_path, browser, "en") as page:
+        url = page.url
+        edited(page)
+        # The other tab writes over it, as a user who keeps theirs does.
+        path = next((tmp_path / ".icebrewer/drafts").glob("*.json"))
+        record = json.loads(path.read_text())
+        record["token"] = "0" * len(record["token"])
+        record["state"]["steps"]["orders"]["path"] = "theirs.csv"
+        path.write_text(json.dumps(record))
+        page.click("#rail .home")
+        page.click("#leaveWithout")
+        page.locator("#leave[open] #leaveFailed").wait_for()
+        assert page.url == url
+        # Told, and asked again: it goes, and theirs stays.
+        page.click("#leaveWithout")
+        page.wait_for_url("**/jobs")
+        assert draft_state(tmp_path)["steps"]["orders"]["path"] == "theirs.csv"
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -614,17 +702,17 @@ def test_leaving_the_editor(tmp_path, browser, lang):  # noqa: F811
         page.click('a[href="/jobs"]')
         dialog.wait_for()
         assert page.inner_text("#stay") == t["leaveStay"]
-        assert page.inner_text("#discard") == t["leaveAsDraft"]
+        assert page.inner_text("#keepLeave") == t["leaveAsDraft"]
         assert page.inner_text("#saveLeave") == t["saveLeave"]
         assert page.locator("#saveLeave").is_disabled()
         assert t["saveLeaveBlocked"].format(step="orders") in dialog.inner_text()
         shot(page, f"leave-editor-{lang}")
         page.click("#stay")
         assert page.input_value('#ins [data-c="0"]') == ""
-        # The logo leaves the editor too.
-        page.click(".top .mk")
+        # The logo, now on the rail, leaves the editor too.
+        page.click("#rail .home")
         dialog.wait_for()
-        page.click("#discard")
+        page.click("#keepLeave")
         page.wait_for_url("**/jobs")
         # The draft kept the unfinished input.
         page.goto(url)
@@ -664,7 +752,7 @@ def test_keyboard(tmp_path, browser, lang):  # noqa: F811
     with editor(tmp_path, browser, lang) as page:
         open_step(page, "orders")
         page.press('#ins [data-c="0"]', "ControlOrMeta+Enter")
-        assert not page.locator("#stepBar").count()
+        assert not page.locator("#stepBar").is_visible()
         assert card(page, "orders").evaluate("e=>e===document.activeElement")
         # With something missing it goes to the field, like the button.
         open_step(page, "orders")
@@ -675,7 +763,7 @@ def test_keyboard(tmp_path, browser, lang):  # noqa: F811
         # In the SQL step this key is the editor's own.
         add_step(page, "sql", "orders")
         page.press('#ins [data-c="0"]', "ControlOrMeta+Enter")
-        assert page.locator("#stepBar").count() == 1
+        assert page.locator("#stepBar").is_visible()
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -735,7 +823,7 @@ def test_language_switch_and_run_keep_working(tmp_path, browser, lang):  # noqa:
         page.fill('#ins [data-c="0"]', "orders.csv")
         page.click("#go")
         page.locator("#cv:not(.live) .n.ok").first.wait_for()
-        assert not page.locator("#stepBar").count()
+        assert not page.locator("#stepBar").is_visible()
         assert page.locator("#saveState").inner_text() == other["savedToFile"]
 
 
@@ -784,8 +872,6 @@ TOUCHED = """key => {
 
 WRITTEN = """svg => {
   svg.classList.replace("tile", "written");
-  svg.setAttribute("viewBox", "-34 -45 68 52");
-  svg.querySelector("use").setAttribute("href", "#art-cube");
 }"""
 
 
@@ -799,9 +885,12 @@ def test_changed_badge_touches_nothing(tmp_path, browser, width, height, lang): 
             open_step(page, "paid")
             page.fill("#nm", name)
             assert page.evaluate(TOUCHED, "paid") == []
+        # A computer without the fonts of the page draws the word wider.
+        page.add_style_tag(content="#cv .n .changed{letter-spacing:0!important}")
+        assert page.evaluate(TOUCHED, "paid") == []
         card(page, "paid").scroll_into_view_if_needed()
         shot(page, f"badge-{width}-{lang}")
-        # The larger picture of a written table stays clear too.
+        # The picture of a written table stays clear too.
         # The page shows that picture only until the next edit, so it is put in
         # the card from here, with the classes of the written table.
         page.locator("#cv .n[data-k=paid] .station").evaluate(WRITTEN)
@@ -892,3 +981,59 @@ def test_outlined_card_after_adding_over_an_unfinished_step(tmp_path, browser, c
         page.wait_for_function("() => !document.querySelector('#stepLeave[open]')")
         frames(page)
         assert_panel_is_the_outlined_card(page)
+
+
+def test_one_name_for_the_history_in_the_rail_of_every_page(tmp_path, browser):  # noqa: F811
+    project(tmp_path)
+    name = i18n.strings("en")["railHistory"]
+    with editor(tmp_path, browser, "en") as page:
+        assert page.inner_text("#railLogs").strip() == name
+        page.goto(page.url.split("?")[0].rstrip("/") + "/jobs")
+        assert page.inner_text("#rail .runs").strip() == name
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_cancel_leaves_the_counts_of_the_last_run(tmp_path, browser, lang):  # noqa: F811
+    t = i18n.strings(lang)
+    project(tmp_path)
+    with editor(tmp_path, browser, lang) as page:
+        page.click("#go")
+        until(page, lambda: page.locator("#st").inner_text() == t["success"])
+        counted = card(page, "paid").inner_text()
+        assert t["success"] not in counted
+        open_step(page, "paid")
+        page.fill("#nm", "Renamed")
+        page.click("#stepCancel")
+        assert card(page, "paid").inner_text() == counted
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_a_draft_left_behind_by_a_lost_answer_is_not_offered_again(tmp_path, browser, lang):  # noqa: F811
+    """The write reached the disk, its answer was lost, and the server cannot be
+    reached when the page is left without saving."""
+    project(tmp_path)
+    with editor(tmp_path, browser, lang) as page:
+        (tmp_path / "other.csv").write_text(ORDERS)
+
+        def lose_the_answer(route):
+            assert route.fetch().ok
+            route.abort()
+
+        page.route("**/draft_put", lose_the_answer)
+        open_step(page, "orders")
+        with page.expect_event("requestfailed"):
+            page.fill('#ins [data-c="0"]', "other.csv")
+        address = page.url
+        page.route("**/draft_*", lambda route: route.abort())
+        page.click('a[href="/jobs"]')
+        page.click("#leaveWithout")
+        page.wait_for_url("**/jobs")
+        assert draft_state(tmp_path)["steps"]["orders"]["path"] == "other.csv"
+        page.unroute("**/draft_*")
+        page.unroute("**/draft_put")
+        page.goto(address)
+        page.locator("#cv .n").first.wait_for()
+        open_step(page, "orders")
+        assert page.input_value('#ins [data-c="0"]') == "orders.csv"
+        assert not page.locator("#draftMessage:visible").count()
+        until(page, lambda: not drafts(tmp_path))

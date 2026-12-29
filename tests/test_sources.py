@@ -684,7 +684,7 @@ def existing(root, dtype, values):
     ],
 )
 def test_a_day_of_whole_numbers_loads_into_a_double(tmp_path, mode, extra):
-    day = dt.date.today().isoformat()
+    day = dt.datetime.now(dt.timezone.utc).date().isoformat()
     head = "run_date: {days_ago: 0}\n" if mode == "replace_date" else ""
     path = tmp_path / "job.yaml"
     path.write_text(

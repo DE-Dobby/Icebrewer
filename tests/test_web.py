@@ -107,7 +107,11 @@ def test_the_built_files_are_packaged():
         assert re.search(rf"## {name} - [\d.]+ \(MIT\)", licences), licences
     # The source distribution carries the tests without the Docker files.
     if (ROOT / ".dockerignore").exists():
-        assert "!icebrewer/web/*\n" in (ROOT / ".dockerignore").read_text()
+        kept = (ROOT / ".dockerignore").read_text().splitlines()
+        assert "!icebrewer/web/*" in kept
+        # The image is built from the files named there, so none may be missing.
+        for path in (ROOT / "icebrewer").glob("*.*"):
+            assert f"!icebrewer/{path.name}" in kept
 
 
 # Bytes of a page as served, raw and gzipped; fonts and pictures are not in it.

@@ -300,13 +300,12 @@ def test_the_files_listed_follow_a_path_put_back_by_undo(tmp_path, browser, lang
     with editor(tmp_path, browser, lang) as page:
         page.route("**/part-files", reply)
         page.locator(".n[data-k=docs]").click()
-        page.click('[data-b="cfg"]')
         listed = page.locator("#ins")
         listed.get_by_text("a.pdf").wait_for()
         page.locator('#ins [data-c="0"]').fill("other/*")
         page.locator('#ins [data-c="0"]').press("Tab")
         listed.get_by_text("c.docx").wait_for()
-        page.locator("#ins").click(position={"x": 2, "y": 2})
+        page.locator("#ins .setPane").click(position={"x": 2, "y": 2})
         page.keyboard.press("ControlOrMeta+z")
         listed.get_by_text("a.pdf").wait_for()
         assert page.locator('#ins [data-c="0"]').input_value() == "docs/*"

@@ -89,7 +89,6 @@ def test_table_and_check_panels(tmp_path, browser, lang):  # noqa: F811
     with editor(tmp_path, browser, lang) as page:
         narrow(page)
         page.locator("#cv .n[data-k^=verify]").click()
-        page.click('#ins [data-b="cfg"]')
         page.locator(".checksRule").nth(2).wait_for()
         fits(page)
         for head in range(3):

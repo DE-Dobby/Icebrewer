@@ -118,6 +118,29 @@ PATH = re.compile(r"\{run_date(?::([^{}]*))?\}")
 FORMAT = re.compile(r"(?:[^%/]|%[YymdjbBaAGVuU%])+")
 
 
+def read_by(steps):
+    """Whether any of these compiled steps asks for the date of the run."""
+
+    def found(value):
+        if isinstance(value, str):
+            return bool(PATH.search(value)) or uses(value)
+        if isinstance(value, dict):
+            return any(map(found, value.values()))
+        return isinstance(value, list) and any(map(found, value))
+
+    def quoted(value):
+        # A check takes the date in quotes as well.
+        return "$run_date" in str(value)
+
+    return any(
+        step.get("mode") == "replace_date"
+        or "date_column" in step
+        or (step["type"] == "check" and quoted([step.get("values"), step.get("range")]))
+        or (step["type"] != "check" and found(step))
+        for step in steps.values()
+    )
+
+
 def check_path(path):
     """Refuse a misspelled placeholder when the job is read, not when it runs."""
     for found in PATH.finditer(path):
@@ -245,6 +268,11 @@ def _day(text):
     return day
 
 
+def doubt(query):
+    """Note that a query was not proven to keep the job's day. See ``reading``."""
+    _tables.get()[1].append(query)
+
+
 def exact(query):
     """Compare instants with the job's midnights, where that says the same.
 
@@ -315,98 +343,6 @@ def exact(query):
         query = query[:start] + text + query[end:]
         done = start
     return query, values, not safe or len(taken) < len(columns)
-
-
-def plan(ctx, query, **kwargs):
-    """``ctx.sql`` with ``$run_date`` bound by DataFusion as a DATE value.
-
-    A placeholder which meets a timestamp is read as that day's 00:00.
-    DataFusion would otherwise compare a date with a zoned timestamp at
-    midnight UTC, and drop the hours of ``$run_date + INTERVAL '23 hours'``.
-    The others say that they are dates: DataFusion types a SELECT list before
-    it binds, and would read ``$run_date + INTERVAL '1 day'`` there as an
-    interval. The value is never written into the text.
-    """
-    if spans(query) and not current():
-        raise ValueError(f"$run_date {NEEDS_RULE}")
-    query, values, doubt = exact(query)
-    if doubt:
-        _tables.get()[1].append(query)
-    if values:
-        kwargs["param_values"] = values
-    found = _without_date_casts(query, spans(query))
-    if found:
-        value = current()
-        stamped = _meet_timestamps(ctx, query, found)
-        for i, (start, end) in reversed(list(enumerate(found))):
-            text = "CAST($run_date AS DATE)"
-            if i in stamped:
-                text = f"CAST({text} AS TIMESTAMP)"
-            query = query[:start] + text + query[end:]
-        values[NAME] = pa.scalar(value.date, pa.date32())
-        kwargs["param_values"] = values
-    return ctx.sql(query, **kwargs)
-
-
-def _without_date_casts(query, found):
-    """Widen each place over a cast to DATE, which changes nothing."""
-    result = []
-    for start, end in found:
-        before = re.search(r"(?i)\bCAST\s*\(\s*$", query[:start])
-        after = re.match(r"(?i)\s+AS\s+DATE\s*\)", query[end:])
-        if before and after:
-            start, end = before.start(), end + after.end()
-        elif short := re.match(r"(?i)\s*::\s*DATE\b", query[end:]):
-            end += short.end()
-        result.append((start, end))
-    return result
-
-
-def _meet_timestamps(ctx, query, found):
-    """Which placeholders DataFusion would turn into a timestamp.
-
-    Plan once with a different marker date in each place, and look for the
-    markers the analyzer casts to a timestamp.
-    """
-    from .safe_sql import analyzer
-
-    markers = {
-        f"{NAME}_{i}": date(3000, 1, 1) + timedelta(i) for i in range(len(found))
-    }
-    for i, (start, end) in reversed(list(enumerate(found))):
-        query = f"{query[:start]}CAST(${NAME}_{i} AS DATE){query[end:]}"
-    values = {name: pa.scalar(day, pa.date32()) for name, day in markers.items()}
-    try:
-        probe = ctx.sql(query, param_values=values).logical_plan()
-        text = (
-            analyzer()
-            .create_dataframe_from_logical_plan(probe)
-            .optimized_logical_plan()
-            .display_indent()
-        )
-    except Exception:
-        return set()  # The real plan reports what is wrong.
-    casts = list(_casts(text))
-    return {
-        i
-        for i, day in enumerate(markers.values())
-        if any(f'Date32("{day}")' in inner for inner in casts)
-    }
-
-
-def _casts(text):
-    """The insides of the casts to a timestamp in a printed plan."""
-    tokens = list(re.finditer(r'"(?:[^"\\]|\\.)*"|CAST\(|\(|\)', text))
-    opened = []
-    for token in tokens:
-        if token[0].endswith("("):
-            opened.append(token)
-        elif token[0] == ")" and opened:
-            start = opened.pop()
-            if start[0] == "CAST(":
-                inner = text[start.end() : token.start()]
-                if re.search(r" AS Timestamp\([^()]*\)$", inner):
-                    yield inner
 
 
 UTC_NAMES = frozenset(("UTC", "Etc/UTC", "Etc/UCT", "UCT", "Etc/Zulu", "Zulu"))
