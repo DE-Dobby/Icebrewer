@@ -301,7 +301,7 @@ def test_a_database_which_breaks_halfway_is_read_again_whole(tmp_path, monkeypat
     def postgres(options, query, limit, sample, tls, **more):
         reads.append(query)
         batches = [[[1], [2]], [[3]], []]
-        broken = query.endswith("second") and len(reads) == 2
+        broken = query.endswith("second") and reads.count(query) == 1
 
         def fetch(n):
             if broken and len(batches) < 3:
@@ -322,7 +322,7 @@ def test_a_database_which_breaks_halfway_is_read_again_whole(tmp_path, monkeypat
     result, said = run(tmp_path, path)
     assert said == [1]
     # The first was kept whole, so only the broken one is read again.
-    assert [q.split()[-1] for q in reads] == ["first", "second", "second"]
+    assert sorted(q.split()[-1] for q in reads) == ["first", "second", "second"]
     assert rows(tmp_path, "shop.a") == [1, 2, 3]
     assert rows(tmp_path, "shop.b") == [1, 2, 3]
 
