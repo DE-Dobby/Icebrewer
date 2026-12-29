@@ -77,8 +77,12 @@ _NAMED = {
 }
 
 
-# What a database reads as the day or the time of the query.
-_MOVING = {"now", "today", "tomorrow", "yesterday"}
+# A text which a database reads as the day or the time of the query, also with a
+# time of day or a zone beside it, as 'today 12:00' and 'tomorrow allballs'.
+_WORD = r"(?:now|today|tomorrow|yesterday)"
+_HALF = r"(?:[ap]\.?m\.?)"
+_BESIDE = rf"(?:[\d:.+-]+{_HALF}?|{_HALF}|allballs|utc|gmt|z|[a-z]+/[a-z_]+)"
+_MOVING = re.compile(rf"(?:{_BESIDE} )*{_WORD}(?: (?:{_WORD}|{_BESIDE}))*")
 
 
 def unsafe(tree):
@@ -99,7 +103,7 @@ def unsafe(tree):
                 name, name.upper()
             )
         if isinstance(node, exp.Literal) and node.is_string:
-            if node.this.strip().lower() in _MOVING:
+            if _MOVING.fullmatch(" ".join(node.this.lower().split())):
                 return f"'{node.this}'"
         if isinstance(node, exp.In) and node.args.get("query"):
             return "IN (SELECT)"
