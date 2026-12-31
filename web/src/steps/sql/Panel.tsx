@@ -27,7 +27,7 @@ const sourcesOf = (key: string, answer = inputs(key)): Source[] =>
   parentsOf(key).map((step) => ({ step, title: state.N[step].n, columns: answer.data?.inputs?.find((i) => i.step === step)?.columns }));
 
 // The large view and the column lists stay as left until another SQL step is opened.
-const kept = { step: -1, big: false, whole: true, search: {} as Record<string, string>, expanded: {} as Record<string, boolean> };
+const kept = { step: -1, key: "", sql: "", big: false, whole: true, search: {} as Record<string, string>, expanded: {} as Record<string, boolean> };
 
 type Completion = { items: Item[]; context: Context; active: number };
 
@@ -35,7 +35,11 @@ export function SqlStep({ step, n }: PanelProps) {
   const area = useRef<HTMLTextAreaElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const id = stepId(n);
-  if (kept.step !== id) Object.assign(kept, { step: id, big: false, whole: true, search: {}, expanded: {} });
+  // A save reads the job anew, so the step is another object, and a new step may
+  // get its name of the file: then its old key is gone and its SQL is the same.
+  // Another step with the same SQL is another step.
+  if (kept.step !== id && kept.key !== step && (kept.sql !== n.c[0][1] || state.N[kept.key])) Object.assign(kept, { big: false, whole: true, search: {}, expanded: {} });
+  Object.assign(kept, { step: id, key: step, sql: n.c[0][1] });
   const [big, setBig] = useState(kept.big);
   const [search, setSearch] = useState(kept.search);
   const [whole, setWhole] = useState(kept.whole);

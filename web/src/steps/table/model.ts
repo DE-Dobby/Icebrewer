@@ -14,6 +14,8 @@ export type TableStep = {
   columns?: Record<string, Entry>; skip?: string[]; table_options?: Options; pendingColumns?: Pending[];
   byGroup?: boolean; removeMissing?: string | boolean; dateColumn?: string; defaultTitle?: boolean;
   newColumns?: string;
+  replaceColumn?: string;
+  maxBack?: number | string;
   tableKind?: "existing" | "new"; typingTable?: boolean; repair?: boolean;
 };
 export type Incoming = { name: string; type: string; example?: unknown; into?: string[]; converted?: string[] };
@@ -35,6 +37,7 @@ export function loadWords(n: TableStep, w: Words) {
     const column = n.byGroup ? n.c[3][1] : keyNames(n, w).join(", ");
     return (n.byGroup ? t("tbByGroup") : t("tbByKey")) + (column ? " · " + column : "");
   }
+  if (mode === "replace_from") return t("colReplaceMode", { column: n.replaceColumn ?? "" }).trim();
   if (mode === "replace_date") return t("rdReplaceCard") + (n.dateColumn ? " · " + n.dateColumn : "");
   const names: Record<string, Key> = { append: "tbAppendOnly", overwrite: "tbOverwrite", create: "tbCreate" };
   return names[mode] ? t(names[mode]) : mode;

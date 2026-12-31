@@ -1,6 +1,7 @@
 // A failed try or run: where it stopped, what that proves, the rows of an empty
 // value and, for the usual mistakes, a change to press in. Nothing changes unasked.
 import { useEffect, useState } from "react";
+import { has } from "../../core/can";
 import { askStep } from "../../code/inputs";
 import { isNumber, ResultHead } from "../../code/parts";
 import { figure } from "../../core/figure";
@@ -169,7 +170,7 @@ export function Failure({ data, source, tables, current, old, sample, command, g
           <code>{command}</code>
         </div>
       )}
-      {fix && (
+      {fix && has("python.write") && (
         <div className="pyFix">
           <b>{t("pyFix")}</b>
           <p>{t(found.kind === "column" ? "pyFixColumn" : found.kind === "nothing" ? "pyFixReturn" : "pyFixEmpty")}</p>

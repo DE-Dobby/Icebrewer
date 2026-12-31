@@ -30,7 +30,7 @@ icebrewer ui --port 0
 
 기본 언어는 영어예요. 명령에 `--lang ko`를 붙이거나 `export ICEBREWER_LANG=ko`를 실행하면 한국어로 볼 수 있어요.
 `init`에 `--lang ko`를 붙이면 작업과 단계 이름도 한국어로 만들어요.
-처음부터 한국어로 열려면 `icebrewer ui --lang ko`를 실행하세요. 편집기에서는 왼쪽 아래 톱니바퀴의 **Language**를 누르고, 다른 화면에서는 왼쪽의 **Connections**에서 **English → Korean**을 누르세요. 브라우저가 선택을 기억해요.
+처음부터 한국어로 열려면 `icebrewer ui --lang ko`를 실행하세요. 편집기에서는 왼쪽 아래 톱니바퀴의 **Language**를 누르고, 다른 화면에서는 왼쪽의 **Connections** 아래 **Language**에서 **한국어**를 누르세요. 브라우저가 선택을 기억해요.
 
 ## 내리기 · 주문을 읽고 걸러 내요
 

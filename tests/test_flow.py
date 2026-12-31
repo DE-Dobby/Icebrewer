@@ -98,7 +98,8 @@ def test_everything_small_is_what_verify_says(tmp_path):
     again = rows(tmp_path, answer, "once", "removed")
     assert (once["total"], again["total"]) == (4, 1)
     assert again["rows"][0] not in once["rows"]
-    assert left["columns"][0] == dict(name="id", type="int64")
+    facts = dict(empty=0, range=["2", "4"])
+    assert left["columns"][0] == dict(name="id", type="int64", facts=facts)
     page = rows(tmp_path, answer, "once", offset=1, limit=2)
     assert page["rows"] == once["rows"][1:3] and page["kept"] == 4
     assert rows(tmp_path, answer, "sums", "removed") == {"gone": True}

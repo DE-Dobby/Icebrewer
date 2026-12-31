@@ -183,9 +183,12 @@ function show(job: unknown, title: string, range: Range | null, open: boolean) {
   else clearTimeout(timer);
 }
 
+/** The question before the first day. Set by core/run.ts on the editor page. */
+export const gate = { may: async (_first: string, _last: string): Promise<boolean> => true };
+
 /** Start a range and show it. Throws what the server refused. */
 export async function start(job: unknown, title: string, { first, last, again = false }: Chosen) {
-  if (view.get().busy) return false;
+  if (view.get().busy || !(await gate.may(first, last)) || view.get().busy) return false;
   view.set({ busy: true });
   try {
     let range: Range | null = null;

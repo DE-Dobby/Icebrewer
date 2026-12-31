@@ -10,6 +10,7 @@ from pyiceberg.io.pyarrow import schema_to_pyarrow
 
 from .arrow_values import readable
 from . import (
+    collect,
     connections,
     database,
     engine,
@@ -21,6 +22,7 @@ from . import (
     new_columns,
     raw,
     replace_day,
+    replace_from,
     run_date,
     snapshots,
     storage,
@@ -29,7 +31,7 @@ from . import (
     upsert,
     versions,
 )
-from .compare import compare, pending_vectors
+from .compare import compare, keeps, pending_vectors
 from .pipeline import require
 from .state import failure_code, state_path
 
@@ -54,7 +56,9 @@ def readonly(root):
         )
 
 
-def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
+def target(
+    cat, s, new, rule, info, refs, key, tolerance, rows=None, shaped=None, left=None
+):
     if "_selection" in s:
         table = s["_selection"].table
     else:
@@ -75,6 +79,8 @@ def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
     new = storage.signed(new, columns)
     if adding:
         new, added, empty = new_columns.split(new, columns)
+    if shaped is not None:
+        shaped[s["table"]] = new
     if not failed:
         storage.concrete_types(new, s, not table)
     if s["mode"] in ("overwrite", "replace_date"):
@@ -105,7 +111,24 @@ def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
         # Before the comparison, so that the reply counts even a refused day.
         replace_day.check_rows(s, new)
         info["comparison"] = compare(
-            now, new, s["mode"], key, tolerance, rows=rows
+            now, new, s["mode"], key, tolerance, rows=rows, emptied=True
+        )
+    elif (
+        s["mode"] == "replace_from"
+        and old is not None
+        and s.get("_collect", {}).get("replace_from") is not None
+        and s["column"] in old.column_names
+    ):
+        first = replace_from.scalar(
+            s["_collect"]["replace_from"],
+            old.schema.field(s["column"]).type,
+            s["column"],
+        )
+        found = pc.fill_null(pc.greater_equal(old[s["column"]], first), False)
+        now = old.filter(found)
+        kept = old.filter(pc.invert(found))
+        info["comparison"] = compare(
+            now, new, s["mode"], key, tolerance, rows=rows, emptied=True
         )
     elif not (s["mode"] == "create" and table and table.current_snapshot()):
         info["comparison"] = compare(
@@ -120,6 +143,8 @@ def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
             if s["mode"] == "upsert" and old is not None
             else (),
             rows,
+            # An upsert refuses other columns, and append leaves old rows alone.
+            emptied=s["mode"] == "overwrite",
         )
     if s["mode"] == "upsert":
         if failed:
@@ -144,6 +169,8 @@ def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
                         if row:
                             row.pop("vector", None)
         full = plan.full
+        if left is not None:
+            left[s["table"]] = full
         if plan.documents:
             info["documents"] = plan.documents
         elif s.get("_unreadable"):
@@ -182,9 +209,14 @@ def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
         after=len(new) + (n if s["mode"] == "append" else 0),
         replaced=n if s["mode"] == "overwrite" else 0,
     )
+    if s["mode"] == "overwrite" and old is not None:
+        info["keeps"] = keeps(old, new)
     if s["mode"] == "replace_date":
         replaced = info["day"]["now"]
         info.update(after=n - replaced + len(new), replaced=replaced)
+    elif s["mode"] == "replace_from" and kept is not None:
+        replaced = n - len(kept)
+        info.update(after=len(kept) + len(new), replaced=replaced)
     schema = (
         planned.schema() if table else Catalog._convert_schema_if_needed(new.schema)
     )
@@ -238,9 +270,11 @@ def target(cat, s, new, rule, info, refs, key, tolerance, rows=None):
         old = kept
     full = (
         pa.concat_tables([replace_day.conform(old, dest), converted])
-        if old is not None and s["mode"] in ("append", "replace_date")
+        if old is not None and s["mode"] in ("append", "replace_date", "replace_from")
         else converted
     )
+    if left is not None:
+        left[s["table"]] = full
     if rule:
         info["checks"] = table_step.evaluate(s, rule, full, converted, original, refs)
         for c in info["checks"]:
@@ -289,12 +323,16 @@ def _verify(
     progress=None,
     loads=None,
     rows=None,
+    shaped=None,
+    left=None,
 ):
     """Preview the pipeline. ``then=(key, call)`` stops after that step's
     ancestors and adds ``call(table)`` to the report.
 
     ``heads`` reads only the first rows of the sources it names. ``progress``
     is told each step before it starts, and may still change its settings.
+    ``shaped`` gets, for each table, the rows as the load would give them to it,
+    and ``left`` the rows the table would then hold.
     ``loads`` names the only target tables to compare. ``rows`` is how many
     rows to show of each change, and what takes them for each table."""
     from .source_schema import observe
@@ -331,6 +369,9 @@ def _verify(
         report=result,
         hints=hints,
     )
+    if collect.nodes(steps):
+        collect.annotate(steps, base, root)
+        collect.check_modes(steps, base, root)
     keys = engine.order(steps) if steps else []
     steps = incremental.bind(cat, steps)
     if then:
@@ -340,10 +381,38 @@ def _verify(
         keys = [k for k in keys if steps[k]["type"] != "load" or k in loads]
     if rows:
         refs.shown = rows[0]
+    gathered = None
+    wanted_now = {k: steps[k] for k in keys}
+    if collect.nodes(wanted_now):
+        # The real service is asked, once, and nothing is written.
+        collect.allow(wanted_now, base, root)
+        day = run_date.current()
+        gathered = collect.gather(
+            wanted_now,
+            cat,
+            base=base,
+            project=root,
+            run_id=None,
+            job=None,
+            results=result["steps"],
+            run_date=day and day.date.isoformat(),
+            preview=True,
+        )
+        keys = [k for k in keys if k not in gathered.drop]
+        if asked := collect.questions(wanted_now, cat):
+            result["new_tables"] = asked
+        for title, nodes_ in collect.nodes(wanted_now).items():
+            if found := collect.told(gathered.info.get(title, {})):
+                for k in nodes_:
+                    result["steps"].setdefault(k, {})["collect"] = found
     for k in keys:
         s = steps[k]
         deps = s.get("inputs", [])
+        # What a collect step said of its call stays.
+        said = result["steps"].get(k, {})
         record = result["steps"][k] = {"partial": partial}
+        if "collect" in said:
+            record["collect"] = said["collect"]
         if s["type"] == "check":
             record["check_step"] = True
         if s["type"] == "load":
@@ -482,6 +551,8 @@ def _verify(
                         identity,
                         tolerance,
                         rows and (rows[0], changes),
+                        shaped,
+                        left,
                     )
                     memory.check()
                     record["rows"] = record["after"]
@@ -505,6 +576,13 @@ def _verify(
                     record["account"] = stats
                     record["lineage"] = integrity.lineage(steps, result["steps"], k)
                     continue
+                case "collect":
+                    if error := s.get("_error"):
+                        raise error
+                    value = s["_rows"]
+                    info = gathered.info[s["collect"]]
+                    if info["output"]:
+                        stats["_output"] = info["output"]
                 case _:
                     value = engine.calculate(
                         k, s, steps, data, stats, base, cat,
@@ -535,10 +613,13 @@ def _verify(
                 record["bad"] = bad
             if missing := getattr(exc, "missing", None):
                 record["missing"] = missing
+            if duplicate := getattr(exc, "duplicate", None):
+                record["duplicate"] = duplicate
             if details := getattr(exc, "details", None):
                 record["python"] = details
             record["error"] = f"{doc['locations'].get(k, k)}: {exc}"
-            result["errors"].append(record["error"])
+            if record["error"] not in result["errors"]:
+                result["errors"].append(record["error"])
             if isinstance(exc, memory.LimitExceeded):
                 break
         finally:

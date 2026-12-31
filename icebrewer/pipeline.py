@@ -25,7 +25,9 @@ from . import (
     engine,
     evaluation,
     formats,
+    hold,
     notify,
+    replace_from,
     retry as retries,
     run_date,
     s3,
@@ -37,8 +39,34 @@ from . import (
 from .integrity import RULES, Written, written
 
 BANDS = ("collect", "transform", "serve")
-SECTIONS = (*BANDS, "version", "name", "after", "notify", "run_date", "retry")
-MODES = ("append", "create", "overwrite", "upsert", "replace_date")
+SECTIONS = (*BANDS, "version", "name", "after", "notify", "run_date", "retry", "hold")
+MODES = storage.MODES
+# The keys a job file may write in one entry, by the kind of the entry. Each may
+# also have a title. The readers below allow these and no others.
+ENTRY_KEYS = dict(
+    python_source=("python", "tables", "connections", "settings", "time_limit"),
+    database=(
+        "connection", "table", "query", "row_limit", "date_column", "incremental",
+        "overlap",
+    ),
+    file=("path", "only_new", "parts", "unreadable", *formats.CSV_OPTIONS),
+    table=("table", "snapshot"),
+    saved_raw=("read", "save_raw", "overwrite_raw"),
+    tidy=("columns", "skip", "from"),
+    split=("split", "from", "overlap", "cite"),
+    embed=("embed", "from", "model"),
+    union=("union", "missing"),
+    join=("join", "by", "how", "take"),
+    python=("python", "from", "settings", "time_limit"),
+    group_by=("group_by", "from", "metrics"),
+    dedupe=("dedupe", "from", "keep"),
+    filter=("filter", "from"),
+    sql=("sql", "from"),
+    serve=(
+        "mode", "from", "check", "key", "replace_by", "remove_missing", "columns",
+        "skip", "table", "date_column", "column", "max_back", "new_columns",
+    ),
+)
 KINDS = {
     "split",
     "embed",
@@ -167,6 +195,45 @@ def title(m):
     return {"name": m["title"]} if "title" in m else {}
 
 
+def collect_step(key, s):
+    """A source whose rows come from a function ``collect`` of a file."""
+    fields(s, ENTRY_KEYS["python_source"])
+    out = dict(
+        type="collect",
+        collect=key,
+        code=string(s["python"], "python"),
+        inputs=[],
+        **title(s),
+    )
+    tables = s.get("tables")
+    if "tables" in s:
+        require(
+            isinstance(tables, list)
+            and tables
+            and all(
+                isinstance(t, str) and re.fullmatch("[a-z_][a-z_0-9]*", t)
+                for t in tables
+            )
+            and len(set(tables)) == len(tables),
+            "tables must be a list of different names",
+        )
+        tables = [str(t) for t in tables]
+    out["tables"] = tables
+    connections = s.get("connections") or []
+    require(
+        isinstance(connections, list)
+        and all(
+            isinstance(c, str) and re.fullmatch("[a-zA-Z_][a-zA-Z_0-9]*", c)
+            for c in connections
+        )
+        and len(set(connections)) == len(connections),
+        "connections must be a list of different connection names",
+    )
+    out["connections"] = [str(c) for c in connections]
+    python_settings(s, out)
+    return out
+
+
 def source(s):
     if isinstance(s, dict) and "read" in s:
         require(
@@ -193,24 +260,13 @@ def source(s):
     if isinstance(s, str):
         s = {"path": s}
     if "connection" in s:
-        fields(
-            s,
-            [
-                "connection",
-                "table",
-                "query",
-                "row_limit",
-                "date_column",
-                "incremental",
-                "overlap",
-            ],
-        )
+        fields(s, ENTRY_KEYS["database"])
         database.validate(s)
         return dict(
             type="database", **{k: v for k, v in s.items() if k != "title"}, **title(s)
         )
     if "path" in s:
-        fields(s, ["path", "only_new", "parts", "unreadable", *formats.CSV_OPTIONS])
+        fields(s, ENTRY_KEYS["file"])
         out = dict(type="file", path=string(s["path"], "path"), **title(s))
         other = re.match(r"\s*([A-Za-z][A-Za-z0-9+.-]+)://", out["path"])
         if other and other[1] != "s3":
@@ -236,7 +292,7 @@ def source(s):
             )
             out["unreadable"] = s["unreadable"]
         return out
-    fields(s, ["table", "snapshot"])
+    fields(s, ENTRY_KEYS["table"])
     filled(s.get("table"), "table")
     out = dict(type="iceberg", table=storage.name(s["table"]), **title(s))
     if "snapshot" in s:
@@ -262,11 +318,11 @@ def transform(s, editor):
     k = kinds.pop()
     args = title(s)
     if k == TIDY:
-        fields(s, ["columns", "skip", "from"])
+        fields(s, ENTRY_KEYS["tidy"])
         args["inputs"] = inputs(s["from"])
         return dict(type="tidy", **step_keys.parse_tidy(s), **args)
     if k in ("split", "embed"):
-        fields(s, [k, "from"] + (["overlap", "cite"] if k == "split" else ["model"]))
+        fields(s, ENTRY_KEYS[k])
         args["inputs"] = inputs(s["from"])
         if k == "split":
             overlap = s.get("overlap", 0)
@@ -291,11 +347,11 @@ def transform(s, editor):
             args["model"] = s["model"]
         return dict(type=k, embed=string(s[k], k), **args)
     if k == "union":
-        fields(s, ["union", "missing"])
+        fields(s, ENTRY_KEYS["union"])
         require(s.get("missing") is None, "Union missing must be null")
         return dict(type=k, inputs=inputs(s[k]), fill_missing="missing" in s, **args)
     if k == "join":
-        fields(s, ["join", "by", "how", "take"])
+        fields(s, ENTRY_KEYS["join"])
         how = s.get("how", "inner")
         require(
             how in ("inner", "left", "right", "full"),
@@ -308,8 +364,7 @@ def transform(s, editor):
         return dict(type=k, inputs=inputs(s[k]), key=key, how=how, **args)
     if k == "python":
         return python_transform(s, args)
-    extra = {"group_by": ["metrics"], "dedupe": ["keep"]}.get(k, [])
-    fields(s, [k, "from", *extra])
+    fields(s, ENTRY_KEYS[k])
     args["inputs"] = inputs(s["from"])
     if k == "group_by":
         metrics = step_keys.parse_metrics(s["metrics"])
@@ -347,9 +402,14 @@ def plain(value, name):
 
 
 def python_transform(s, args):
-    fields(s, ["python", "from", "settings", "time_limit"])
+    fields(s, ENTRY_KEYS["python"])
     args["inputs"] = inputs(s["from"])
     out = dict(type="python", code=string(s["python"], "python"), **args)
+    python_settings(s, out)
+    return out
+
+
+def python_settings(s, out):
     settings = s.get("settings")
     require(
         settings is None or isinstance(settings, dict),
@@ -364,7 +424,6 @@ def python_transform(s, args):
             "time_limit is a whole number of seconds from 1 to 86400",
         )
         out["time_limit"] = int(limit)
-    return out
 
 
 def compile_graph(raw, editor=False):
@@ -383,6 +442,7 @@ def compile_graph(raw, editor=False):
 
     rule = run_date.parse(raw["run_date"]) if "run_date" in raw else None
     again = retries.parse(raw["retry"]) if "retry" in raw else None
+    kept_back = hold.parse(raw["hold"]) if "hold" in raw else None
 
     def fresh(base):
         key = base
@@ -391,6 +451,19 @@ def compile_graph(raw, editor=False):
             i += 1
             key = f"{base}_{i}"
         return key
+
+    collected = {}  # step ID of a collect step -> the node of each of its tables
+
+    def taken_from(dep):
+        """The node a name of ``from`` stands for."""
+        if isinstance(dep, str) and dep in collected:
+            names = [n.partition(".")[2] for n in collected[dep] if n != dep]
+            require(
+                not names,
+                f"{dep} gives the tables {', '.join(names)}. Name one, such as "
+                f"from: {dep}.{(names or [''])[0]}",
+            )
+        return dep
 
     for band in BANDS:
         items = raw.get(band, {})
@@ -427,48 +500,54 @@ def compile_graph(raw, editor=False):
                         isinstance(key, str) and re.fullmatch("[a-z_][a-z_0-9]*", key),
                         "Invalid step ID",
                     )
-                    require(key not in steps, "Repeated step ID")
+                    require(key not in steps and key not in collected, "Repeated step ID")
+                    if band == "collect" and isinstance(s, dict) and "python" in s:
+                        step = collect_step(key, s)
+                        collected[key] = [
+                            f"{key}.{t}" for t in step["tables"] or []
+                        ] or [key]
+                        for node in collected[key]:
+                            output = node.partition(".")[2] or None
+                            steps[node] = dict(step, output=output)
+                            locations[node] = loc
+                        continue
                     steps[key] = (
                         source(s) if band == "collect" else transform(s, editor)
                     )
+                    if steps[key].get("inputs"):
+                        steps[key]["inputs"] = [
+                            taken_from(d) for d in steps[key]["inputs"]
+                        ]
                     locations[key] = loc
                     continue
-                fields(
-                    s,
-                    [
-                        "mode",
-                        "from",
-                        "check",
-                        "key",
-                        "replace_by",
-                        "remove_missing",
-                        "columns",
-                        "skip",
-                        "table",
-                        "date_column",
-                        "new_columns",
-                    ],
-                )
-                dep = s["from"]
+                fields(s, ENTRY_KEYS["serve"])
+                dep = taken_from(s["from"])
                 require(
                     "mode" in s,
-                    "Add mode: append, create, overwrite, upsert or replace_date",
+                    f"Add mode: one of {storage.mode_list}",
                 )
                 require(
                     s["mode"] in MODES,
                     f"Unknown mode {s['mode']}. "
-                    "Use append, create, overwrite, upsert or replace_date",
+                    f"Use one of {storage.mode_list}",
                 )
                 if "check" in s:
                     check = s["check"]
                     require(isinstance(check, dict), "Expected at least one rule")
-                    fields(check, RULES)
+                    fields(check, (*RULES, "warn_only"))
                     require(set(check).intersection(RULES), "Expected at least one rule")
                     ck = fresh("verify")
                     steps[ck] = dict(type="check", inputs=[dep], **title(check))
                     for field in RULES:
                         if field in check:
                             steps[ck][field] = check[field]
+                    if "warn_only" in check:
+                        require(
+                            type(check["warn_only"]) is bool,
+                            "warn_only must be true or false",
+                        )
+                        if check["warn_only"]:
+                            steps[ck]["warn_only"] = True
                     if "exists_in" in check:
                         require(
                             isinstance(check["exists_in"], dict),
@@ -522,6 +601,17 @@ def compile_graph(raw, editor=False):
                     )
                 else:
                     require("date_column" not in s, "date_column requires replace_date")
+                if s["mode"] == "replace_from":
+                    require("column" in s, "mode: replace_from needs column")
+                    steps[dest]["column"] = string(s["column"], "column")
+                    if "max_back" in s:
+                        replace_from.max_back(s["max_back"])
+                        steps[dest]["max_back"] = s["max_back"]
+                else:
+                    require(
+                        "column" not in s and "max_back" not in s,
+                        "column and max_back require replace_from",
+                    )
                 if s["mode"] == "upsert":
                     upsert.keys(s)
                     if "remove_missing" in s:
@@ -565,6 +655,7 @@ def compile_graph(raw, editor=False):
         "notify": raw.get("notify"),
         "run_date": rule,
         "retry": again,
+        "hold": kept_back,
     }
 
 
@@ -620,6 +711,8 @@ def encode(steps, raw):
         data["run_date"] = raw["run_date"]
     if "retry" in raw:
         data["retry"] = raw["retry"]
+    if "hold" in raw:
+        data["hold"] = raw["hold"]
     for b in BANDS:
         data[b] = CommentedMap()
     used = set()
@@ -632,6 +725,24 @@ def encode(steps, raw):
     for key, s in steps.items():
         t = s["type"]
         deps = s.get("inputs", [])
+        if t == "collect":
+            name = s["collect"]
+            if name not in data["collect"]:
+                previous = raw.get("collect", {}).get(name)
+                m = CommentedMap(heading(name, s, previous))
+                m["python"] = s.get("code", "")
+                for field in ("tables", "connections"):
+                    if s.get(field):
+                        m[field] = sequence(s[field])
+                for field in ("settings", "time_limit"):
+                    if s.get(field) not in (None, {}):
+                        m[field] = (
+                            CommentedMap(s[field])
+                            if isinstance(s[field], dict)
+                            else s[field]
+                        )
+                data["collect"][name] = m
+            continue
         band = (
             "serve"
             if t == "load"
@@ -702,8 +813,9 @@ def encode(steps, raw):
             dep = deps[0]
             parent = steps[dep]
             m.update({"from": dep, "mode": s.get("mode")})
-            if "date_column" in s:
-                m["date_column"] = s["date_column"]
+            for field in ("date_column", "column", "max_back"):
+                if field in s:
+                    m[field] = s[field]
             for field in ("key", "replace_by"):
                 if field in s:
                     m[field] = (
@@ -735,6 +847,8 @@ def encode(steps, raw):
                         m["check"][f] = (
                             yaml_value(parent[f]) if f == "search" else parent[f]
                         )
+                if parent.get("warn_only"):
+                    m["check"]["warn_only"] = True
             data["serve"][table] = m
         else:
             old = raw.get("transform", {}).get(key, {})
@@ -1000,7 +1114,8 @@ def render(text, steps, rule=KEEP):
     if rule is not KEEP:
         set_rule(new, rule)
         order = [
-            k for k in ("version", "name", "notify", "after", "run_date", "retry")
+            k
+            for k in ("version", "name", "notify", "after", "run_date", "retry", "hold")
         ]
         for k in [*(x for x in order if x in new), *BANDS]:
             new.move_to_end(k)
@@ -1010,8 +1125,14 @@ def render(text, steps, rule=KEEP):
     if same_document(raw, new):
         return text
     # What stands below a step stays below it, also when it gets a line more.
-    below = []
+    below, spaced = [], set()
     for band in BANDS:
+        # The blank line under a section stays under it when an entry is added.
+        old = raw.get(band)
+        if isinstance(old, CommentedMap) and set(new.get(band) or {}) - set(old):
+            if after := take_after(old):
+                below.append((old, after))
+                spaced.add(band)
         for name, step in (raw.get(band) or {}).items():
             now = (new.get(band) or {}).get(name)
             if isinstance(step, CommentedMap) and now is not None:
@@ -1028,7 +1149,8 @@ def render(text, steps, rule=KEEP):
         raw.move_to_end(k)
         if i and k not in prior:
             raw.yaml_set_comment_before_after_key(k, before="\n")
-        if k in BANDS:
+        # Sources stand line by line where a blank line ends their section.
+        if k in BANDS and not (k == "collect" and k in spaced):
             for j, step in enumerate(new[k]):
                 if j and step not in prior.get(k, {}):
                     raw[k].yaml_set_comment_before_after_key(step, before="\n")

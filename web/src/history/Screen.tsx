@@ -2,6 +2,7 @@
 // one above the other, and the settings of the history.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fill, lang, t } from "../core/i18n.ts";
+import { can, useMe } from "../core/can.ts";
 import { page } from "../core/session.ts";
 import { state } from "../core/store.ts";
 import { ask, post } from "./api.ts";
@@ -22,6 +23,18 @@ import type { Compared, Item, Listing, Status, Version } from "./types.ts";
 import { useAction } from "./useAction.ts";
 import { unsaved } from "./unsaved.tsx";
 
+/** The record to open at, and the first of several saves which led to it. */
+export interface Wanted {
+  record: string;
+  since?: string;
+}
+
+/** The record before the first of the saves, to compare with. */
+const beforeOf = (records: Item[], since?: string) => {
+  const at = records.findIndex((r) => r.id === since);
+  return at < 0 ? "" : records[at + 1]?.id ?? "";
+};
+
 /** The records which are not there yet: the job as it is on the disk. */
 const NOW = "now";
 
@@ -37,6 +50,15 @@ interface Shown {
 }
 
 const graphOf = (version: Version | null): Graph | null => version?.steps ? { steps: version.steps, ids: version.ids } : null;
+
+/** The comparison of a linked record, asked for beside its list. */
+let ahead: { job: string; after: string; answer: Promise<Compared> } | null = null;
+
+function compare(job: string, before: string | null, after: string | null) {
+  const early = ahead;
+  ahead = null;
+  return early && !before && early.job === job && early.after === after ? early.answer : ask<Compared>("compare", { job, before, after });
+}
 
 /** What one choice in the list shows. */
 async function load(job: string, records: Item[], selected: string, against: string, looking: boolean): Promise<Shown> {
@@ -59,9 +81,11 @@ async function load(job: string, records: Item[], selected: string, against: str
     const found = await read(selected);
     return { key, difference: null, before: null, after: graphOf(found), path: found.path, look: null, broken: !found.steps };
   }
-  const difference = await ask<Compared>("compare", { job, before: older, after: newer });
-  const was = difference.before ? await read(difference.before).catch(() => null) : null;
-  const is = newer ? await read(newer) : null;
+  const difference = await compare(job, older, newer);
+  const [was, is] = await Promise.all([
+    difference.before ? read(difference.before).catch(() => null) : null,
+    newer ? read(newer) : null,
+  ]);
   let now: Graph | null = null;
   if (!newer && !difference.unreadable) {
     const opened = await post<{ steps?: Record<string, any> }>("open", { job: state.job });
@@ -111,9 +135,9 @@ function Entry({ item, on, authors, onPick }: { item: Item; on: boolean; authors
   );
 }
 
-function View({ job, listing, selected, why, onRestore }: { job: string; listing: Listing; selected: string; why: string; onRestore: (record: Item) => void }) {
+function View({ job, listing, selected, since, why, onRestore }: { job: string; listing: Listing; selected: string; since?: string; why: string; onRestore: (record: Item) => void }) {
   const { records } = listing;
-  const [against, setAgainst] = useState("");
+  const [against, setAgainst] = useState(() => beforeOf(records, since));
   const [looking, setLooking] = useState(false);
   const [shown, setShown] = useState<Shown | null>(null);
   const [error, setError] = useState("");
@@ -187,8 +211,8 @@ function View({ job, listing, selected, why, onRestore }: { job: string; listing
             <button type="button" className="bt" aria-pressed={looking} onClick={() => setLooking(!looking)}>
               {looking ? t("histBackToChanges") : t("histLook")}
             </button>
-            {before && !looking && !against && <button type="button" className="bt" disabled={!!why} title={why} onClick={() => onRestore(before)}>{t("histRestoreBefore")}</button>}
-            <button type="button" className="bt" disabled={!!why} title={why} onClick={() => onRestore(item)}>{t("histRestoreThis")}</button>
+            {can("changes_restore") && before && !looking && !against && <button type="button" className="bt" disabled={!!why} title={why} onClick={() => onRestore(before)}>{t("histRestoreBefore")}</button>}
+            {can("changes_restore") && <button type="button" className="bt" disabled={!!why} title={why} onClick={() => onRestore(item)}>{t("histRestoreThis")}</button>}
           </div>
         )}
       </div>
@@ -233,27 +257,29 @@ function View({ job, listing, selected, why, onRestore }: { job: string; listing
 }
 
 /** The job's name in the history. A file which cannot be opened is named by its records. */
-async function jobOf(status: Status) {
+async function jobOf(status?: Status) {
   if (state.unopened) {
     const file = new URLSearchParams(location.search).get("file");
-    if (file && status.marked[file]) return status.marked[file]!;
+    if (file && status?.marked[file]) return status.marked[file]!;
   }
   if (typeof state.job === "string") return state.job;
   return (await post<{ job: string }>("progress", { job: state.job })).job;
 }
 
-/** The newest records, asked for in the pages the server gives. */
-async function listOf(job: string, limit: number) {
-  const list = await ask<Listing>("list", { job, limit: Math.min(limit, PAGE) });
-  while (list.records.length < Math.min(limit, list.total)) {
-    const more = await ask<Listing>("list", { job, limit: Math.min(limit - list.records.length, PAGE), offset: list.records.length });
+/** The newest records, or those from the wanted one on, asked for in the pages the server gives. */
+async function listOf(job: string, limit: number, wanted?: Wanted) {
+  const list = await ask<Listing>("list", { job, limit: Math.min(limit, PAGE), ...wanted });
+  const start = list.start ?? 0;
+  while (list.records.length < Math.min(limit, list.total - start)) {
+    const more = await ask<Listing>("list", { job, limit: Math.min(limit - list.records.length, PAGE), offset: start + list.records.length });
     if (!more.records.length) break;
     list.records.push(...more.records);
   }
   return list;
 }
 
-export function Screen({ onClose, onStep, onWrote }: {
+export function Screen({ wanted, onClose, onStep, onWrote }: {
+  wanted?: Wanted;
   onClose: (reload: boolean) => void;
   onStep: (key: string) => void;
   /** A job file was written: the page is read again on leaving. */
@@ -265,6 +291,9 @@ export function Screen({ onClose, onStep, onWrote }: {
   const [listing, setListing] = useState<Listing | null>(null);
   const [selected, setSelected] = useState("");
   const [limit, setLimit] = useState(LIMIT_STEP);
+  // A linked record is read with the one before it, not the list from the newest.
+  const asked = useRef(wanted);
+  const size = asked.current ? limit - LIMIT_STEP + 2 : limit;
   const [error, setError] = useState("");
   const [seen, setSeen] = useState(0);
   const [restoring, setRestoring] = useState<Item | null>(null);
@@ -272,12 +301,26 @@ export function Screen({ onClose, onStep, onWrote }: {
   const [said, setSaid] = useState("");
   const refresh = () => setSeen((n) => n + 1);
   const action = useAction(refresh);
+  useMe();
+  // Whether and where records are kept is for an administrator.
+  const settles = can("changes_settings");
 
   useEffect(() => {
     let stale = false;
     setError("");
     (async () => {
-      const found = await ask<Status>("status");
+      const asking = ask<Status>("status");
+      // A linked record does not wait for the status. Its file is open, which gives the job.
+      const early = asked.current && jobOf().then(async (id) => {
+        const { record, since } = asked.current!;
+        if (!since) {
+          ahead = { job: id, after: record, answer: ask<Compared>("compare", { job: id, before: null, after: record }) };
+          ahead.answer.catch(() => {});
+        }
+        return { id, list: await listOf(id, size, asked.current) };
+      });
+      early?.catch(() => {});
+      const found = await asking;
       if (stale) return;
       setStatus(found);
       noteStatus(found);
@@ -285,12 +328,19 @@ export function Screen({ onClose, onStep, onWrote }: {
       // A file which was never saved has no history.
       // null is the file the editor was started with.
       if (state.job && typeof state.job === "object" && state.job.fresh) return setListing({ records: [], total: 0, unrecorded: false });
-      const id = await jobOf(found);
-      const list = await listOf(id, limit);
+      let id: string, list: Listing;
+      if (early) ({ id, list } = await early);
+      else {
+        id = await jobOf(found);
+        list = await listOf(id, size);
+      }
       if (stale) return;
       setJob(id);
       setListing(list);
-      setSelected((old) => (old === NOW && list.unrecorded) || list.records.some((r) => r.id === old) ? old : list.records[0]?.id ?? "");
+      setSelected((old) => {
+        const want = old || asked.current?.record;
+        return (want === NOW && list.unrecorded) || list.records.some((r) => r.id === want) ? want! : list.records[0]?.id ?? "";
+      });
     })().catch((e) => !stale && setError(e.message));
     return () => void (stale = true);
   }, [limit, seen]);
@@ -355,12 +405,16 @@ export function Screen({ onClose, onStep, onWrote }: {
               const line = status.refused_lines[name];
               return <p key={name} className="hsWarn">{fill(t(line ? "histRefusedLine" : "histRefused"), { job: name, file, line: line ?? "" })}</p>;
             })}
-            {tab === "settings" ? (
-              <Part resetKey={seen}><Settings status={status} busy={!!action.busy} onMode={setMode} onChanged={refresh} onFiles={() => { onWrote(); refresh(); }} /></Part>
-            ) : (
+            {/* Kept, hidden, where the role no longer allows it: what was typed stays. */}
+            {tab === "settings" && (
+              <div hidden={!settles}>
+                <Part resetKey={seen}><Settings status={status} busy={!!action.busy} onMode={setMode} onChanged={refresh} onFiles={() => { onWrote(); refresh(); }} /></Part>
+              </div>
+            )}
+            {!(tab === "settings" && settles) && (
               <>
-                {status.ask && <AskFirst busy={!!action.busy} offer={status.offer} onMode={setMode} />}
-                {listing && job && listing.unrecorded && status.mode !== "off" && !status.ask && (
+                {status.ask && settles && <AskFirst busy={!!action.busy} offer={status.offer} onMode={setMode} />}
+                {listing && job && listing.unrecorded && status.mode !== "off" && !status.ask && can("changes_record") && (
                   <div className="hsCard hsRecord">
                     <b>{t("histNotRecorded")}</b>
                     <form onSubmit={(e) => { e.preventDefault(); record(); }}>
@@ -373,10 +427,10 @@ export function Screen({ onClose, onStep, onWrote }: {
                 {/* A record just made is chosen before the list has it. */}
                 {job && listing && (selected === NOW ? listing.records.length > 0 : listing.records.some((r) => r.id === selected)) && (
                   <Part key={selected} resetKey={listing}>
-                    <View job={job} listing={listing} selected={selected} why={why} onRestore={setRestoring} />
+                    <View job={job} listing={listing} selected={selected} since={selected === asked.current?.record ? asked.current.since : undefined} why={why} onRestore={setRestoring} />
                   </Part>
                 )}
-                {listing && !listing.records.length && !status.ask && (
+                {listing && !listing.records.length && !(status.ask && settles) && (
                   <div className="hsEmpty">
                     <h3>{t("histNone")}</h3>
                     {job && <Unfound items={{ [job]: status.unfound[job] }} />}
@@ -391,7 +445,7 @@ export function Screen({ onClose, onStep, onWrote }: {
       <aside aria-label={t("histRecords")}>
         <header>
           <h2>{t("histTitle")}</h2>
-          <button type="button" className="bt" aria-pressed={tab === "settings"} disabled={!status?.available} onClick={() => setTab(tab === "settings" ? "records" : "settings")}>{t("histSettings")}</button>
+          {settles && <button type="button" className="bt" aria-pressed={tab === "settings"} disabled={!status?.available} onClick={() => setTab(tab === "settings" ? "records" : "settings")}>{t("histSettings")}</button>}
           <button type="button" className="hsClose" aria-label={t("close")} title={t("close")} onClick={close}>×</button>
         </header>
         <div className="hsList">
@@ -402,23 +456,26 @@ export function Screen({ onClose, onStep, onWrote }: {
               <b>{t("histNotRecorded")}</b>
             </button>
           )}
+          {!!listing?.start && (
+            <button type="button" className="bt" onClick={() => { asked.current = undefined; setLimit(LIMIT_STEP); refresh(); }}>{t("histNewest")}</button>
+          )}
           {groups.map((group) => (
             <section key={group.title}>
               <h4>{group.title}</h4>
               <ul>
-                {group.items.map((item) => <Entry key={item.id} item={item} authors={authors} on={item.id === selected} onPick={() => { setSaid(""); setTab("records"); setSelected(item.id); }} />)}
+                {group.items.map((item) => <Entry key={item.id} item={item} authors={authors} on={item.id === selected} onPick={() => { if (asked.current) asked.current = { record: asked.current.record }; setSaid(""); setTab("records"); setSelected(item.id); }} />)}
               </ul>
             </section>
           ))}
-          {listing && listing.total > listing.records.length && (
+          {listing && listing.total > (listing.start ?? 0) + listing.records.length && (
             <div className="hsMore">
-              <p className="mu">{fill(t("histShowing"), { shown: listing.records.length, total: listing.total })}</p>
-              <button type="button" className="bt" disabled={listing.records.length < Math.min(limit, listing.total)} onClick={() => setLimit(limit + LIMIT_STEP)}>{t("histOlder")}</button>
+              {!listing.start && <p className="mu">{fill(t("histShowing"), { shown: listing.records.length, total: listing.total })}</p>}
+              <button type="button" className="bt" disabled={listing.records.length < Math.min(size, listing.total - (listing.start ?? 0))} onClick={() => setLimit(limit + LIMIT_STEP)}>{t("histOlder")}</button>
             </div>
           )}
         </div>
       </aside>
-      {restoring && job && (
+      {restoring && job && can("changes_restore") && (
         <Restore job={job} record={restoring.id} at={restoring.at} why={why} onClose={() => { setRestoring(null); refresh(); }} onDone={() => { onWrote(); }} onFinish={() => onClose(true)} onSnapshots={onStep} />
       )}
     </section>

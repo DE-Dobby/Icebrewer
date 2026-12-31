@@ -3,16 +3,19 @@
 // Its bar, note, dialog and hints are elements of its own, painted after React
 // has drawn the panel.
 import { view } from "../canvas/state";
+import { has } from "../core/can";
 import { flushSync } from "react-dom";
 import { frameCheck, frameLeft, invalidDraft } from "../core/checks";
 import { codeFiles } from "../core/code-files";
-import { duplicateRule as duplicateRuleOf } from "../core/model";
+import { notConnected } from "../core/loose";
+import { duplicateRule as duplicateRuleOf, nodesOf } from "../core/model";
 import { fill, t } from "../core/i18n";
 import { kindText } from "../core/kinds";
 import { page } from "../core/session";
 import { amendEdit, checkpoint, configuration, endTyping, on, redraw, selectStep, use, serialize, state, subscribe } from "../core/store";
 import { composing, num, parseData } from "../core/values";
-import type { Step } from "../core/types";
+import type { Edge, Step } from "../core/types";
+import { edge } from "../core/graph";
 import { guard, shut } from "./menu";
 import { stepDefs } from "./registry";
 
@@ -53,11 +56,14 @@ const alive = (s: Frame) => {
 };
 const changed = (s: Frame) => alive(s) && comparable(frameState(s.key)) !== comparable(s.before);
 
+/** The code file of a card. A collect step has one node in the job file for each table. */
+const codeOf = (key: string) => (serialize()[nodesOf(key, state.N[key])[0]] as { code?: string } | undefined)?.code;
+
 function start(): Frame {
   // Only the panel opened by adding a step is new. Reopening it is not.
   const key = state.sel!, node = state.N[key], check = frameCheck(key), isNew = added.delete(node);
   // Reopened unfinished: what is missing shows at once.
-  const code = (serialize()[key] as { code?: string } | undefined)?.code;
+  const code = codeOf(key);
   return { key, node, isNew, takeBackCode: code ? codeFiles.hold(code) : undefined, before: frameState(key), ran: ranOf(node), run: lastRun(), attempted: tried, shown: new Set(isNew ? [] : check.missing.map((f) => f.at)) };
 }
 
@@ -68,8 +74,9 @@ function restore(s: Frame) {
   if (s.isNew) {
     const parent = s.before.inputs[0];
     // What it was put before reads its input again, as when it is deleted.
-    state.E = state.E.flatMap((e): [string, string][] =>
-      e[1] === key ? [] : e[0] !== key ? [e] : state.N[parent] && !state.E.some(([a, b]) => a === parent && b === e[1]) ? [[parent, e[1]]] : []);
+    state.E = state.E.flatMap((e): Edge[] =>
+      e[1] === key ? [] : e[0] !== key ? [e] : state.N[parent] && !state.E.some(([a, b]) => a === parent && b === e[1])
+        ? [edge(parent, e[1], state.E.find((x) => x[0] === parent && x[1] === key)?.[2])] : []);
     delete state.N[key];
     delete state.S[key];
     if (state.sel === key) state.sel = state.N[parent] ? parent : null;
@@ -80,7 +87,7 @@ function restore(s: Frame) {
     for (const name of Object.keys(node)) delete node[name];
     Object.assign(node, parseData(JSON.stringify(s.before.node)), ran);
     if (JSON.stringify(now.inputs) !== JSON.stringify(s.before.inputs))
-      state.E = [...state.E.filter((e) => e[1] !== key), ...s.before.inputs.filter((k: string) => state.N[k]).map((k: string) => [k, key] as [string, string])];
+      state.E = [...state.E.filter((e) => e[1] !== key), ...s.before.inputs.filter((k: string) => state.N[k]).map((k: string) => edge(k, key, state.E.find((e) => e[0] === k && e[1] === key)?.[2]))];
   }
   // Last: the counts put back above are those of the code as it ran.
   s.takeBackCode?.();
@@ -111,7 +118,7 @@ function noteLater() {
 function note(s: Frame) {
   applied.hidden = false;
   noteLater();
-  const code = (serialize()[s.key] as { code?: string } | undefined)?.code;
+  const code = codeOf(s.key);
   const left = code ? codeFiles.typed(code) : "";
   applied.querySelector("button")!.onclick = () => {
     applied.hidden = true;
@@ -185,7 +192,7 @@ export function frameGuard(proceed: () => void, needs?: () => boolean) {
 function sync() {
   const panel = ins();
   if (!panel) return;
-  if (state.liveRun || reopening) {
+  if (state.liveRun || reopening || !has("jobs.edit")) {
     panel.classList.remove("framed");
     $("stepBar")?.remove();
     return;
@@ -354,8 +361,9 @@ function paint() {
   }
   // A step which is only looked at has nothing to finish or to take back.
   const node = state.N[state.sel];
+  // One on its way onto a line is finished by the button which puts it there.
   // Typed code is not part of the step, and Cancel takes it back too.
-  const code = (serialize()[state.sel] as { code?: string }).code;
+  const code = codeOf(state.sel!);
   // Once there it stays, so that it does not go from under the pointer when a value is put back.
   frame.barred ||= !!(need || frame.isNew || node.insert || node.placing || changed(frame) ||
     (code && codeFiles.unsaved(code)) || stepDefs[node.t]?.proposes?.(node));
@@ -368,7 +376,7 @@ function showMissing(attempted = true) {
   if (attempted) frame.attempted = true;
   paint();
   const check = frameCheck(state.sel!), target = check.missing[0] || check.bad;
-  const element = target && (ins().querySelector<HTMLElement>(target.at) || ins().querySelector<HTMLElement>("[data-c],[data-rule],#parentStep"));
+  const element = target && (ins().querySelector<HTMLElement>(target.at) || ins().querySelector<HTMLElement>("#newSchema,[data-c],[data-rule],#parentStep"));
   if (!element) return;
   const details = element.closest("details");
   if (details) details.open = true;
@@ -378,6 +386,8 @@ function showMissing(attempted = true) {
 
 /** Set by the insertion on a line. */
 export const insertion = { finish: async (_key: string) => {} };
+/** The button which puts a step on its line finishes it, too. */
+export const finishStep = () => finish();
 async function finish() {
   const s = frame;
   if (!s || state.busy || state.liveRun) return;
@@ -579,7 +589,8 @@ export function startFrame() {
     const reopens = !state.busy && ["open", "run", "save"].includes(op);
     let blocked = false;
     if (!state.busy && ["run", "save"].includes(op)) {
-      blocked = Object.keys(state.N).some((k) => state.N[k].insert || frameCheck(k).count || duplicateRuleOf(state.N[k]) >= 0);
+      blocked = Object.keys(state.N).some((k) => state.N[k].insert || frameCheck(k).count || duplicateRuleOf(state.N[k]) >= 0) ||
+        notConnected(state, state.baseline).length > 0;
       if (!blocked) frame = null;
     }
     if (reopens && !blocked) { frame = null; reopening = true; applied.hidden = true; }

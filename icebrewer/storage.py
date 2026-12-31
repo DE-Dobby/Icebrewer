@@ -20,6 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from pyiceberg.catalog.rest import RestCatalog
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.expressions import visitors
+from pyiceberg.table.update import AddSnapshotUpdate, RemoveSnapshotsUpdate
 from pyiceberg.exceptions import ValidationError as MetadataError
 from pyiceberg.exceptions import (
     AuthorizationExpiredError,
@@ -49,6 +50,7 @@ from pyiceberg.types import IntegerType
 from pyiceberg.utils.config import Config
 
 from . import (
+    care_keep,
     care_trim,
     connections,
     files,
@@ -56,7 +58,10 @@ from . import (
     memory,
     new_columns,
     replace_day,
+    replace_from,
+    run_date,
     table_step,
+    together,
     turns,
     unread,
     upsert,
@@ -260,6 +265,14 @@ for _class in (SqlCatalog, RestCatalog):
 
 _create_lock = RLock()
 
+MODES = ("append", "create", "overwrite", "upsert", "replace_date", "replace_from")
+mode_list = ", ".join(MODES)  # As a refusal says them.
+# A table filled round by round would collect a file list for each round.
+MERGED = {
+    "commit.manifest-merge.enabled": "true",
+    "commit.manifest.min-count-to-merge": "20",
+}
+
 
 def name(value):
     if not isinstance(value, str) or not re.fullmatch(
@@ -357,6 +370,101 @@ def check_warehouse(table):
         )
 
 
+# How many snapshots a table which a collect step fills keeps. Its position
+# says what was read, so nothing reads the older ones.
+KEEP_SNAPSHOTS = 300
+
+
+PARTLY = (
+    "This run is already saved in some tables of the collect step and not in "
+    "{tables}. Nothing was saved. Run again with a new run ID"
+)
+
+
+def collected(summary):
+    """Whether a collect step wrote this snapshot."""
+    mode = summary.get("load-mode") if summary else None
+    return bool(mode) and (mode.startswith("collect_") or mode == "replace_from")
+
+
+STEP = "icebrewer.collect.step."
+
+
+def _by_step(summary):
+    """``{step: {field: value}}``, as tables which several steps fill hold it."""
+    found = {}
+    for name, value in summary.additional_properties.items() if summary else ():
+        if name.startswith(STEP):
+            step, _, field = name[len(STEP) :].rpartition(".")
+            found.setdefault(step, {})[field] = value
+    return found
+
+
+def collect_state(table, snapshot=None):
+    """What the last collect stored in the table: ``{}`` where no row was ever
+    saved, ``None`` where something else changed the rows since. ``tables``
+    lists what that commit saved together, ``steps`` the position of each step
+    where several fill them. ``snapshot`` asks for what an older one held."""
+    snapshot = snapshot or table.current_snapshot()
+    merged = False
+    while snapshot:
+        summary = snapshot.summary
+        found = {
+            name: summary.get("icebrewer.collect." + name) if summary else None
+            for name in (
+                "position", "label", "more", "source", "batch", "tables", "number",
+                "step", "code", "feeds", "gap",
+            )
+        }
+        # A merge of table care carries these over, and answers itself: its
+        # parent may be expired. Its run ID and load mode are not of a collect.
+        found["steps"] = _by_step(summary) or None
+        carried = any(v is not None for v in found.values())
+        if collected(summary):
+            found.update({k: summary.get(k) for k in ("run-id", "load-mode")})
+        if collected(summary) or (carried and summary.get("load-mode") == "compact"):
+            return {k: v for k, v in found.items() if v is not None}
+        # Merging files changes no row.
+        if not summary or not (
+            summary.get("load-mode") == "compact"
+            or summary.operation.value == "replace"
+        ):
+            return None
+        merged = True
+        parent = snapshot.parent_snapshot_id
+        snapshot = None if parent is None else table.snapshot_by_id(parent)
+    return None if merged else {}
+
+
+def old_snapshots(table, updates):
+    """Remove the snapshots beyond the newest ones in the same commit."""
+    added = [u.snapshot for u in updates if isinstance(u, AddSnapshotUpdate)]
+    if not added or not collected(added[-1].summary):
+        return ()
+    everything = sorted(
+        [*table.metadata.snapshots, *added],
+        key=lambda s: (s.sequence_number or 0, s.timestamp_ms),
+        reverse=True,
+    )
+    # A catalog may drop a ref with its snapshot without a word, so keep each
+    # snapshot which a ref names. Main moves to the new one.
+    named = {r.snapshot_id for n, r in table.refs().items() if n != "main"}
+    keep = {s.snapshot_id for s in everything[:KEEP_SNAPSHOTS]} | named
+    gone = [s.snapshot_id for s in table.metadata.snapshots if s.snapshot_id not in keep]
+    if not gone:
+        return ()
+    # History calls a snapshot by its number, which stays.
+    number = care_keep.numbers(table, published(table))
+    kept = {str(i): n for i, n in number.items() if i not in set(gone)}
+    return (
+        SetPropertiesUpdate(
+            updates={care_keep.NUMBERS: json.dumps(kept, separators=(",", ":"))}
+        ),
+        *files.delivered_updates(table, set(gone)),
+        RemoveSnapshotsUpdate(snapshot_ids=gone),
+    )
+
+
 def commit_main(table, snapshot, updates=(), branch=None):
     check_warehouse(table)
     main = table.refs().get("main")
@@ -392,6 +500,11 @@ def commit_main(table, snapshot, updates=(), branch=None):
     if not isinstance(table.catalog, SqlCatalog):
         updates += rest_guard(table, snapshot, requirements)
     updates = tuple(updates) + care_trim.updates(table, updates)
+    updates += old_snapshots(table, updates)
+    group = together.recording()
+    if group is not None:
+        group.append((table, tuple(requirements), updates))
+        return
     try:
         after = table.catalog.commit_table(
             table, requirements=tuple(requirements), updates=updates
@@ -708,8 +821,15 @@ def _load(cat, step, data, run_id, sources, check, defer, report, landed):
             f"Table {target} has no columns. Include at least one named field"
         )
     mode = step["mode"]
-    if mode not in ("append", "create", "overwrite", "upsert", "replace_date"):
-        raise ValueError("Expected create, append, overwrite, upsert or replace_date")
+    if step.get("_collect", {}).get("replace_all"):
+        # Read again from the start: what was appended is replaced, not doubled.
+        mode = "overwrite"
+    if mode not in MODES:
+        raise ValueError(f"Expected one of {mode_list}")
+    collect = step.get("_collect")
+    together_step = step.get("_together")
+    if mode == "replace_from" and collect is None:
+        raise ValueError("replace_from needs a Python collect step. Use upsert")
     report = report if report is not None else {}
     selection = step.get("_selection")
     exists = cat.table_exists(target)
@@ -739,10 +859,69 @@ def _load(cat, step, data, run_id, sources, check, defer, report, landed):
                     deleted=0,
                     status="already_loaded",
                 )
-            return table.scan().to_arrow()
+            # Reading a large table back says nothing about a round.
+            return data if collect else table.scan().to_arrow()
         check_warehouse(table)
+        # Loads which follow what they have loaded cannot add it twice, and
+        # leaving one out would lose the rows which are new since.
+        guard = step.get("_date_guard")
+        if (
+            guard
+            and mode == "append"
+            and not (collect or selection or mark)
+            and (bound := run_date.current())
+        ):
+            day = bound.date.isoformat()
+            found = guard.holds(table, step.get("_job"), day, run_id)
+            if found != "no":
+                # Who would get the date twice from a run for that date: the
+                # tables which hold it, and those which this run fills.
+                twice = [target] if found == "held" else []
+                for other in step.get("_appends", ()):
+                    if other != target and (
+                        not cat.table_exists(other)
+                        or guard.holds(
+                            cat.load_table(other), step.get("_job"), day, run_id
+                        )
+                        != "unknown"
+                    ):
+                        twice.append(other)
+                said = dict(
+                    table=target,
+                    date=day,
+                    day=day,
+                    job=guard.name,
+                    twice=", ".join(twice),
+                )
+                if found == "unknown":
+                    key = "dayUnsureTwice" if twice else "dayUnsure"
+                    if guard.say:
+                        guard.say(key, said)
+                    sentence = (
+                        strings("en")["dayUnsureTwice"]
+                        if twice
+                        else strings("en")["dayUnsure"]
+                    )
+                    raise ValueError(sentence.format(**said))
+                if guard.say:
+                    guard.say("dayThere", said)
+                del said["day"]
+                report["status"] = "already_loaded"
+                report.setdefault("notes", []).append(dict(kind="dayThere", **said))
+                return table.scan().to_arrow()
         if mode == "create" and table.current_snapshot():
             raise ValueError("Table already exists")
+    if collect and run_id is not None and "seen" in collect:
+        from .collect import held_by
+
+        # What the code was given no longer stands: its rows would be added
+        # twice, or would replace what was saved since. The commit is guarded
+        # from the table which is read here.
+        if held_by(collect_state(table) if exists else {}) != collect["seen"]:
+            raise ValueError(
+                f"Publication conflict: {target} was changed while its rows "
+                "were collected"
+            )
     data = memory.without_column_ids(data)
     # The columns as the table will have them. Without new_columns: add, and
     # unless a raw table keeps what the header of a later file names, as it has.
@@ -795,10 +974,48 @@ def _load(cat, step, data, run_id, sources, check, defer, report, landed):
         if run_id is not None:
             replace_day.check_rows(step, data)
     plan = None
+    value = collect.get("replace_from") if collect else None
+    if mode == "replace_from":
+        if step["column"] not in data.column_names:
+            raise ValueError(
+                f"replace_from column {step['column']} does not reach the table"
+            )
+        if value is None:
+            if len(data):
+                raise ValueError(replace_from.NEEDS.format(table=target))
+        else:
+            replace_from.check_rows(target, step["column"], value, data)
     if mode in ("overwrite", "replace_date") and exists:
         unread.check_replaced(step, table, data)
+    if collect and collect.get("replace_all") and step["mode"] == "upsert":
+        # Replacing writes what is there. One row for a key, as a merge asks.
+        try:
+            upsert.index(data, upsert.keys(step), "incoming")
+        except ValueError as exc:
+            raise ValueError(
+                f"{target}: from-start cannot build it, because the source gives "
+                "several rows for one key and which is the newest is not known here. "
+                "Run with --new-tables from-now, or give one row for each key in "
+                "collect()"
+            ) from exc
+        # The run says of an upsert how many rows it put in and took out.
+        summary = exists and table.current_snapshot()
+        held_before = int(summary.summary.get("total-records") or 0) if summary else 0
+        report.update(
+            inserted=len(data), updated=0, unchanged=0, deleted=held_before
+        )
     if mode == "upsert":
-        plan = upsert.plan(planned, step, data)
+        if collect:
+            if step.get("replace_by") or step.get("remove_missing"):
+                raise ValueError(
+                    "A collect step gives a part of the data, so upsert cannot "
+                    "use replace_by or remove_missing here"
+                )
+            plan = upsert.plan(
+                planned, step, data, tasks=upsert.candidates(planned, step, data)
+            )
+        else:
+            plan = upsert.plan(planned, step, data)
         report.update(plan.counts)
         if plan.documents:
             report["documents"] = plan.documents
@@ -812,8 +1029,9 @@ def _load(cat, step, data, run_id, sources, check, defer, report, landed):
             "reads but cannot write. Load into a new table"
         )
     if plan and run_id is None:
-        check(plan.full, True)
-        return plan.full
+        # The rows of a collect step: nothing reads the whole table for them.
+        check(data if collect else plan.full, True)
+        return data if collect else plan.full
     if exists and mode != "upsert":
         with raw_columns(step):
             upsert.check_types(
@@ -827,6 +1045,12 @@ def _load(cat, step, data, run_id, sources, check, defer, report, landed):
             )
     options = step.get("table_options", {})
     if run_id is None:
+        if mode == "replace_from" and exists and value is not None:
+            # A preview says what a run would remove.
+            found = table.current_snapshot() and replace_from.plan(
+                planned, step, data, value, collect.get("from_start", False)
+            )
+            report["replaced"] = replace_from.account(step, data, value, found)
         if not exists:
             cat._convert_schema_if_needed(data.schema)
             if options:
@@ -834,9 +1058,18 @@ def _load(cat, step, data, run_id, sources, check, defer, report, landed):
         check(data, True)
         return data
     creation = None
+    # To replace a table or a day with no row removes rows. Only a load which
+    # adds has nothing to do with an empty result.
+    adds = mode in ("append", "upsert", "replace_from")
+    idle = collect is not None and not collect.get("moved") and not len(data) and adds
+    if idle and not together_step and not exists:
+        report["status"] = "unchanged"
+        return data
     if not exists:
         folder = cat.lock_folder if isinstance(cat, LocalCatalog) else None
         properties = {"icebrewer.raw": step["_owner"]} if "_owner" in step else {}
+        if collect:
+            properties.update(MERGED)
         schema, extra = data.schema, {}
         if options:
             schema, spec, order, more = table_step.layout(options, data.schema)
@@ -848,7 +1081,20 @@ def _load(cat, step, data, run_id, sources, check, defer, report, landed):
                 raise ValueError("Publication conflict: table created during staging")
             # Staging needs the namespace. The table appears only at commit.
             make_namespace(cat, target.split(".")[0])
-            table, creation = new_table(cat, target, schema, properties, extra)
+            if together_step:
+                # Tables saved together are made first, empty, and filled by the
+                # one commit. A server may refuse to create inside that. A table
+                # without a snapshot holds nothing, so a stop between is safe.
+                try:
+                    table = cat.create_table(
+                        target, schema, properties=properties, **extra
+                    )
+                except TableAlreadyExistsError as exc:
+                    raise ValueError(
+                        "Publication conflict: table created during staging"
+                    ) from exc
+            else:
+                table, creation = new_table(cat, target, schema, properties, extra)
     memory.check()
     memory.track_outputs(table, target)
     base = table.current_snapshot()
@@ -862,6 +1108,21 @@ def _load(cat, step, data, run_id, sources, check, defer, report, landed):
     replaced = None
     if mode == "replace_date" and base:
         replaced = replace_day.plan(planned, step, data)
+    if mode == "replace_from":
+        if base and value is not None:
+            replaced = replace_from.plan(
+                planned, step, data, value, collect.get("from_start", False)
+            )
+        report["replaced"] = replace_from.account(step, data, value, replaced)
+    if collect:
+        written_rows = len(plan.write) if plan else len(data)
+        idle = adds and not collect.get("moved") and not written_rows
+        idle = idle and not (plan and plan.remove) and not (replaced and replaced.remove)
+        if idle and not together_step:
+            report["status"] = "unchanged"
+            return data
+        if idle:
+            report["idle"] = True
     if mode == "replace_date":
         removed = replaced.counts["deleted"] if replaced else 0
         report["day"] = dict(
@@ -888,8 +1149,12 @@ def _load(cat, step, data, run_id, sources, check, defer, report, landed):
             report.setdefault("notes", []).append(
                 dict(kind=kind, columns=names, table=target)
             )
+    if collect and any(table.properties.get(k) != v for k, v in MERGED.items()):
+        tx.set_properties(MERGED)
     props = {
-        "load-mode": mode,
+        "load-mode": "collect_" + mode
+        if collect and mode != "replace_from"
+        else mode,
         "run-id": run_id,
         "source-snapshots": json.dumps(sources),
     }
@@ -914,6 +1179,8 @@ def _load(cat, step, data, run_id, sources, check, defer, report, landed):
     props.update({"icebrewer." + k: str(v) for k, v in counts.items()})
     if added:
         props["icebrewer.new-columns"] = json.dumps(added)
+    if collect:
+        props.update(collect.get("properties", {}))
     hashes = step.get("_hashes")
     if hashes:
         props[files.CONTENT] = ",".join(sorted(hashes))
@@ -925,13 +1192,16 @@ def _load(cat, step, data, run_id, sources, check, defer, report, landed):
         props["icebrewer.raw"] = step["_owner"]
     if "_day" in step:
         props["icebrewer.run-date"] = step["_day"]
+    elif mode == "append" and (bound := run_date.current()):
+        # What the guard against a second append of a date reads.
+        props["icebrewer.run-date"] = bound.date.isoformat()
     if "_columns" in step:
         props["icebrewer.raw-columns"] = step["_columns"]
     # REST needs a destination for the two guards. On the first empty
     # upsert, publish a checked empty snapshot carrying the run receipt.
     # A run which changes no row writes no snapshot, unless a mark has to be
     # written which the table does not have yet.
-    unchanged = (
+    unchanged = not collect and (
         not plan.remove and not len(plan.write)
         if plan
         else bool(mark) and base is not None and not len(data)
@@ -983,8 +1253,13 @@ def _load(cat, step, data, run_id, sources, check, defer, report, landed):
         )
     elif base:
         ManageSnapshots(tx).create_branch(base.snapshot_id, branch).commit()
-        if plan or replaced:
-            (plan or replaced).stage(planned, tx, branch, props)
+        if mode == "replace_from" and replaced:
+            replaced.stage(planned, tx, branch, props, table_step.arrange)
+        elif plan:
+            plan.rewrite = bool(collect)
+            plan.stage(planned, tx, branch, props)
+        elif replaced:
+            replaced.stage(planned, tx, branch, props)
         else:
             writer = tx.overwrite if mode == "overwrite" else tx.append
             writer(
@@ -1004,15 +1279,34 @@ def _load(cat, step, data, run_id, sources, check, defer, report, landed):
     staged = (
         metadata.current_snapshot_id if creation else metadata.refs[branch].snapshot_id
     )
-    memory.check(extra_bytes=(plan.full if plan else data).nbytes)
-    result = DataScan(
-        table_metadata=metadata, io=table.io, snapshot_id=staged
-    ).to_arrow()
-    if plan and len(result) != len(plan.full):
+    if collect:
+        # No read back: the summary counts the rows, the written files are
+        # checked below, and the checks look at the rows of this round.
+        expected = 0 if base is None or mode == "overwrite" else stored_rows(base)
+        if expected is None:
+            expected = table.scan().count()
+        if plan:
+            expected += plan.counts["inserted"]
+        else:
+            expected += len(data) - (replaced.counts["deleted"] if replaced else 0)
+        found = stored_rows(metadata.snapshot_by_id(staged))
+        if found != expected:
+            raise ValueError(f"Staged load has {found} rows, expected {expected}")
+        report["table_rows"] = expected
+        if "replaced" in report:
+            report["replaced"]["table_rows"] = expected
+        result = data
+        step["_stays"] = staying(table, step, data, base, value)
+    else:
+        memory.check(extra_bytes=(plan.full if plan else data).nbytes)
+        result = DataScan(
+            table_metadata=metadata, io=table.io, snapshot_id=staged
+        ).to_arrow()
+    if plan and not collect and len(result) != len(plan.full):
         raise ValueError(
             f"Staged upsert has {len(result)} rows, expected {len(plan.full)}"
         )
-    if replaced and held is not None:
+    if replaced and held is not None and not collect:
         expected = held - replaced.counts["deleted"] + len(data)
         if len(result) != expected:
             raise ValueError(
@@ -1034,6 +1328,37 @@ def _load(cat, step, data, run_id, sources, check, defer, report, landed):
     else:
         defer(commit)
     return result
+
+
+def staying(table, step, data, base, value):
+    """For ``unique``: a reader of some columns of the rows which this load
+    leaves as they are. Only those columns are read."""
+
+    def read(columns):
+        mode = step["mode"]
+        if base is None or mode == "overwrite":
+            return None
+        also = []
+        if mode == "upsert":
+            also = upsert.keys(step)
+        elif mode == "replace_from" and value is not None:
+            also = [step["column"]]
+        rows = table.scan(
+            selected_fields=tuple(dict.fromkeys([*columns, *also]))
+        ).to_arrow()
+        memory.check()
+        if mode == "replace_from" and value is not None:
+            found = rows[step["column"]]
+            limit = replace_from.scalar(value, found.type, step["column"])
+            rows = rows.filter(
+                pc.fill_null(pc.less(found, limit), True)
+            )
+        elif mode == "upsert" and len(data):
+            incoming = data.select(also).cast(rows.select(also).schema)
+            rows = rows.join(incoming, keys=list(also), join_type="left anti")
+        return rows.select(columns)
+
+    return read
 
 
 def check_files(table, metadata, staged):

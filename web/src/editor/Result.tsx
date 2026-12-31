@@ -2,9 +2,13 @@
 import { finishInsert } from "../core/insert";
 import { Empty, figure } from "../core/figure";
 import { useEffect, useState, type ComponentType } from "react";
+import { ExportBar } from "../ui/ExportBar";
+import { GoBack } from "./GoBack";
 import { drawnSignature } from "../canvas/state";
 import { ruleLabel } from "../core/checks";
-import { fill, t } from "../core/i18n";
+import { fill, lang, t } from "../core/i18n";
+import { has } from "../core/can";
+import { loadsFrom } from "../core/fold";
 import { numRows, phaseLabel, rowLabel, stepRows } from "../core/outcome";
 import { canResume, rowValues } from "../core/outcome";
 import { request, readData, repeatedKey } from "../core/server";
@@ -16,6 +20,7 @@ import { cellText, num } from "../core/values";
 import type { Step } from "../core/types";
 import { ChainOf, compact, Details, detailed } from "./details";
 import { repair } from "./RunViews";
+import { hasRows } from "./StepRows";
 import { RunRows, runRowsKey } from "../steps/source/RunRows";
 
 /** What the panels draw inside this tab, when they are there. */
@@ -82,7 +87,7 @@ const readDataOf = async (route: string, body: unknown) => readData(await reques
 export function DupAdd({ step, columns }: { step: string; columns: string[] }) {
   let i = state.E.findIndex((e) => e[1] === step);
   while (i >= 0 && state.N[state.E[i][0]]?.t === "chk") i = state.E.findIndex((e) => e[1] === state.E[i][0]);
-  if (i < 0) return null;
+  if (i < 0 || !has("jobs.edit")) return null;
   return (
     <>
       {" "}
@@ -103,46 +108,7 @@ export function DupAdd({ step, columns }: { step: string; columns: string[] }) {
 const snapTime = (ms: number) =>
   new Date(ms).toLocaleString(document.documentElement.lang, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 const modeWords = (mode: string) =>
-  ({ append: t("append"), create: t("create"), overwrite: t("overwrite"), upsert: t("upsert"), replace_date: t("rdReplace"), compact: t("careCompacted") } as Record<string, string>)[mode];
-
-function ExportBar({ table, snapshot, raw }: { table: string; snapshot: string; raw: boolean }) {
-  const [said, setSaid] = useState("");
-  const [busy, setBusy] = useState(false);
-  const download = async (format: string) => {
-    setBusy(true);
-    setSaid(t("exportBusy"));
-    try {
-      const response = await request("export", { table, snapshot, format });
-      // An error may come with a good status: it is no file to save.
-      if (!response.ok || response.headers.get("Content-Type") !== "application/octet-stream")
-        throw Error((await readData(response)).error || t("actionError"));
-      const name = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(response.headers.get("Content-Disposition") || "")?.[1];
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(await response.blob());
-      link.download = name ? decodeURIComponent(name) : `${table}.${format === "excel" ? "xlsx" : format}`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-      setSaid("");
-    } catch (e: any) {
-      setSaid(e.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="exportBar">
-      <select id="exportFormat" aria-label={t("exportFormat")}>
-        <option value="csv">{t("formatCsv")}</option>
-        <option value="excel">{t("formatExcel")}</option>
-        <option value="parquet">{t("formatParquet")}</option>
-      </select>
-      <button className="bt" id="exportTable" disabled={busy} onClick={() => download((document.getElementById("exportFormat") as HTMLSelectElement).value)}>
-        {t(raw ? "exportRaw" : "exportButton")}
-      </button>
-      <span role="status" className="error">{said}</span>
-    </div>
-  );
-}
+  ({ append: t("append"), create: t("create"), overwrite: t("overwrite"), upsert: t("upsert"), replace_date: t("rdReplace"), replace_from: t("tbFrom"), compact: t("careCompacted") } as Record<string, string>)[mode];
 
 function Snapshots({ step, n }: { step: string; n: Step }) {
   const p = state.pick ?? n.cur!, x = n.sn![p];
@@ -173,10 +139,8 @@ function Snapshots({ step, n }: { step: string; n: Step }) {
             <>{p === n.cur ? <>{t("current")}{time} {t("at")}</> : <>{time} {t("selected")}</>}{num(x.rows)}{x.rows === 1 ? t("rowEnd") : t("rowsEnd")}</>
           )}
         </span>
-        {p === n.cur ? null : (
-          <button className="bt" id="rb" onClick={() => action("rollback", { key: step, table: n.c[0][1], snapshot: x.id })}>
-            {t("move")}{p < n.cur! ? t("rollback") : t("forward")}
-          </button>
+        {p === n.cur || !has("tables.maintain") ? null : (
+          <GoBack step={step} table={n.c[0][1]} snapshot={x.id}>{t("move")}{p < n.cur! ? t("rollback") : t("forward")}</GoBack>
         )}
       </div>
     </>
@@ -216,14 +180,43 @@ export function FailNote({ step, n }: { step: string; n: Step }) {
       {n.t === "chk" ? (
         <p>
           {duplicate ? <DupAdd step={step} columns={duplicate.columns} /> : null}{" "}
-          <button type="button" className="bt" id="changeCheck" onClick={() => repair.step(step)}>{t("failChange")}</button>
+          {has("jobs.edit") ? <button type="button" className="bt" id="changeCheck" onClick={() => repair.step(step)}>{t("failChange")}</button> : null}
         </p>
       ) : null}
     </div>
   );
 }
 
-export function Result({ step, n, pieces }: { step: string; n: Step; pieces?: React.ReactNode }) {
+/** What the latest run read, and what each table which is saved from it holds now. */
+function CollectRun({ step, n }: { step: string; n: Step }) {
+  const record = n.record as any;
+  const tables = loadsFrom(state.N, state.E, step);
+  const label = record.rounds?.at(-1)?.label;
+  return (
+    <>
+      <div className="resChips">
+        {label ? <span className="chip">{fill(t("colThisRun"), { label })}</span> : null}
+        {tables.length > 1 && record.status === "done" ? <span className="chip g">{t("colSaved")}</span> : null}
+      </div>
+      <p><b>{t("lastRun")}</b></p>
+      <ul className="colRun">
+        <li><span>{n.n}</span><b>{numRows(stepRows(record))}</b></li>
+        {tables.map((key) => {
+          const load = state.N[key], saved = load.record as any;
+          return (
+            <li key={key}>
+              <span>{load.n}</span>
+              <b>{stepRows(saved) == null ? "" : numRows(stepRows(saved))}</b>
+              {saved?.added > 0 ? <small>{fill(t("colAdded"), { rows: numRows(saved.added) })}</small> : null}
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+}
+
+export function Result({ step, n, pieces, sampled }: { step: string; n: Step; pieces?: React.ReactNode; sampled?: boolean }) {
   const load = n.t === "load", status = state.S[step];
   const changed = n.t === "db" && !!n.incremental;
   // The step of which every row was asked for, where some failed its check.
@@ -233,7 +226,7 @@ export function Result({ step, n, pieces }: { step: string; n: Step; pieces?: Re
   else if (status === "already" && !(load && n.sn)) body = <p>{t("stepAlreadyDone")}</p>;
   // A step stopped in the middle has no rows to show, and says why.
   else if (n.record?.stopped && !n.v && !n.sn) body = <p className="mu">{t("runStoppedStep")}</p>;
-  else if (!n.v && !n.sn && !n.error && stepRows(n.record) == null && !(n.t == "split") && !changed) body = <p className="mu">{t("empty")}</p>;
+  else if (!sampled && !n.v && !n.sn && !n.error && stepRows(n.record) == null && !(n.t == "split") && !changed) body = hasRows(n.t) ? null : <p className="mu">{t("empty")}</p>;
   else if (n.sn) body = <Snapshots step={step} n={n} />;
   const rawCopy = !!n.raw && n.raw === n.record?.raw && n.record.snapshot != null;
   const selected = n.sn?.[state.pick ?? n.cur!];
@@ -245,6 +238,7 @@ export function Result({ step, n, pieces }: { step: string; n: Step; pieces?: Re
   const failing: any[] | undefined = broken.length ? (n.record as any)?.preview_failed : undefined;
   const all = !failing || allOf === step;
   const rows = all ? n.v : failing!.map(rowValues);
+  if (n.t === "collect" && stepRows(n.record) != null && !n.error) return <CollectRun step={step} n={n} />;
   return (
     <>
       {changed ? <RunRows key={runRowsKey(step)} step={step} n={n} /> : null}
@@ -270,7 +264,8 @@ export function Result({ step, n, pieces }: { step: string; n: Step; pieces?: Re
       {/* The rows come first. What is said of them follows. */}
       {body}
       {selected && !showSample ? <SnapshotRows key={selected.id} table={n.c[0][1]} snapshot={selected.id} asked={picks} /> : null}
-      {n.v && showSample && n.t != "split" ? (
+      {/* Rows which were calculated for these settings stand above, whole. */}
+      {n.v && showSample && n.t != "split" && !sampled ? (
         <div className="sc">
           <table>
             <tbody>

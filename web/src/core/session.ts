@@ -1,6 +1,9 @@
 // The job's file, its draft and what is asked of the server: open, save, run,
 // preview, rollback, the progress of a run, and leaving. A port of index.html's
 // action() and what stands around it; the order of the steps is kept.
+import { took } from "./took.ts";
+import { has, onMe } from "./can.ts";
+import { foldSteps } from "./fold.ts";
 import { waitText } from "../ui/range.ts";
 import { fill, t } from "./i18n.ts";
 import { num } from "./values.ts";
@@ -9,7 +12,7 @@ import { askPython, type Asked } from "./python-ask.ts";
 import { changing, editorRead, readData, repeatedKey, request, seeking, silent, stepStale } from "./server.ts";
 import { opens,
   emit,
-  configuration, dirty, graphKey, history, on, redraw, replaceGraph, resetHistory, selectStep, use, serialize, state,
+  configuration, dirty, graphKey, renameCode, history, on, redraw, replaceGraph, resetHistory, selectStep, use, serialize, state,
 } from "./store.ts";
 import {
   applyResults, canResume, rawNote, recovery, rememberOutcome, resumeReason, runText, statusText,
@@ -17,9 +20,12 @@ import {
 import type { Edge } from "./types.ts";
 import type { LineEntry } from "../api/types.ts";
 import { frameCheck } from "./checks.ts";
+import { proposals } from "./proposals.ts";
 import { codeFiles } from "./code-files.ts";
 import { forgetResults, keepResults, showResults } from "./ran.ts";
 import { draftOnly } from "./draft-only.ts";
+import { learnOwners, makesNew } from "./owners.ts";
+import { notConnected } from "./loose.ts";
 import { openGraph } from "./model.ts";
 import { drop, read, write } from "./kept-in-browser.ts";
 
@@ -66,6 +72,8 @@ let unanswered = false;
 let other: { id: string; token: string } | null = null;
 /** The draft of another tab or browser, which stands where this tab's would. */
 let theirs: any = null;
+/** The draft of another person which this one has said to go on with. */
+let over = "";
 /** Once: open the file and leave the other's draft where it is. */
 let skipDraft = false;
 /** The version the user chose to replace, until a Save has done it. */
@@ -85,7 +93,10 @@ export let leaving = false;
 export const setLeaving = (value: boolean) => void (leaving = value);
 
 const currentDraftId = () => new URL(location.href).searchParams.get("draft");
-const draftPair = () => draftRef && { id: draftRef.id, token: draftRef.token };
+/** Another's draft is changed only where the request says that this was meant. */
+const draftPair = () => draftRef && { id: draftRef.id, token: draftRef.token, ...(draftRef.id === over && { over: true }) };
+/** Whose a draft is which is not this person's. None without sign-in. */
+const person = (record: any): string => (record?.by?.other ? record.by.name : "");
 
 // Tells this tab, and this browser, from others where two work on a job.
 const browserId = read("localStorage", "client") || crypto.randomUUID();
@@ -94,14 +105,17 @@ const tabId = read("sessionStorage", "tab") || crypto.randomUUID();
 write("sessionStorage", "tab", tabId);
 const clientId = browserId + "/" + tabId;
 /** "in another tab …" for a change which was not made by this page, with a space before it. */
-function byWhom(by: { client?: string; outside?: boolean }) {
+function byWhom(by: { client?: string; outside?: boolean; name?: string }) {
+  // Another person, also where both use one browser.
+  if (by.name) return " " + fill(t("byPerson"), { name: by.name });
   if (by.outside) return " " + t("byOutside");
   // Its own write, whose answer was lost, was nobody else's.
   if (!by.client || by.client === clientId) return "";
   return " " + t(by.client.startsWith(browserId + "/") ? "byTab" : "byBrowser");
 }
 const when = (at: string) => new Date(at).toLocaleString(document.documentElement.lang);
-const theirsSaid = () => fill(t("draftWho"), { time: when(theirs.saved_at), who: byWhom({ client: theirs.state.client }) });
+const theirsSaid = () => fill(t("draftWho"), { time: when(theirs.saved_at), who: byWhom({ client: theirs.state.client, name: person(theirs) }) });
+const draftTaken = (name: string) => (name ? fill(t("draftPerson"), { name }) : t("draftChanged"));
 /** What this tab holds while another's draft is kept, so that a reload does not lose it. */
 function keepMine() {
   if (draftCode !== "draft_changed" || other || !state.baseline) return;
@@ -120,13 +134,13 @@ function release() {
 export function draftNotice() {
   const kept = !!draftRef && keptGraph === graphKey();
   const message = draftError || (restored ? (editedSinceRestore && kept ? t("draftKept") : t("draftRestored")) : "");
-  state.draft = { who: draftLocked && theirs ? theirsSaid() : "", message, error: !!draftError, discard: !!draftRef && !draftLocked, kept: !restored && !draftError && kept ? t("draftKept") : "", stored: kept };
+  state.draft = { who: draftLocked && theirs ? theirsSaid() : "", take: draftLocked && !!person(theirs), message, error: !!draftError, discard: !!draftRef && !draftLocked, kept: !restored && !draftError && kept ? t("draftKept") : "", stored: kept };
   redraw();
 }
 function draftFailure(e: any) {
   draftCode = e.error;
   draftLocked = draftCode === "draft_changed";
-  draftError = draftLocked ? t("draftChanged") :
+  draftError = draftLocked ? draftTaken(e.by || "") :
     e.error === "draft_secret" ? t("draftSecret") + " " + [e.step, e.field].filter(Boolean).join(" · ") :
     t("draftUnavailable") + " " + (e.reason || "");
   keepMine();
@@ -195,6 +209,7 @@ function draftState() {
     ...(runDate || savedRunDate ? { run_date: runDate } : {}),
     automatic: Object.entries(N).filter(([, n]) => n.autoRaw || n.suggestId).map(([k, n]) => [k, !!n.autoRaw, !!n.suggestId]),
     pendingInsert: Object.entries(N).filter(([, n]) => n.insert).map(([key, n]) => [key, n.insert]),
+    ...(Object.values(N).some((n) => n.tableKind === "new") && { newTables: Object.keys(N).filter((k) => N[k].tableKind === "new") }),
     ...(Object.values(N).some((n) => n.placing) && { placing: Object.entries(N).filter(([, n]) => n.placing).map(([key, n]) => [key, n.placing]) }) };
 }
 export function unconfirmed() {
@@ -245,7 +260,7 @@ async function adoptOwnDraft() {
     return true;
   }
   if (!record || record.token === draftRef?.token) return false;
-  if (!sentDrafts().includes(sentAs(record.state))) {
+  if (person(record) || !sentDrafts().includes(sentAs(record.state))) {
     theirs = record;
     return false;
   }
@@ -262,7 +277,8 @@ async function dropDraft(exiting = false) {
 // Serialize writes, including a clean undo that arrives during a put.
 export async function flushDraft(exiting = false, renew = false): Promise<boolean> {
   clearTimeout(draftTimer);
-  if (abandoning) return false;
+  // Who may no longer change jobs has nowhere to keep one: what was typed stays on the page.
+  if (abandoning || !has("jobs.edit")) return false;
   if (writing) return writing;
   if (!state.baseline || draftLocked) return false;
   writing = (async () => {
@@ -523,7 +539,7 @@ export async function startEditor() {
     lost = kept;
     said = await findLost();
   }
-  const draftId = currentDraftId();
+  const draftId = has("jobs.edit") ? currentDraftId() : null;
   if (draftId) {
     try {
       const data = await draftRequest("get", { id: draftId, path: null });
@@ -567,7 +583,7 @@ async function restoreDraft(d: any) {
     drop("sessionStorage", "editorReturn");
     drop("sessionStorage", "connectionReturn");
   }
-  if (skipDraft) {
+  if (skipDraft || !has("jobs.edit")) {
     skipDraft = false;
     return view;
   }
@@ -595,12 +611,21 @@ async function restoreDraft(d: any) {
         theirs = record;
         draftLocked = true;
         draftCode = "draft_changed";
-        draftError = t("draftChanged");
+        draftError = draftTaken(person(record));
         draftNotice();
       }
       return { ...held.state, ...view, revision: held.revision, unkept: !record };
     }
     if (held) drop("sessionStorage", "myEdit");
+    // Another person's draft is not opened unasked: opened, the next edit would replace it.
+    if (person(record) && record.id !== over) {
+      theirs = record;
+      draftLocked = true;
+      draftCode = "draft_changed";
+      draftError = draftTaken(person(record));
+      draftNotice();
+      return view;
+    }
     if (record) {
       if (!record.state?.steps || Array.isArray(record.state.steps) || typeof record.state.steps !== "object") throw { ignored: true };
       draftRef = { id: record.id, token: record.token };
@@ -631,7 +656,7 @@ async function restoreDraft(d: any) {
 const disk = async (known = state.revision) => readData(await request("revision", { job: state.job, revision: known, ...(lost && job()?.fresh ? { sent: lost.sent } : {}) }));
 
 function showTargets() {
-  const modes: Record<string, string> = { append: t("append"), create: t("create"), overwrite: t("overwrite"), upsert: t("upsert"), replace_date: t("rdReplace") };
+  const modes: Record<string, string> = { append: t("append"), create: t("create"), overwrite: t("overwrite"), upsert: t("upsert"), replace_date: t("rdReplace"), replace_from: t("tbFrom") };
   const targets: [string, string][] = [];
   for (const [k, s] of Object.entries(serialize())) {
     if (s.save_raw) targets.push([s.save_raw, modes[s.only_new ? "append" : "overwrite"]]);
@@ -645,6 +670,7 @@ export function loadWords(n: (typeof state.N)[string]) {
     const by = n.byGroup, column = by ? n.c[3][1] : n.c[2][1];
     return (by ? t("tbByGroup") : t("tbByKey")) + (column ? " · " + column : "");
   }
+  if (mode === "replace_from") return t("colReplaceMode", { column: n.replaceColumn ?? "" }).trim();
   if (mode === "replace_date") return t("rdReplaceCard") + (n.dateColumn ? " · " + n.dateColumn : "");
   return ({ append: t("tbAppendOnly"), overwrite: t("tbOverwrite"), create: t("tbCreate") } as Record<string, string>)[mode] || mode;
 }
@@ -722,6 +748,8 @@ export async function loadFile() {
     if (!other) {
       // A new job's draft is found by its ID alone.
       const record = theirs;
+      // Asked for: it opens here also where it is another person's.
+      over = record?.id ?? "";
       release();
       if (!draftPath) initialDraft = record;
     }
@@ -744,10 +772,21 @@ export async function loadFile() {
   redraw();
   action("open", { refresh: true });
 }
+/** The person says to go on with another's draft. */
+export async function takeOver() {
+  // With edits of its own on the page, it is the question which of the two stays.
+  if (dirty()) return conflict(await disk(), "", true);
+  const record = theirs;
+  over = record.id;
+  release();
+  if (!draftPath) initialDraft = record;
+  await action("open");
+}
 export async function keepEdits() {
   state.conflict = null;
   redraw();
   if (other) {
+    over = other.id;
     // Mine takes the other's place as the draft, and is saved from there.
     draftRef = other;
     other = keptGraph = null;
@@ -855,6 +894,7 @@ async function takeOwn(current: any) {
   state.alert = state.msg = "";
   state.baseline = graph;
   state.revision = current.revision;
+  emit("saved");
   // With nothing edited since, the page shows the job as the file holds it.
   if (graphKey() === graph) await action("open");
   else {
@@ -1037,6 +1077,7 @@ async function pollProgress() {
       return;
     }
     if (graph !== graphKey() || run === undefined) return;
+    foldSteps(state.N, run?.steps);
     const listed = run?.steps ? Object.keys(run.steps).length : 0;
     if (listed && (state.counted?.run !== run.run_id || state.counted!.steps !== listed)) {
       state.counted = { run: run.run_id, steps: listed };
@@ -1091,7 +1132,7 @@ async function pollProgress() {
       else if (state.alert !== unmoved) state.alert = "";
       // How long is left is said beside the button which stops it.
       state.msg = run.retry ? t("rtState")
-        : [t("running"), num(run.completed) + "/" + num(run.total), num(Math.floor(run.duration || 0)) + t("sec")].join(" · ");
+        : [t("running"), num(run.completed) + "/" + num(run.total), took(Math.floor(run.duration || 0))].join(" · ");
       redraw();
     } else if (state.apart && run?.run_id === mine?.id && run?.status === "success" && followed && !entry && !state.after) {
       // Only the jobs after it are still to end. This one is loaded.
@@ -1182,8 +1223,9 @@ function takeFile(d: any) {
   replaceGraph(d.steps, page.otherNames());
   state.sel = selected && state.N[selected] ? selected : null;
   state.baseline = graphKey();
+  emit("saved");
 }
-const failedText = () => (state.runs[0]?.stopped ? t("runStopped") : state.runs[0]?.status === "partial" ? t("partialRun") : t("failed"));
+const failedText = () => (state.runs[0]?.stopped ? t("runStopped") : state.runs[0]?.status === "partial" ? t("partialRun") : state.runs[0]?.status === "held" ? t("held") : t("failed"));
 const laterFailure = (d: any) =>
   [t(d.downstream_stopped ? "downstreamStopped" : "downstreamFailed"),
     d.downstream_resumable ? t("downstreamResume") : t(d.downstream_stopped ? "downstreamRun" : "downstreamFix")].join(" ")
@@ -1215,7 +1257,39 @@ async function finished(id: string) {
 }
 
 /** A request of the user: open, save, run or rollback. */
+/** A run which left a table without rows says so beside its success. */
+const emptiedNotes = (d: any): string[] => Object.values<any>(d.results ?? {}).flatMap((x) => (x.account?.warnings ?? [])
+  .filter((w: any) => w.kind === "emptied")
+  .map((w: any) => fill(t("runSaidEmptied"), { table: w.table, count: fill(t("rowsCount"), { count: num(w.rows) }) })));
+
+export const asideText = ({ key, check }: { key: string; check: boolean }) =>
+  fill(t(check ? "checkAside" : "stepAside"), { name: state.N[key].n });
+
+/** Asks about each table which a step is to make, before anything is written.
+ * One which this job has written itself is its own, and no longer new.
+ * Answers a table which could not be asked about. */
+export async function checkNewTables(): Promise<string | undefined> {
+  let unasked: string | undefined;
+  await Promise.all(Object.values(state.N).filter(makesNew).map(async (n) => {
+    const table = n.c[0][1];
+    const found = await editorRead("owners", { table, job: state.job }).catch(() => null);
+    if (!found || found.error) return void (unasked = table);
+    learnOwners(table, found);
+    if (found.mine) n.tableKind = undefined;
+  }));
+  redraw();
+  return unasked;
+}
+
 export async function action(op: string, payload: any = {}) {
+  if (["save", "run"].includes(op) && !state.busy && Object.values(state.N).some(makesNew)) {
+    const unasked = await checkNewTables();
+    // A save writes no table. A run of a "new" table which may be another's does.
+    if (unasked && op === "run") {
+      state.alert = fill(t("newTableUnasked"), { table: unasked });
+      return redraw();
+    }
+  }
   // A run or a save writes into what it was given, so a second try takes its own.
   const again = { ...payload };
   const after = page.acting(op);
@@ -1247,6 +1321,14 @@ async function perform(op: string, payload: any, settle: () => void): Promise<As
       return;
     }
     if (page.focusMissing()) return;
+    const [aside] = notConnected(state, state.baseline);
+    if (aside) {
+      selectStep(aside.key);
+      use();
+      state.alert = asideText(aside);
+      redraw();
+      return;
+    }
   }
   if (["save", "run", "rollback"].includes(op) && (state.apart || state.after || (op === "run" && ownEntry()))) {
     state.alert = op === "save" ? busySave() : t("jobRunning");
@@ -1368,7 +1450,7 @@ async function perform(op: string, payload: any, settle: () => void): Promise<As
       if (unconfirmed() || renew) await flushDraft(false, renew);
       if (draftCode === "draft_changed" && !other && !payload.replace) {
         // The other tab may have saved or discarded since: then nobody stands in the way.
-        const now = await draftRequest("get", { id: draftPath ? null : draftRef?.id ?? mint, path: draftPath });
+        const now = await draftRequest("get", { id: draftPath ? null : draftRef?.id ?? theirs?.id ?? mint, path: draftPath });
         if (!now.draft && !now.ignored) release();
         else {
           theirs = now.draft ?? theirs;
@@ -1497,6 +1579,7 @@ async function perform(op: string, payload: any, settle: () => void): Promise<As
     }
     if (["open", "run", "save"].includes(op)) file.savedSteps = d.steps;
     state.runs = d.runs || [];
+    if (d.code_taken) state.codeTaken = d.code_taken;
     state.historyJob = d.history_job || state.historyJob;
     state.notice = "";
     let diskUndo: string | undefined;
@@ -1521,6 +1604,7 @@ async function perform(op: string, payload: any, settle: () => void): Promise<As
           const held = openGraph(draft.steps, page.otherNames());
           for (const [key, edge] of draft.pendingInsert || []) if (held.N[key]) held.N[key].insert = edge;
           for (const [key, placing] of draft.placing || []) if (held.N[key]) held.N[key].placing = placing;
+          for (const key of draft.newTables || []) if (held.N[key]) held.N[key].tableKind = "new";
           alreadySaved = !holdsMore(found, held);
         }
         if (alreadySaved) {
@@ -1556,6 +1640,7 @@ async function perform(op: string, payload: any, settle: () => void): Promise<As
           for (const [key, autoRaw, suggestId] of draft.automatic || []) if (Object.hasOwn(state.N, key)) Object.assign(state.N[key], { autoRaw, suggestId });
           for (const [key, edge] of draft.pendingInsert || []) if (state.N[key]) state.N[key].insert = edge as any;
           for (const [key, placing] of draft.placing || []) if (state.N[key]) state.N[key].placing = placing;
+          for (const key of draft.newTables || []) if (state.N[key]) state.N[key].tableKind = "new";
           keptGraph = draft.unkept || draftCode === "draft_changed" ? null : graphKey();
         } catch {
           state.N = diskNodes;
@@ -1620,7 +1705,7 @@ async function perform(op: string, payload: any, settle: () => void): Promise<As
     }
     if (op === "open" && !payload.refresh && !d.counts_version) state.sel = Object.keys(state.N).find((k) => state.S[k] === "failed") ?? state.sel;
     if (op === "run") {
-      const notes = [...(d.skip_notes || []), ...Object.values(d.results).map(rawNote).filter(Boolean)];
+      const notes = [...emptiedNotes(d), ...(d.skip_notes || []), ...Object.values(d.results).map(rawNote).filter(Boolean)];
       if (d.version_kept === false) notes.push(t("versionNotKept"));
       if (notes.length) state.notice = notes.join(" · ");
     }
@@ -1734,15 +1819,50 @@ async function perform(op: string, payload: any, settle: () => void): Promise<As
 let saving = false;
 export async function save() {
   if (saving) return;
+  proposals.take();
   saving = true;
-  try { await action("save", { steps: serialize() }); }
+  try {
+    if (codeFiles.naming.size) await codeFiles.named();
+    await action("save", { steps: serialize() });
+  }
   finally { saving = false; }
 }
-export const canSave = () => !!state.baseline && (state.baseline !== graphKey() || codeFiles.dirty());
+// A header line which is highlighted and not yet in the job is something to save.
+export const canSave = () => !!state.baseline && (state.baseline !== graphKey() || codeFiles.dirty() || proposals.pending());
+
+/** The file of a new code step is named by the server, which knows what every
+ * job and tab has taken. Without an answer the page's own name stays. */
+async function nameCode(key: string) {
+  const step = state.N[key];
+  if (!step || (step.t !== "py" && step.t !== "collect")) return;
+  const was: string = step.c[0][1];
+  if (!was) return;
+  let done = () => {};
+  codeFiles.naming.set(was, new Promise((resolve) => (done = resolve)));
+  const taken = Object.values(state.N).filter((n) => n !== step && (n.t === "py" || n.t === "collect")).map((n) => n.c[0][1]);
+  try {
+    const named = await readData<{ code?: string }>(await request("python", { job: state.job, op: "name", step: key, taken }));
+    if (named.code && named.code !== was) renameCode(was, named.code);
+  } catch {
+    // Saving never writes over a file which the step did not read.
+  } finally {
+    codeFiles.naming.delete(was);
+    done();
+    redraw();
+  }
+}
 
 /** Start what goes on by itself: drafts after edits, polling, the checks on return, leaving. */
 export function startSession() {
   let removedTimer: ReturnType<typeof setTimeout>;
+  // The role changed while the page is open: drawn anew, with what was typed.
+  let edits = has("jobs.edit");
+  onMe(() => {
+    const now = has("jobs.edit");
+    if (now && !edits && dirty()) queueDraft();
+    edits = now;
+    redraw();
+  });
   on("edited", () => {
     queueDraft();
     clearResults();
@@ -1763,6 +1883,7 @@ export function startSession() {
     redraw();
   });
   on("amended", queueDraft);
+  on("added", (key: string) => void nameCode(key));
   on("undone", () => {
     state.removed = "";
     if (state.review) showTargets();
@@ -1794,8 +1915,9 @@ export function startSession() {
     redraw();
   };
   window.addEventListener("beforeunload", (e) => {
-    if (!leaving && unconfirmed()) {
-      flushDraft(true);
+    // Typed code survives a reload, in this tab, and not a closed one.
+    if (!leaving && (unconfirmed() || codeFiles.dirty())) {
+      if (unconfirmed()) flushDraft(true);
       e.preventDefault();
       e.returnValue = true;
     }

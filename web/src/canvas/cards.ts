@@ -1,6 +1,7 @@
 // What a card says and how it looks: at rest, after a preview, while a run
 // starts and while it goes on (index.html renderCards, sub, paintProgress;
 // panel-done.html frameMarks; studio.html station). No page.
+import { took } from "../core/took.ts";
 import { fill, t } from "../core/i18n.ts";
 import { phaseLabel, rowCount, statusText, wasWritten } from "../core/outcome.ts";
 import { num } from "../core/values.ts";
@@ -218,18 +219,26 @@ export function cardView(c: CardInput): CardView {
   }
   let classes = [state, c.selected ? "s" : ""];
   let title = [step.n, full === step.n ? "" : full, info.full, step.record?.short_error].filter(Boolean).join(" · ");
+  // A table holds more than one run wrote, so its count says which it is.
+  const record = step.record as { committed?: number | null; rows?: number | null; account?: { output?: number | null } } | undefined;
+  const part = record?.committed != null && record.committed !== (record.account?.output ?? record.rows);
+  // A held table got nothing: the rows the run would have written are not its.
+  const held = step.t === "load" && (step.record as { status?: string } | undefined)?.status === "held";
+  const said = held ? t("held") : step.t === "load" && step.r && part ? t("cardLastRows").replace("{rows}", () => step.r!) : step.r;
+  // A step with nothing new to read was not left out.
+  const unrun = (step.record as { outcome?: string } | undefined)?.outcome === "nothing_new" ? t("colNothingNew") : t("notStarted");
   const stateLabel =
     state === "blocked" ? phaseLabel(step.record)
     : state === "already" ? t("stepAlreadyDone")
-    : state === "skipped" ? t("notStarted")
+    : state === "skipped" ? unrun
     : state === "failed" ? step.record?.stopped ? t("runStopped") : t("failed")
-    : state === "ok" ? t("success") + " " + step.r
+    : state === "ok" ? held ? said : t("success") + " " + said
     : "";
   let label = [title, stateLabel].filter(Boolean).join(" · ");
   let status =
     state === "failed" ? step.record?.short_error || step.error?.slice(0, 30) || t("stepIssue")
-    : state === "ok" ? step.r || t("success")
-    : state === "skipped" ? t("notStarted")
+    : state === "ok" ? said || t("success")
+    : state === "skipped" ? unrun
     : state === "blocked" ? t("blockedStep")
     : state === "already" ? t("stepAlreadyDone")
     : state === "no_new_files" ? t("noNewFiles")
@@ -254,8 +263,9 @@ export function cardView(c: CardInput): CardView {
     status =
       !s ? ""
       : now === "failed" ? s.short_error || s.error?.slice(0, 30) || t("stepIssue")
+      : step.t === "load" && s.status === "held" ? t("held")
       : now === "ok" ? "✓ " + (s.rows == null ? statusText("success") : rowCount(s.rows as number))
-      : s.status === "running" ? "● " + num(Math.floor(s.duration || 0)) + t("sec")
+      : s.status === "running" ? "● " + took(Math.floor(s.duration || 0))
       : phaseLabel(s);
     const waits = now === "waiting" ? c.inputs : [];
     const waitingFor = waits.filter((a) => !stepReady(live.steps[a]));

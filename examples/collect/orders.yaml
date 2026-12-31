@@ -1,0 +1,6 @@
+collect:
+  orders:
+    python: code/orders_api.py
+    connections: [shop]
+serve:
+  shop.orders: {from: orders, mode: upsert, key: id}

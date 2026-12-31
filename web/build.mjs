@@ -3,4 +3,4 @@
 import { build } from "vite";
 
 const watch = process.argv.includes("--watch");
-for (const page of ["care", "connections", "editor", "editor-code", "editor-files", "editor-history", "editor-yaml", "history", "jobs", "jobs-more", "python-ask"]) await build({ mode: page, build: { watch: watch ? {} : null } });
+for (const page of ["account", "admin", "care", "connections", "editor", "editor-ai", "editor-code", "editor-files", "editor-history", "editor-preview", "editor-dialogs", "editor-yaml", "history", "jobs", "jobs-more", "python-ask", "schedule", "signin"]) await build({ mode: page, build: { watch: watch ? {} : null } });

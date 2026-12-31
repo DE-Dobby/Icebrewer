@@ -129,6 +129,33 @@ def transient(exc):
     return False
 
 
+# Another writer was first, or a file changed under the read. The next run
+# reads what is there then.
+_LOST = (
+    "Publication conflict",
+    "File changed while reading",
+    "S3 object changed while reading",
+    "raw table changed during file selection",
+)
+
+
+def passes(exc):
+    """Whether the next scheduled run may well succeed, though ``transient``
+    does not say so. Only a schedule asks: what is tried again within a run, or
+    offered to resume, does not change by this."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if any(said in str(exc) for said in _LOST):
+            return True
+        # A gateway which gave up waiting, as PyIceberg and PyArrow say it.
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status == 504 or "AWS Error UNKNOWN (HTTP status 504)" in str(exc):
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
 def words(wait):
     """A wait as the job file writes it."""
     for unit, size in (("h", 3600), ("m", 60)):

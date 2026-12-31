@@ -3,10 +3,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { frameCheck } from "../core/checks";
 import { fill, t } from "../core/i18n";
 import {
-  abandonDraft, copyName, discardEdits, discardRestored, flushDraft, keepEdits, loadFile, refresh, reviewed, save, saveAs, unconfirmed,
+  abandonDraft, copyName, discardEdits, discardRestored, flushDraft, keepEdits, loadFile, refresh, reviewed, save, saveAs, unconfirmed, takeOver,
 } from "../core/session";
 import { settingLabel, stepLabel, valueWords } from "../history/model";
 import { dirty, redraw, state } from "../core/store";
+import { has } from "../core/can";
 import { codeFiles } from "../core/code-files";
 import { stepName } from "../ui/stepName";
 import { useEditor } from "./useEditor";
@@ -18,6 +19,7 @@ export function Bars() {
       <div id="draftNotice" hidden={!s.draft.message}>
         <span id="draftMessage" role="status" className={s.draft.error ? "error" : ""}>{s.draft.message}</span>
         {" "}<span id="draftWho">{s.draft.who}</span>
+        {" "}<button className="bt" id="takeDraft" hidden={!s.draft.take} onClick={takeOver}>{t("draftContinue")}</button>
         {" "}<button id="discardDraft" hidden={!s.draft.discard} onClick={discardRestored}>{t("draftDiscard")}</button>
       </div>
       <div id="changedElsewhere" role="status" hidden={!s.changed}>
@@ -199,7 +201,7 @@ export function LeaveDialog() {
         className="bt p"
         id="saveLeave"
         // While a run is being started or goes on apart, a Save would be refused.
-        hidden={leave.open && (!steps.length || state.localRun || state.apart || state.after)}
+        hidden={leave.open && (!has("jobs.edit") || !steps.length || state.localRun || state.apart || state.after)}
         disabled={!!unfinished || leaving === "removing"}
         aria-describedby="leaveWhy"
         onClick={async () => {

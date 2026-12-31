@@ -29,8 +29,8 @@ Analysts and engineers who work alone, on data that fits in one machine's memory
 Look elsewhere, or plan around it, if you need any of these.
 
 - Atomic loads across tables. Each table commits on its own.
-- Scheduling. There is no scheduler: another tool starts the runs.
-- Several users. The editor has no login and listens on your own computer only.
+- Scheduling. There is no scheduler: another tool starts the runs. *Added later: 0.5.0 has [schedules](docs/schedule.md).*
+- Several users. The editor has no login and listens on your own computer only. *Added later: 0.5.0 has [sign-in and roles](docs/sign-in.md).*
 - Windows.
 - Running projects you do not trust.
 
@@ -38,6 +38,6 @@ The full list, with details, is under [When to use it](README.md#when-to-use-it)
 
 ## Where it stands today
 
-0.4.0 is an Alpha release. The command line, output formats, editor and behaviour can change between 0.x versions, while version 1 YAML stays readable. Questions and feedback are welcome in [GitHub issues](https://github.com/DE-Dobby/Icebrewer/issues/new/choose).
+0.5.0 is an Alpha release. The command line, output formats, editor and behaviour can change between 0.x versions, while version 1 YAML stays readable. Questions and feedback are welcome in [GitHub issues](https://github.com/DE-Dobby/Icebrewer/issues/new/choose).
 
 Next: [make your first table](/blog/first-table/).

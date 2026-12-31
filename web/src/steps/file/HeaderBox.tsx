@@ -63,9 +63,9 @@ export function HeaderBox({ step, n, fresh }: { step: string; n: Step; fresh: bo
   // The frame asks for these when the step is finished.
   const blocks = fault || (stopped ? missingWords(missing, names!, true) : "");
   useLayoutEffect(() => {
-    const before = box.step === n ? box.fault : "";
+    const before = box.step === n ? JSON.stringify([box.fault, box.proposed]) : JSON.stringify(["", null]);
     Object.assign(box, { step: n, fault: blocks, proposed });
-    if (before !== blocks) redraw();
+    if (before !== JSON.stringify([blocks, proposed])) redraw();
   });
   useLayoutEffect(() => () => void (box.step === n && Object.assign(box, { step: null, fault: "", proposed: null })), [n]);
 

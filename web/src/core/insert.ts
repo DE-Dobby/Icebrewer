@@ -3,7 +3,7 @@
 import { t } from "./i18n.ts";
 import { editorRead } from "./server.ts";
 import { configuration, graphKey, history, redraw, serialize, state, tidy } from "./store.ts";
-import { reach, type Place } from "./graph.ts";
+import { edge, reach, type Place } from "./graph.ts";
 import { waitedFor } from "./session.ts";
 import { parseData } from "./values.ts";
 
@@ -11,6 +11,9 @@ export async function finishInsert(key: string) {
   const n = state.N[key], { a, b, all } = n.insert!;
   // Removing another step or line moves these in the list.
   const lines = state.E.flatMap(([from, to], i) => (from === a && to !== key && (all || to === b) ? [i] : []));
+  // What the step reads is what the line it stands on took.
+  const taken = state.E[lines[0]]?.[2], input = state.E.findIndex(([from, to]) => from === a && to === key);
+  if (taken && input >= 0) state.E[input] = edge(a, key, taken);
   const current = graphKey();
   const steps = serialize();
   const say = (sentence: string) => {
@@ -34,10 +37,10 @@ export async function finishInsert(key: string) {
   // Undo the insertion as one edit. Keep changes to unrelated nodes.
   const [nodes, edges] = parseData<any>(configuration());
   const rest = state.runDate ? [state.runDate] : [];
-  const before = JSON.stringify([nodes.filter(([k]: [string]) => k !== key), edges.filter((e: string[]) => !e.includes(key)), ...rest]);
+  const before = JSON.stringify([nodes.filter(([k]: [string]) => k !== key), edges.filter((e: string[]) => e[0] !== key && e[1] !== key), ...rest]);
   while (history.previous.length) {
     const [v, links] = parseData<any>(history.previous.at(-1)!);
-    if (!v.some(([k]: [string]) => k === key) || JSON.stringify([v.filter(([k]: [string]) => k !== key), links.filter((e: string[]) => !e.includes(key)), ...rest]) !== before) break;
+    if (!v.some(([k]: [string]) => k === key) || JSON.stringify([v.filter(([k]: [string]) => k !== key), links.filter((e: string[]) => e[0] !== key && e[1] !== key), ...rest]) !== before) break;
     history.previous.pop();
   }
   if (history.previous.at(-1) === before) history.previous.pop();

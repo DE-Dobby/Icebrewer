@@ -146,7 +146,9 @@ def test_a_failed_date_does_not_block_another(tmp_path, browser, lang):  # noqa:
         page.goto(page.url.split("?")[0].rstrip("/") + "/jobs")
         page.locator("#items .more").click()
         assert offered('#items [data-f="restart"]') == str(old)
-        assert offered("#items button.run") == str(days[0])
+        # The row of a failed job offers to resume; a new run is in its menu.
+        page.locator("#items .more").click()
+        assert offered('#items [data-f="start"]') == str(days[0])
 
 
 # Ids 2 and 3 fall on 2024-06-01 in Seoul, 1 and 4 just outside it.

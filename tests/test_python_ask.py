@@ -97,6 +97,27 @@ def test_the_jobs_page_asks_for_one_job_and_for_all(
         until(page, ran.exists, 90)
 
 
+def test_the_question_stands_over_a_preview_window_which_comes_late(
+    tmp_path, browser, monkeypatch  # noqa: F811
+):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config-home"))
+    project(tmp_path)
+    with editor(tmp_path, browser, "en") as page:
+        page.evaluate("""() => {
+            const fetched = window.fetch;
+            window.fetch = async (url, options) => {
+                const answer = await fetched(url, options);
+                if (String(url).includes("editor-preview"))
+                    await new Promise((later) => setTimeout(later, 3000));
+                return answer;
+            };
+        }""")
+        page.click("#verify")
+        page.locator("#pyAsk[open]").wait_for()
+        page.locator("#report[open]").wait_for()
+        page.click("#pyAskNo", timeout=5000)
+
+
 FAILS = """import os
 
 
@@ -246,12 +267,10 @@ def test_the_question_stays_while_python_is_being_switched_on(
         until(page, lambda: t["pyAskUnsure"] in page.inner_text("#pyAsk"))
         page.click("#pyAskNo")
         page.unroute("**/python")
-        enable, runs = [], []
+        enable = []
         holding(page, "**/python", '"enable"', enable)
-        holding(page, "**/run", '"steps"', runs)
+        # The leave for code comes before anything else of a run.
         page.click("#go")
-        until(page, lambda: len(runs) == 1)
-        runs.pop().continue_()
         page.click("#pyAskYes")
         until(page, lambda: enable)
         assert page.locator("#pyAskNo").is_disabled()

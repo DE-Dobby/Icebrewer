@@ -2,23 +2,32 @@
 import { readData, send } from "../api/client.ts";
 import { askPython, type Asked } from "../core/python-ask.ts";
 import type {
-  AppendRisk, ExampleReply, FilesReply, JobsReply, Line, ListRow, SuggestReply,
+  AppendRisk, Cut, FilesReply, JobsReply, Line, LineEntry, ListRow,
 } from "../api/types.ts";
 import { num } from "../core/values.ts";
-import { lang, t } from "../core/i18n.ts";
-import { rdPrevious, rdRuleOf } from "../core/runDate.ts";
+import { t } from "../core/i18n.ts";
 import { createStore } from "../core/pageStore.ts";
-import { more, rdAsk } from "./more.ts";
+import { can, has } from "../core/can.ts";
+import { more } from "./more.ts";
 import type * as ranges from "../ui/range.ts";
-import { repeatsAgreed } from "../ui/start.ts";
 import { groups, holds, models, order, part, section } from "./model.ts";
 import type { Filter, Model } from "./model.ts";
+import type { List } from "../schedule/api.ts";
+import { schedulePart, type Schedule } from "../schedule/part.ts";
 
 export type Empty = "" | "noMatch" | "noJobs";
 
 export const store = createStore({
+  /** The newest run of all jobs, where it ended before all had their turn. */
+  cut: null as Cut | null,
+  /** The job of a run of all jobs which runs now: its Stop ends the whole. */
+  nightEntry: null as LineEntry | null,
+  /** The text of the search, which both tabs keep. */
+  query: "",
   /** The rows on screen, in their order. */
   rows: [] as Model[],
+  /** Every registered job, whatever the list shows: null until it is read. */
+  known: null as Model[] | null,
   counts: null as Record<Filter, number> | null,
   filter: "all" as Filter,
   unfolded: new Set<string>() as ReadonlySet<string>,
@@ -50,6 +59,11 @@ export const store = createStore({
   allGoing: false,
   /** The run which the banner goes on with. */
   resuming: "",
+  tab: (globalThis.location?.search.includes("tab=schedule") ? "schedule" : "jobs") as "jobs" | "schedule",
+  /** What /schedule_list answered last. */
+  plan: null as List | null,
+  planError: "",
+  schedule: null as Schedule | null,
 });
 
 export const id = <T extends HTMLElement = HTMLElement>(name: string) => document.getElementById(name) as T;
@@ -214,11 +228,12 @@ function refocus(before: ReturnType<typeof focusedControl>) {
 export function paint(force = false) {
   // Wait for both lists so rows never push each other down on load.
   if (!latestJobs || !fileData) return;
-  const all = models(latestJobs, fileData, line, starting);
+  const facts = { cut: store.get().cut, plan: store.get().plan };
+  const all = models(latestJobs, fileData, line, starting, facts);
   // The search narrows the rows, not the counts on the filters. The server
   // searches the files, so count the last list it sent without a search.
   const listing = everyFile || fileData,
-    whole = listing === fileData ? all : models(latestJobs, listing, line, starting);
+    whole = listing === fileData ? all : models(latestJobs, listing, line, starting, facts);
   const count = { all: whole.length + Math.max(0, listing.total - listing.files.length) } as Record<Filter, number>;
   for (const name of Object.keys(groups) as (keyof typeof groups)[]) count[name] = whole.filter(groups[name]).length;
   if (force) still = 0;
@@ -254,12 +269,15 @@ export function paint(force = false) {
   const focused = focusedControl() ?? (document.activeElement === document.body ? missed : null);
   store.set({
     rows: keys.map(key => byKey.get(key)!),
+    known: all.filter(m => m.kind === "job"),
+    query,
+    nightEntry: [...(line?.running ?? []), ...(line?.waiting ?? [])].find(e => e.night) ?? null,
     counts: count,
     filter,
     menuKey,
     empty: keys.length ? "" : all.length || query ? "noMatch" : "noJobs",
     room: waits ? store.get().room : line?.room || "",
-    draftSaved: all.some(m => m.kind === "job" && m.draft),
+    draftSaved: all.some(m => (m.kind === "job" || m.kind === "file") && m.draft),
     several: whole.filter(m => m.kind === "job").length > 1,
     fileNote: more
       ? t("projectFiles") +
@@ -268,27 +286,16 @@ export function paint(force = false) {
       : "",
   });
   refocus(focused);
-  alignTables();
   if (tipFor && !tipFor.isConnected) hideTip();
-}
-
-export function alignTables() {
-  const pairs = [...document.querySelectorAll("#items tr.multi")].flatMap(row => {
-    const names = row.querySelectorAll<HTMLElement>(".tables .pair"),
-      counts = row.querySelectorAll<HTMLElement>(".rows .pair");
-    return [...names].map((name, i) => [name, counts[i]]);
-  });
-  for (const pair of pairs) for (const cell of pair) cell.style.height = "";
-  const heights = pairs.map(pair => Math.max(...pair.map(cell => cell.offsetHeight)));
-  pairs.forEach((pair, i) => {
-    if (heights[i]) for (const cell of pair) cell.style.height = heights[i] + "px";
-  });
 }
 
 const inLine = (job: string) => [...(line?.running || []), ...(line?.waiting || [])].some(e => e.job === job);
 const active = (j: ListRow) => !j.draft_only && (j.last?.status === "running" || inLine(j.id));
 
 function render(jobs: ListRow[]) {
+  // Drafts are work of an editor.
+  if (!can("draft_get"))
+    jobs = jobs.filter(j => !j.draft_only).map(j => (j.draft_only || !j.draft ? j : { ...j, draft: undefined }));
   latestJobs = jobs;
   for (const [run, job] of unheard)
     if (inLine(job) || jobs.some(j => !j.draft_only && j.history?.some(h => h.run_id === run))) heardOf(run);
@@ -388,6 +395,7 @@ async function request<T = JobsReply>({ op, job, file, signal, revision, date, r
     return (await askPython(data.python_ask)) ? request<T>({ op, job, file, revision, date, run_id, asked: true }) : (undefined as T);
   if (signal?.aborted) return data.jobs as T;
   heard(data);
+  if (data.cut !== undefined) store.set({ cut: data.cut });
   if (data.draft_ignored) {
     if (data.draft_aside?.length) draftArchives = data.draft_aside.map(path => t("draftAside") + " " + path);
     const message = [...draftArchives, data.draft_ignored.length ? t("draftIgnored") : ""].join(" ").trim();
@@ -401,6 +409,37 @@ export function schedule(delay: number) {
   poll?.abort();
   if (!document.hidden) timer = setTimeout(refresh, delay);
 }
+
+let planSeen = "";
+export async function readPlan(next?: List) {
+  try {
+    const plan = next ?? (await project<List & { error?: string }>("schedule_list"));
+    // Nothing is drawn anew where only the time of the answer changed.
+    const seen = JSON.stringify({ ...plan, now: "", entries: plan.entries.map((e) => ({ ...e, next_times: [] })) });
+    const changed = seen !== planSeen;
+    if (changed) store.set({ plan });
+    planSeen = seen;
+    if (changed) paint();
+    store.set({ planError: "" });
+  } catch (e) {
+    store.set({ planError: (e as Error).message });
+  }
+}
+
+export function showTab(tab: "jobs" | "schedule") {
+  history.replaceState(null, "", tab === "jobs" ? location.pathname : "?tab=schedule");
+  store.set({ tab, menuKey: null });
+  void readPlan();
+}
+
+export const runJob = (job: string) => {
+  const m = store.get().known?.find((row) => row.id === job);
+  if (m) void act("start", m);
+};
+export const stopJob = (job: string) => {
+  const entry = line?.running.find((e) => e.job === job);
+  if (entry) void move("stop", entry.id);
+};
 
 /** The runs in the line of jobs which only have a file here, as last seen. */
 let unregistered = "";
@@ -417,6 +456,7 @@ async function refresh() {
       listFiles();
     unregistered = runs;
     render(jobs);
+    void readPlan();
     listError = "";
   } catch (e) {
     if (controller.signal.aborted) return;
@@ -427,6 +467,56 @@ async function refresh() {
   // A run of all jobs takes seconds to reach its first row, and may be short.
   schedule(store.get().busy.size || running || store.get().night ? 1000 : 4000);
 }
+
+/** Go on with what the run of all jobs which was cut has not done. */
+export async function resumeCut() {
+  const { cut, night, allGoing } = store.get();
+  if (!cut || night || allGoing) return;
+  forget();
+  showErrors();
+  store.set({ night: true, skipped: "" });
+  schedule(0);
+  await (await actions())?.runAll(hands, cut.run_id);
+  store.set({ night: false, nightGoing: false });
+  showErrors();
+  schedule(0);
+}
+
+export const stopAll = () => {
+  const entry = store.get().nightEntry;
+  if (entry) void move("stop", entry.id);
+};
+
+/** A schedule which stopped by itself runs at its times again. */
+export async function restartSchedule(job: string) {
+  forget(job);
+  showErrors();
+  try {
+    await project("schedule_resume", { job });
+  } catch (e) {
+    actionError = (e as Error).message;
+    showErrors();
+  }
+  await readPlan();
+  schedule(0);
+}
+
+/** For the schedule panel, which reads the job as soon as this answers: the
+ * press on the list answers before the job is kept. */
+export const register = async (key: string) => {
+  const m = store.get().rows.find(row => row.key === key) ?? allFiles().find(row => row.key === key);
+  if (!m?.info) return;
+  try {
+    await project("register", { filename: m.file, applied: m.info.applied, revision: m.info.revision });
+  } catch (e) {
+    refuse(m, (e as Error).message);
+    paint();
+    return;
+  }
+  void listFiles();
+  schedule(0);
+};
+const allFiles = () => (latestJobs && fileData ? models(latestJobs, fileData, line) : []);
 
 async function act(op: string, m: Model) {
   if (store.get().busy.has(m.key) || (op === "delete" && !confirm(t("confirm")))) return;
@@ -449,17 +539,9 @@ async function act(op: string, m: Model) {
   const again = op === "restart" ? m.last?.run_date : undefined;
   if (op === "restart") op = m.kind === "file" ? "run-file" : "start";
   if (rule && (op === "start" || op === "run-file")) {
-    let chosen: Awaited<ReturnType<typeof rdAsk>>;
+    let chosen: ranges.Chosen | string | null | undefined;
     try {
-      chosen = await rdAsk({
-        choice: m.kind === "file" ? { filename: m.file } : m.id,
-        title: t("rdRunTitle", { job: m.name }),
-        job: m.file || rule.file,
-        rule: rdRuleOf(rule),
-        modes: rule.modes,
-        date: again,
-        lookup: day => rdPrevious(m.kind === "file" ? { filename: m.file } : m.id, day),
-      });
+      chosen = await (await more()).askDate(m, rule, again);
     } catch (e) {
       // The dialog is a part of its own, which may not have come.
       actionError = (e as Error).message;
@@ -501,7 +583,14 @@ async function act(op: string, m: Model) {
       actionError = listError = "";
       return;
     }
-    if (op === "start" && !(await repeatsAgreed(() => request<AppendRisk>({ op: "append-risk", job, file, revision, date })))) return;
+    if (op === "start") {
+      const ask = () => request<AppendRisk>({ op: "append-risk", job, file, revision, date });
+      const risk = await ask();
+      // The question before such a run is the editor's: it is asked there.
+      if (risk.replaces?.length && m.href && has("jobs.edit")) return void location.assign(m.href + "&ask=run");
+      let seen: AppendRisk | null = risk;
+      if (!(await (await more()).repeatsAgreed(async () => { const found = seen ?? (await ask()); seen = null; return found; }))) return;
+    }
     await before;
     const run_id = op === "delete" ? undefined : crypto.randomUUID().replaceAll("-", "");
     if (run_id) awaited.set(run_id, m);
@@ -550,55 +639,42 @@ async function act(op: string, m: Model) {
   }
 }
 
-const later = () => new Promise(next => setTimeout(next, 1500));
+/** What of this page the actions in jobs-more may change (actions.ts). */
+const hands = {
+  store, id, project, asking, schedule, refuse,
+  fail: (message: string) => {
+    actionError = message;
+  },
+};
+export type Hands = typeof hands;
 
-/** Run every registered job, parents first, as the command "run --all" does. */
+/** Fetches the actions, and says so where they have not come. */
+async function actions() {
+  try {
+    return await more();
+  } catch (e) {
+    hands.fail((e as Error).message);
+  }
+}
+
 export async function runAll() {
   if (store.get().night || store.get().allGoing || !confirm(t("runAllConfirm"))) return;
   forget();
   showErrors();
   store.set({ night: true, skipped: "" });
   schedule(0);
-  try {
-    const run_id = (await asking<{ run_id: string; error?: string }>("run_all"))?.run_id;
-    store.set({ nightGoing: !!run_id });
-    schedule(0);
-    while (run_id) {
-      await later();
-      const found = await project<{ night: { running: boolean } | null; refused?: Record<string, string>; error?: string }>("night", { run_id });
-      if (found.refused) {
-        const said = Object.entries(found.refused).map(([job, why]) => job + " · " + why);
-        if (said.length) actionError = said.join("\n");
-      }
-      if (!found.night?.running && (found.night || found.refused)) break;
-    }
-  } catch (e) {
-    actionError = (e as Error).message;
-  }
+  await (await actions())?.runAll(hands);
   store.set({ night: false, nightGoing: false });
   showErrors();
   schedule(0);
 }
 
-/** Go on with the failed run of the job which holds others back. */
 export async function resume(m: Model) {
-  const body = { job: m.id, run_id: m.last!.run_id };
   if (store.get().resuming) return;
   forget(m.key);
   showErrors();
-  store.set({ resuming: body.run_id });
-  try {
-    type Reply = { going: boolean; refused?: Record<string, string>; error?: string };
-    let found = await asking<Reply>("resume_run", body);
-    schedule(0);
-    while (found?.going) {
-      await later();
-      found = await project<Reply>("history_run", body);
-    }
-    for (const why of Object.values(found?.refused ?? {})) refuse(m, why);
-  } catch (e) {
-    actionError = (e as Error).message;
-  }
+  store.set({ resuming: m.last!.run_id });
+  await (await actions())?.resume(hands, m);
   store.set({ resuming: "" });
   showErrors();
   schedule(0);
@@ -671,12 +747,13 @@ export function press(button: HTMLButtonElement) {
     if (!unfolded.delete(m!.key)) unfolded.add(m!.key);
     const cell = button.closest("td")!;
     store.set({ unfolded });
-    alignTables();
     cell.querySelector<HTMLElement>(".fold")!.focus();
     return;
   }
   closeActions(true);
   if (button.dataset.line) return void move(button.dataset.line, m!.entry!.id);
+  if (button.dataset.op === "resume") return void resume(m!);
+  if (button.dataset.op === "schedule-resume") return void restartSchedule(m!.id);
   if (button.dataset.op) act(button.dataset.op, m!);
 }
 
@@ -728,6 +805,7 @@ export function choose(filter: Filter) {
 }
 
 export function search() {
+  store.set({ query: id<HTMLInputElement>("jobSearch").value.trim().toLowerCase() });
   paint(true);
   listFiles();
 }
@@ -735,35 +813,20 @@ export function search() {
 export function toggleCreate() {
   const createOpen = !store.get().createOpen;
   store.set({ createOpen });
+  // Fetched ahead, so that typing does not wait for it.
+  if (createOpen) void more(true).catch(() => {});
   id(createOpen ? "jobName" : "newJob").focus();
 }
 
-let suggestion: Promise<SuggestReply> | null = null;
 export async function suggest(typed: string) {
-  const name = typed.trim();
-  store.set({ openable: false, filename: "" });
-  suggestion = null;
-  if (!name) return;
-  const pending = (suggestion = project<SuggestReply>("suggest", { name }));
-  try {
-    const { filename } = await pending;
-    if (pending !== suggestion || !id<HTMLInputElement>("jobName").value.trim()) return;
-    store.set({ filename, openable: true });
-  } catch (e) {
-    if (pending === suggestion) store.set({ filename: (e as Error).message });
-  }
+  await (await actions())?.suggest(hands, typed);
+  showErrors();
 }
 
-/** Enter in the name waits for the server's file name, then opens it. */
+/** Without the part nothing was suggested, so there is nothing to wait for. */
 export function openWhenSuggested() {
-  const pending = suggestion;
-  pending?.then(
-    () => {
-      if (suggestion === pending && store.get().createOpen && store.get().openable)
-        id<HTMLFormElement>("create").requestSubmit();
-    },
-    () => {},
-  );
+  // By the same way as suggest, so that the name typed last is asked about first.
+  void actions().then(found => found?.openWhenSuggested(hands));
 }
 
 export function openNewJob() {
@@ -775,8 +838,7 @@ export async function startExample(button: HTMLButtonElement) {
   actionError = "";
   showErrors();
   try {
-    const made = await project<ExampleReply>("example", { lang: lang() });
-    location.href = "/?file=" + encodeURIComponent(made.file);
+    await (await more()).makeExample(hands);
   } catch (e) {
     actionError = (e as Error).message;
     showErrors();
@@ -807,6 +869,23 @@ async function leave(e: MouseEvent) {
   headed = "";
   // Why it did not start is said here.
   if (!actionError && ![...refused.values()].some(said => said.at >= from)) location.href = to;
+}
+
+/** The heading stands close only where its line is full (jobs.css): it is
+    measured with its usual gaps first, whatever it says and however wide it is. */
+function closeUpWhenFull(heading: HTMLElement) {
+  const fit = () => {
+    heading.removeAttribute("data-tight");
+    // Higher than one line of it can be.
+    heading.toggleAttribute("data-tight", heading.offsetHeight > 80);
+    // Linux draws the same words some percent wider.
+    if (heading.offsetHeight > 80) heading.dataset.tight = "more";
+  };
+  new ResizeObserver(fit).observe(heading);
+  addEventListener("resize", fit);
+  new MutationObserver(fit).observe(heading, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  void document.fonts?.ready.then(fit);
+  fit();
 }
 
 /** What the page listens to and asks for once it is on screen. */
@@ -843,15 +922,16 @@ export function start() {
       if ((e.target as Element).closest?.("[data-tip]") === tipFor) hideTip();
     });
   addEventListener("scroll", hideTip, true);
-  new ResizeObserver(alignTables).observe(id("jobs").parentElement!);
   // The column headings stick under the title bar, whatever its height.
   new ResizeObserver(([entry]) =>
     id("jobs").style.setProperty("--bar", (entry.target as HTMLElement).offsetHeight + "px"),
   ).observe(document.querySelector(".heading")!);
+  closeUpWhenFull(document.querySelector<HTMLElement>(".heading")!);
   window.addEventListener("pageshow", e => {
     if (e.persisted) listFiles();
   });
   document.addEventListener("visibilitychange", () => schedule(0));
   listFiles();
   schedule(0);
+  schedulePart.load().then((part) => store.set({ schedule: part }), () => {});
 }

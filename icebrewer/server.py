@@ -10,26 +10,35 @@ import os
 import pkgutil
 import re
 import secrets
+import signal
+import socket
 import socketserver
+import sqlite3
 import sys
+import threading
 import time
 from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 from decimal import Decimal
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from contextvars import copy_context
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryFile
 from threading import Event, Lock, Thread
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from .arrow_values import readable
 from . import (
+    access,
+    ai_job,
+    ai_line,
+    job_ai,
     calculation,
     browse,
     budget,
     care_api,
     care_keep,
-    care_lock,
     chains,
     chosen as parts_chosen,
     connections,
@@ -39,17 +48,25 @@ from . import (
     job_diff,
     files,
     history_api,
+    hold as holding,
+    hold_api,
     job_history,
     jobs,
+    last_good,
     memory,
     night_server,
     notify,
+    own_files,
     overview,
     preview,
     python_assist,
+    db_tables,
     python_step,
     project_files,
     range_server,
+    project_notify,
+    schedule_api,
+    signin,
     reasons,
     resume as recovery,
     run_date,
@@ -83,7 +100,7 @@ from .pipeline import (
     same_value,
 )
 from .privacy import diagnostic
-from .state import Changed, content, digest, state_path, utf8_text
+from .state import Changed, StoreError, content, digest, state_path, utf8_text
 
 MAX_BODY = drafts.LIMIT
 PATIENCE = 20  # Seconds which a run may keep the request that started it.
@@ -124,12 +141,16 @@ ASKS_PYTHON = (
 PARTS = {
     f"/part/{name}.js": name
     for name in (
+        "editor-ai",
         "editor-code",
+        "editor-dialogs",
         "editor-files",
         "editor-history",
+        "editor-preview",
         "editor-yaml",
         "jobs-more",
         "python-ask",
+        "schedule",
     )
 }
 
@@ -145,6 +166,7 @@ def build_mark():
 
 def inline_bundle(page, name, sentences, nonce):
     """Put a page's built script and style into it, where the policy allows them."""
+    sentences = job_ai.words(sentences)
     built = Path(__file__).with_name("web")
     css = (built / f"{name}.css").read_text(encoding="utf-8")
     js = (built / f"{name}.js").read_text(encoding="utf-8")
@@ -157,6 +179,9 @@ def inline_bundle(page, name, sentences, nonce):
     return page.replace(f"<!-- {name}.css -->", f"<style>\n{css}</style>").replace(
         f"<!-- {name}.js -->",
         f'<meta name="icebrewer-build" content="{build_mark()}">\n'
+        # What the scripts read to show the screens of the job AI.
+        + ('<meta name="icebrewer-job-ai">\n' if job_ai.on() else "")
+        +
         f'<script type="application/json" id="i18n">{data}</script>\n'
         f'<script nonce="{nonce}">\n{js}</script>',
     )
@@ -168,6 +193,7 @@ def page_part(name, sentences):
 
     After an update of the program an open page may ask for a part which was
     built for another page. That part does nothing but say so."""
+    sentences = job_ai.words(sentences)
     built = Path(__file__).with_name("web")
     style = built / f"{name}.css"  # A part without one has its styles in the page.
     css = style.read_text(encoding="utf-8") if style.exists() else ""
@@ -222,7 +248,7 @@ def localize_drafts(result, lang):
             result[key] = list(map(say, value)) if isinstance(value, list) else say(value)
 
 
-def read_body(headers, stream):
+def read_body(headers, stream, *, whole_characters=True):
     lengths = headers.get_all("Content-Length", [])
     if (
         headers.get("Transfer-Encoding") is not None
@@ -237,6 +263,9 @@ def read_body(headers, stream):
     if len(data) != length:
         raise ValueError("Incomplete request")
     body = json.loads(data.decode("utf-8"))
+    if whole_characters and re.search(rb"\\u[dD][89a-fA-F]", data):
+        # Half a character fits in no file, database or answer.
+        json.dumps(body, ensure_ascii=False).encode("utf-8")
     if not isinstance(body, dict):
         raise ValueError("Expected JSON object")
     if isinstance(body.get("steps"), dict):
@@ -388,9 +417,17 @@ def editor_listing(root):
             if job is None:
                 items.append(dict(draft_only=True, **draft))
             else:
-                job["draft"] = dict(id=draft["id"], saved_at=draft["saved_at"])
+                job["draft"] = {
+                    k: draft[k] for k in ("id", "saved_at", "by") if k in draft
+                }
+    cut = None
+    with suppress(sqlite3.Error, StoreError, ValueError):
+        cut = chains.cut(root)
     return dict(
-        jobs=items, draft_ignored=result["ignored"], draft_aside=result["aside"]
+        jobs=items,
+        draft_ignored=result["ignored"],
+        draft_aside=result["aside"],
+        cut=cut,
     )
 
 
@@ -776,6 +813,7 @@ def unlisted(root, filename, action, body):
     if path.stat().st_size > 256 * 1024:
         said = strings("en")["fileTooLarge"]
         raise ValueError(said.format(file=filename, name=filename))
+    own_files.refuse(path, root)
     text = utf8_text(path, path.read_bytes())
     with suppress(RecursionError):
         # What is wrong with the text is what "icebrewer ui" would say.
@@ -808,21 +846,29 @@ def job_folder(root, path, body):
     return path.parent if path else root
 
 
-def describe_skipped(result, lang):
+def describe_skipped(result, lang, root):
     """Say which jobs after this one did not run, and what else a run or a
     registration has to say beside its rows."""
     if result.get("skipped_downstream"):
         result["skip_notes"] = [
-            strings(lang)[SKIPPED.get(reason, "skippedParents")].format(job=job)
+            strings(lang)[SKIPPED.get(reason, "skippedParents")].format(
+                job=jobs.called(root, job)
+            )
             for job, reason in result["skipped_downstream"].items()
         ]
     words = strings(lang)
     said = [
-        words["waitingJob"].format(job=job, parents=", ".join(parents))
+        words["waitingJob"].format(
+            job=jobs.called(root, job),
+            parents=", ".join(jobs.called(root, p) for p in parents),
+        )
         for job, parents in result.get("waiting_downstream", {}).items()
     ]
     said += [
-        words["strandedJob"].format(job=job, parents=", ".join(parents))
+        words["strandedJob"].format(
+            job=jobs.called(root, job),
+            parents=", ".join(jobs.called(root, p) for p in parents),
+        )
         for job, parents in result.get("stranded") or []
     ]
     if date := result.get("unused_date"):
@@ -877,6 +923,9 @@ def line_shown(root, lang):
                 where=t["linePlace"].format(place=item["place"]),
                 why=turns.reason(item, t, root),
             )
+            # A run of all goes on while its job waits, and can be ended.
+            if item.get("night"):
+                result.update(night=True, stoppable=True)
         return result
 
     short = found["short"]
@@ -906,7 +955,7 @@ def changed_elsewhere(root, path, name, seen):
         return {}
     if token == seen:
         return {}
-    by = drafts.writer(path, token)
+    by = drafts.writer(root, path, token)
     return {"changed": dict(by, revision=token, missing=data is None)}
 
 
@@ -1039,13 +1088,17 @@ def words_of_run(item, lang):
     """Say in one line why a run of the history stopped. The record's own
     words stay on the server."""
     error = item.pop("error", None)
-    if item.get("stopped"):
+    if item.get("held"):
+        item["reason"] = translate_error(holding.message(item["held"]), lang)
+        if refused := item.get("held_refused"):
+            item["held_refused"] = translate_error(refused, lang)
+    elif item.get("stopped"):
         # As the list of jobs says it: somebody stopped it, nothing broke off.
         item["reason"] = stopped_said(item, lang)
     elif error:
         item["reason"] = list_failure(error, lang)
     elif held := item.get("blocked_by"):
-        item["reason"] = held_because(held["name"], lang)
+        item["reason"] = held_because(held["name"], lang, held.get("held"))
     elif waits := item.get("retry"):
         item["reason"] = list_failure(waits["reason"], lang)
 
@@ -1134,6 +1187,10 @@ def request(
     if action == "table_name":
         storage.name(body["name"])
         return {}
+    if action == "owners":
+        from . import table_owners
+
+        return table_owners.request(root, body, path)
     if action == "table":
         from . import catalog_browse
 
@@ -1365,11 +1422,23 @@ def request(
                 raise Changed("stateChanged")
         document = compile_graph(parse(item["version"]))
         with dated(document["run_date"], body):
-            return files.append_risk(
+            risk = files.append_risk(
                 document["steps"],
                 Path(item["path"]).parent,
                 preview.readonly(root),
             )
+        from . import run_numbers
+
+        # What the editor would ask about before it runs this file. A list
+        # which starts it opens the editor for that question.
+        asked = dict(
+            job=body.get("job") or item["id"], file=item["path"], text=item["version"]
+        )
+        with dated(document["run_date"], body), connections.project(root):
+            found = run_numbers.check(
+                root, Path(item["path"]).parent, asked, body.get("date")
+            )
+        return dict(risk, replaces=[one["table"] for one in found["tables"]])
     if action in ("flow_state", "flow_stop", "flow_rows"):
         from . import flow
 
@@ -1447,7 +1516,7 @@ def request(
                 "run_date": None,
                 "own_run": drafts.registering.get(body.get("revision")) == token,
                 **({"saved": True} if saved else {}),
-                **({"by": drafts.writer(path, token)} if data is not None else {}),
+                **({"by": drafts.writer(root, path, token)} if data is not None else {}),
             }
             try:
                 rule = rule_of(data.decode() if data is not None else "{}", body)
@@ -1457,7 +1526,11 @@ def request(
                 answer["run_date"] = jobs.date_info(root, name, rule, body.get("date"))
             return answer
         if action != "open" and body.get("revision") != token:
-            raise Changed()
+            refused = Changed()
+            if access.person():
+                # The refusal says who saved and when, not only that someone did.
+                refused.by = drafts.writer(root, path, token)
+            raise refused
         text = utf8_text(path, data) if data is not None else "{}"
         # "Keep my edits" after the file went: the job the editor had open is
         # the base, so that what the editor does not show is written back too.
@@ -1502,6 +1575,26 @@ def request(
         from . import flow
 
         rule = rule_of(text, body)
+        if body.get("check"):
+            # The job as a run would save it, and whose it is: never the page's.
+            saved = text
+            if not body["check"].get("probe"):
+                form = form_of(body) if "run_date" in body else pipeline.KEEP
+                saved = render(text, body["steps"], form)
+            body = dict(
+                body,
+                check=dict(body["check"], text=saved, job=name, file=str(path)),
+            )
+            if not body["check"].get("numbers"):
+                # Whether to ask waits for no calculation, here or elsewhere.
+                from . import run_numbers
+
+                with dated(rule, body), connections.project(root):
+                    return dict(
+                        check=run_numbers.check(
+                            root, path.parent, body["check"], body.get("date")
+                        )
+                    )
         with dated(rule, body):
             answer = flow.request(root, path.parent, body, observed)
         if rule and "results" in answer:
@@ -1593,6 +1686,17 @@ def request(
         raw = parse(text)
         saved = compile_graph(raw, editor=True)["steps"]
         remap = pipeline.saved_ids(submitted, saved)
+        if action == "run" and not body.get("resume") and data != text.encode():
+            from . import run_check
+
+            run_check.refuse(
+                root,
+                path,
+                text,
+                data,
+                body.get("date"),
+                body.get("transform_only") is True,
+            )
 
         cleanup = {}
 
@@ -1611,6 +1715,8 @@ def request(
                         fresh=fresh,
                     )
                 )
+
+            placed = content(layout_file(path))
 
             def check():
                 current = prior
@@ -1646,6 +1752,9 @@ def request(
             layout = content(layout_file(path))
             if written != text.encode():
                 raise Changed()
+            if access.person() and (written, layout) != (data, placed):
+                body["wrote"] = drafts.version(root, path, written, layout)
+                body["rewrote"] = written != data  # The job file itself.
             # Both tokens describe exactly the file we saved, even if it is
             # edited again while the job runs. Only the registry may differ.
             token = editor_token(root, path, name, written, layout, applied)
@@ -1685,7 +1794,9 @@ def request(
             return exc.result
         if action == "save" or data != text.encode():
             # The change history. It neither fails nor delays what was saved.
-            job_history.saved(root, name, path, before=data)
+            job_history.saved(
+                root, name, path, before=data, wrote=body.get("wrote")
+            )
     doc = compile_graph(raw)
     steps = compile_graph(raw, editor=True)["steps"]
     positions(path, steps)
@@ -1719,6 +1830,7 @@ def request(
         "results": {},
         "connections": sorted(set(database.connections()) | set(connection_kinds)),
         "connection_kinds": connection_kinds,
+        "code_taken": python_assist.taken(root, path.parent),
         "catalog": connections.catalog(root),
     }
     run = None
@@ -1753,6 +1865,16 @@ def request(
                 transform_only=body.get("transform_only") is True,
                 on_unkept=lambda: response.update(version_kept=False),
                 from_start=body.get("from_start") is True,
+                same_source=body.get("same_source") is True,
+                new_tables=body.get("new_tables")
+                if body.get("new_tables") in ("from-start", "from-now")
+                else None,
+                # {step: the name it had, or null to start it anew}
+                was=body.get("was") if isinstance(body.get("was"), dict) else None,
+                # The names which the page listed when it asked.
+                shown=[str(name) for name in body["shown"]]
+                if isinstance(body.get("shown"), list)
+                else None,
             )
             response["memory"] = run.get("memory")
             response["skipped_downstream"] = run.get("skipped_downstream", {})
@@ -1799,10 +1921,29 @@ def request(
         step = steps[body["key"]]
         if step["type"] != "load" or step["table"] != body["table"]:
             raise ValueError("Target changed")
-        with care_lock.writing(root, [storage.name(step["table"])], wait=False):
-            storage.rollback(
-                storage.catalog(root), step["table"], int(body["snapshot"])
+        from . import group_rollback
+
+        # With the tables which were saved with it, as the table page does.
+        try:
+            went = group_rollback.rollback(
+                root,
+                storage.catalog(root),
+                step["table"],
+                int(body["snapshot"]),
+                expected=body.get("current"),
+                lang=language(body.get("lang")),
             )
+        except Changed as exc:
+            # The tables changed, not the job's file: no conflict to resolve.
+            raise ValueError(strings(language(body.get("lang")))[exc.key]) from exc
+        moved = [t["table"] for t in went["tables"]]
+        paused, airflow = went["paused"], went["airflow"]
+        if paused:
+            response["schedule_paused"] = paused
+            # Airflow is not held back by a pause: its DAG has to be.
+            response["schedule_airflow"] = airflow
+        if len(moved) > 1:
+            response["rolled_together"] = moved
     try:
         response["history"] = history(root, steps)
     except Exception as exc:
@@ -1987,6 +2128,33 @@ def clean(value, *, browser=False):
 class Server(ThreadingHTTPServer):
     # Five waiting connections, the default, reset the others of a burst.
     request_queue_size = 64
+    # Anyone can send a request a byte at a time, and each holds a thread and a
+    # file until it is whole. Only so many wait: the oldest makes room.
+    UNFINISHED = 128
+
+    def __init__(self, *args, **kwargs):
+        self.arriving = {}
+        self.arriving_lock = threading.Lock()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        with self.arriving_lock:
+            self.arriving[request] = None
+            over = len(self.arriving) > self.UNFINISHED
+            oldest = next(iter(self.arriving)) if over else None
+            self.arriving.pop(oldest, None)
+        if oldest is not None:
+            with suppress(OSError):
+                oldest.shutdown(socket.SHUT_RDWR)
+        super().process_request(request, client_address)
+
+    def arrived(self, request):
+        with self.arriving_lock:
+            self.arriving.pop(request, None)
+
+    def shutdown_request(self, request):
+        self.arrived(request)
+        super().shutdown_request(request)
 
     def server_bind(self):
         # HTTPServer also looks up the name of this address, which nothing here
@@ -2028,18 +2196,22 @@ def import_modules():
             importlib.import_module(f"{__package__}.{module.name}")
 
 
-def serve(path, port, root, lang=None, *, publish_port=None):
+def serve(path, port, root, lang=None, *, publish_port=None, **sign_in):
     # Only retain a validated column label for this UI session. Persistent
     # history contains categories, never the query or database exception.
     column_labels = {}
     import_modules()
     default_lang = language(lang)
-    bind = "127.0.0.1"
+    asked = signin.settings(publish_port=publish_port, **sign_in)
+    auth = signin.SignIn(root, asked, default_lang) if asked else None
+    bind = (asked and asked["host"]) or "127.0.0.1"
     if publish_port is not None:
         if not 1 <= publish_port <= 65535:
             raise ValueError(strings("en")["badPublish"])
         bind = "0.0.0.0"
-        print(strings(default_lang)["publishWarning"], file=sys.stderr, flush=True)
+        key = "publishSignInWarning" if auth else "publishWarning"
+        said = strings(default_lang).get(key, key)
+        print(said, file=sys.stderr, flush=True)
     override = memory.current_override()
     if path and path.suffix.lower() not in {".yaml", ".yml"}:
         raise ValueError("Expected a .yaml or .yml file")
@@ -2056,6 +2228,8 @@ def serve(path, port, root, lang=None, *, publish_port=None):
     # answers to those which took longer than a request stays open.
     accepted = OrderedDict()
     answers = OrderedDict()
+    # Who started each of those, where people sign in.
+    askers = OrderedDict()
 
     def note(notes, key, value):
         with admission:
@@ -2087,6 +2261,16 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             if Path(job["filename"]).name != job["filename"]:
                 raise ValueError(strings("en")["jobTaken"])
             base = root
+        if body.get("op") == "name":
+            # The job's own file name, also where the page has none of it.
+            named = (
+                jobs.lookup(root, job)["path"]
+                if isinstance(job, str)
+                else job["filename"]
+                if isinstance(job, dict)
+                else path or ""
+            )
+            body = dict(body, filename=Path(named).name)
         return python_assist.request(root, base, body, lang)
 
     def jobs_to_run(route, body):
@@ -2212,6 +2396,8 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             "/tables",
             # Trying code may take long, and its stop must get through.
             "/python",
+            # A database may be slow to answer, and its stop must get through.
+            "/db_tables",
             # Table care keeps its own locks, and its stop must get through.
             "/care_list",
             "/care_table",
@@ -2222,6 +2408,11 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             "/table_tree",
             "/table_view",
             "/table_rollback",
+            "/table_state",
+            "/table_rows",
+            "/table_rows_stop",
+            "/table_back_plan",
+            "/table_dropped",
             "/table_lineage",
             # The change history keeps its own lock, and Git can take long.
             *(f"/changes_{name}" for name in history_api.APART),
@@ -2238,6 +2429,14 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             "/ai_tools",
             *range_server.ROUTES,
             *night_server.ROUTES,
+            # It reads a source again, and the other keeps the lock of its job.
+            *hold_api.ROUTES,
+            # They read and write the schedule only, under its own locks.
+            *schedule_api.ROUTES,
+            # The webhook of the project: its own file, and a test which waits.
+            *project_notify.ROUTES,
+            # A draft of the AI keeps its own locks, and its stop must get through.
+            *(ai_job.ROUTES if job_ai.on() else ()),
         ):
             yield
             return
@@ -2299,6 +2498,28 @@ def serve(path, port, root, lang=None, *, publish_port=None):
         finally:
             operation.acquire()
 
+    def run_failed(job, run_id):
+        if auth:
+            auth.record(
+                access.person(),
+                "run_failed",
+                "fail",
+                job=job,
+                outcome="failed",
+                run_id=run_id,
+            )
+
+    @contextmanager
+    def failure_kept(job, run_id):
+        try:
+            yield
+        except turns.NotStarted:
+            raise
+        except Exception as exc:
+            if getattr(exc, "status", None) != "stopped" and not jobs.ran_nothing(exc):
+                run_failed(getattr(exc, "downstream", None) or job, run_id)
+            raise
+
     def day_apart(root, target, run_id=None, only=False, **options):
         """One day of a range, in a process and with a place in the line."""
         name = jobs.file_id(root, target) if isinstance(target, Path) else target
@@ -2306,19 +2527,36 @@ def serve(path, port, root, lang=None, *, publish_port=None):
         turn = worker.claim(root, name, now=now, **options)
         note(range_days, turn.id, (name, ranges.current_id(name)))
         ranges.claimed(name, turn.id)
-        return running.run(
-            root, target, turn=turn, run_id=run_id, alone=only, now=now, **options
-        )
+        with failure_kept(name, run_id):
+            return running.run(
+                root,
+                target,
+                turn=turn,
+                run_id=run_id,
+                alone=only,
+                now=now,
+                **options,
+            )
 
     def night_apart(run_id, resume=True):
         with notify.localized(None), memory.override(override):
-            return running.run(
-                root, None, night=True, resume=resume, run_id=run_id
-            )
+            with failure_kept(None, run_id):
+                report = running.run(
+                    root, None, night=True, resume=resume, run_id=run_id
+                )
+        for job, item in report["jobs"].items():
+            refused = "refused" in item or item.get("error") == "No failed run to resume"
+            # One which was left alone says why, and is no new failure.
+            left = item.get("status") in ("stopped", "skipped")
+            if "error" in item and not left and not refused:
+                run_failed(job, report["run_id"])
+        return report
 
-    def resume_apart(job, run_id):
+    def resume_apart(job, run_id, accept=False):
+        how = dict(accept=True) if accept else dict(resume=True)
         with notify.localized(None), memory.override(override):
-            return running.run(root, job, run_id=run_id, resume=True)
+            with failure_kept(job, run_id):
+                return running.run(root, job, run_id=run_id, **how)
 
     ranges = range_server.Ranges(root, range_reason, day_apart, opened=path)
     nights = night_server.Nights(root, night_apart, resume_apart)
@@ -2387,8 +2625,10 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             with admission:
                 pending.discard(name)
             note(ended, run_id, result)
+            if result.get("error") and not only:
+                run_failed(name, run_id)
 
-        Thread(target=work, daemon=True).start()
+        Thread(target=copy_context().run, args=(work,), daemon=True).start()
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 15
@@ -2405,13 +2645,13 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             pass
 
         def valid_host(self):
-            return self.headers.get_all("Host") == [browser_host]
+            return self.headers.get_all("Host") == [host]
 
         def elsewhere(self):
             """A page which was opened under another name or port than this one
             listens on: say how to open it, not only that it is refused."""
             said = strings(self.language())["openHere"].format(
-                address=f"http://{browser_host}/"
+                address=f"{origin}/"
             )
             page = f'<!doctype html><meta charset="utf-8"><title>Icebrewer</title><p>{html.escape(said)}</p>'
             self.reply(page.encode(), "text/html", status=403)
@@ -2420,8 +2660,12 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             body = {"error": translate_error(message, self.language())}
             self.reply(json.dumps(body).encode(), "application/json", status=status)
 
-        def reply(self, data, mime, nonce=None, status=200, cache="no-store"):
+        def reply(
+            self, data, mime, nonce=None, status=200, cache="no-store", cookies=()
+        ):
             self.send_response(status)
+            for cookie in cookies:
+                self.send_header("Set-Cookie", cookie)
             if nonce:
                 self.send_header(
                     "Content-Security-Policy",
@@ -2453,10 +2697,31 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                     return value
             return default_lang
 
+        def turn_away(self, status, said, cookies=()):
+            """A refusal of sign-in, in words of the page's language."""
+            said = dict(said)
+            if key := said.pop("key", None):
+                said["error"] = strings(self.language()).get(key, key)
+            elif "error" not in said:
+                key = {401: "signedOut", 403: "notAllowed"}.get(status)
+                if said.get("mustChange"):
+                    key = "mustChangeFirst"
+                said["error"] = strings(self.language()).get(key, key)
+            data = json.dumps(said).encode()
+            self.reply(data, "application/json", status=status, cookies=cookies)
+
         def do_GET(self):
+            self.server.arrived(self.connection)
+            route = self.path.partition("?")[0]
+            # Asked by what keeps the server running, which knows no host name.
+            if auth and route == "/healthz":
+                return self.reply(b"ok", "text/plain")
             if not self.valid_host():
                 return self.elsewhere()
-            route = self.path.partition("?")[0]
+            if route == "/api/run-changes":
+                return self.run_changes()
+            if route in ("/api/ai/talk", "/api/ai/about") and job_ai.on():
+                return self.of_ai(route[1:])
             if route == "/icebrewer.svg":
                 return self.reply(
                     Path(__file__).with_name("icebrewer.svg").read_bytes(),
@@ -2470,14 +2735,26 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                     # The pages name the font release in the URL (?v=).
                     cache="public, max-age=31536000, immutable",
                 )
-            if route in PARTS:
+            if route in PARTS and (job_ai.on() or PARTS[route] != "editor-ai"):
                 return self.reply(
                     page_part(PARTS[route], strings(self.language())).encode(),
                     "text/javascript",
                 )
-            if route not in ("/", "/connections", "/jobs", "/care", "/history"):
+            pages = ("/", "/connections", "/jobs", "/care", "/history")
+            if auth and route in signin.PAGE_ROUTES:
+                pages += (route,)
+            if route not in pages:
                 return self.send_error(404)
-            bundle = (
+            own, person, me, status = None, None, None, 200
+            if auth:
+                try:
+                    found = auth.page(self, route)
+                except StoreError as exc:
+                    return self.refuse(str(exc), 500)
+                if found is None:
+                    return
+                own, person, me, status = found
+            bundle = own or (
                 "care"
                 if route == "/care"
                 else "connections"
@@ -2516,9 +2793,11 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                 header = (
                     Path(__file__).with_name("header.html").read_text(encoding="utf-8")
                 )
+                if auth:
+                    header = auth.header(header, person)
                 current = (
                     route
-                    if route in ("/connections", "/care", "/history")
+                    if route in ("/connections", "/care", "/history", "/admin")
                     else "/jobs"
                 )
                 link = f'href="{current}"'
@@ -2537,32 +2816,155 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                     if warnings
                     else "",
                 )
+            # A signed-in page with the rail has the account menu after its own.
+            menu = me and not me["view"] and 'id="rail"' in page
+            if menu:
+                mark = f"<!-- {bundle}.js -->"
+                page = page.replace(
+                    mark, f"{mark}\n<!-- account.css -->\n<!-- account.js -->"
+                )
             # Last, so that no replacement above rewrites a text of the bundle.
             page = inline_bundle(page, bundle, strings(lang), nonce)
-            self.reply(
-                page.encode(),
-                "text/html",
-                nonce,
-            )
+            if menu:
+                page = inline_bundle(page, "account", strings(lang), nonce)
+            if me:
+                # Before the sentences, the first of the page's own blocks.
+                said = dict(me, rules=access.rules())
+                block = json.dumps(said, ensure_ascii=False, separators=(",", ":"))
+                block = block.replace("<", "\\u003c")
+                mark = '<script type="application/json" id="i18n">'
+                page = page.replace(
+                    mark,
+                    f'<script type="application/json" id="me">{block}</script>\n{mark}',
+                    1,
+                )
+            self.reply(page.encode(), "text/html", nonce, status=status)
+
+        def run_changes(self):
+            """What differs in one run from the last success of its job."""
+            if auth:
+                try:
+                    _, person = auth.who(self)
+                except StoreError as exc:
+                    return self.refuse(str(exc), 500)
+                if person is None:
+                    return self.turn_away(401, dict(signin=True))
+                if person.must_change or not access.holds(
+                    person, access.needed("api/run-changes", {})
+                ):
+                    return self.turn_away(403, dict(denied="jobs.view", permissions=[]))
+            asked = parse_qs(urlsplit(self.path).query)
+            job = asked.get("job", [""])[0]
+            run_id = asked.get("run", [""])[0]
+            try:
+                found = last_good.since_success(root, job, run_id)
+            except (ValueError, StoreError) as exc:
+                return self.refuse(str(exc), 500)
+            if found and found["reason"]:
+                found["reason"] = translate_error(found["reason"], self.language())
+            data = json.dumps(found, default=str).encode()
+            self.reply(data, "application/json")
+
+        def of_ai(self, operation):
+            """The talk and the description of a job, asked for by GET; and
+            the talk cleared, by DELETE."""
+            person = None
+            if auth:
+                _, person = auth.who(self)
+                if person is None:
+                    return self.turn_away(401, dict(signin=True))
+                needed = access.needed(operation, {})
+                if person.must_change or not access.holds(person, needed):
+                    return self.turn_away(403, auth.missing(person, needed))
+            query = dict(parse_qsl(urlsplit(self.path).query))
+            body = {}
+            if "job" in query:
+                body["job"] = query["job"]
+            elif "file" in query:
+                body["job"] = dict(filename=query["file"])
+            clear = self.command == "DELETE"
+            with access.acting(person):
+                try:
+                    result = ai_job.request(
+                        root, "api/ai/clear" if clear else operation, body,
+                        self.language(),
+                    )
+                except (ValueError, KeyError) as exc:
+                    return self.refuse(str(exc), 400)
+                if auth and clear:
+                    auth.record(person, "ai_job_history", "ai", job=query.get("job"))
+            data = json.dumps(result, default=str).encode()
+            self.reply(data, "application/json")
+
+        def do_DELETE(self):
+            self.server.arrived(self.connection)
+            if (
+                self.path.partition("?")[0] != "/api/ai/talk"
+                or not job_ai.on()
+                or not self.valid_host()
+                or self.headers.get_all("Origin") != [origin]
+            ):
+                return self.send_error(403)
+            self.of_ai("api/ai/talk")
 
         def do_POST(self):
             if (
                 not self.valid_host()
-                or self.headers.get_all("Origin") != ["http://" + browser_host]
+                or self.headers.get_all("Origin") != [origin]
                 or self.headers.get_content_type() != "application/json"
             ):
                 return self.send_error(403)
+            person = None
             try:
-                body = read_body(self.headers, self.rfile)
+                if auth:
+                    person, body = auth.admit(self, read_body)
+                else:
+                    # Without sign-in whoever gets this far may do everything.
+                    self.server.arrived(self.connection)
+                    # As before there was sign-in: half a character is taken.
+                    body = read_body(
+                        self.headers, self.rfile, whole_characters=False
+                    )
+            except signin.Answer as exc:
+                return self.turn_away(exc.status, exc.body)
             except OverflowError:
                 return self.refuse("Request too large", 413)
-            except (ValueError, RecursionError, TimeoutError):
+            except (ValueError, RecursionError, TimeoutError) as exc:
+                if isinstance(exc, StoreError):
+                    return self.refuse(str(exc), 500)
                 return self.refuse("Invalid JSON request", 400)
+            self.server.arrived(self.connection)
+            if auth and self.path[1:] in auth.ROUTES:
+                try:
+                    status, said, cookies = auth.answer(
+                        self, self.path[1:], person, body
+                    )
+                except signin.Answer as exc:
+                    return self.turn_away(exc.status, exc.body)
+                except StoreError as exc:
+                    return self.refuse(str(exc), 500)
+                if status != 200:
+                    return self.turn_away(status, said, cookies)
+                data = json.dumps(said).encode()
+                return self.reply(data, "application/json", cookies=cookies)
+            with access.acting(person):
+                self.act(body)
+
+        def act(self, body):
+            person = access.person()
+            who = person and person.id
             if self.path == "/ran":
                 with admission:
-                    data = answers.get(body.get("run_id"), LOST)
-                    if data is not None:
-                        answers.pop(body.get("run_id"), None)
+                    if askers.get(body.get("run_id"), who) != who:
+                        data = None
+                        refused = True
+                    else:
+                        refused = False
+                        data = answers.get(body.get("run_id"), LOST)
+                        if data is not None:
+                            answers.pop(body.get("run_id"), None)
+                if refused:
+                    return self.turn_away(403, dict(denied=None, permissions=[]))
                 if data is LOST:
                     text = translate_error(str(worker.Lost()), self.language())
                     data = json.dumps({"error": text}).encode()
@@ -2589,18 +2991,27 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                         answers[key] = found[0]
                 over.set()
 
-            Thread(target=work, daemon=True).start()
+            Thread(target=copy_context().run, args=(work,), daemon=True).start()
             if not over.wait(PATIENCE) and isinstance(key, str):
                 with admission:
                     if not found:
                         answers[key] = None
+                        person = access.person()
+                        askers[key] = person and person.id
                         while len(answers) > 32:
-                            answers.popitem(last=False)
+                            askers.pop(answers.popitem(last=False)[0], None)
                         return json.dumps({"pending": key}).encode()
             over.wait()
             return found[0]
 
         def answer(self, body):
+            body.pop("wrote", None)  # Of the server only.
+            body.pop("rewrote", None)
+
+            def keep(result):
+                if auth:
+                    auth.keep(access.person(), self.path[1:], body, result)
+
             only = self.path == "/register"
             apart = (only or self.path == "/start") and body.get("detach") is True
             # Only a screen which can ask says so. It is asked before anything starts.
@@ -2617,6 +3028,8 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                         with TemporaryFile() as output:
                             filename, length = download(body, root, output)
                             output.seek(0)
+                            # Before it is sent: a tab may close in between.
+                            keep({})
                             try:
                                 self.send_response(200)
                                 self.send_header(
@@ -2656,10 +3069,33 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                         # The day has ended, and the range goes on to the next.
                         ranges.stop_after(*range_days[body["id"]])
                         result = {}
+                    elif self.path == "/db_tables":
+                        result = db_tables.request(root, body, self.language())
                     elif self.path == "/python":
                         result = python_request(body, self.language())
                     elif self.path in night_server.ROUTES:
                         result = nights.request(self.path[1:], body)
+                    elif self.path in hold_api.ROUTES:
+                        result = hold_api.request(root, self.path[1:], body)
+                    elif self.path in ai_job.ROUTES and job_ai.on():
+                        tab = None
+                        if self.path == "/ai_job_preview":
+                            tab = self.headers.get(ai_line.HEADER)
+                        try:
+                            with ai_line.preview_of(tab):
+                                result = ai_job.request(
+                                    root, self.path[1:], body, self.language()
+                                )
+                        except memory.Stopped:
+                            result = dict(state="cancelled")
+                    elif self.path in project_notify.ROUTES:
+                        result = project_notify.request(
+                            root, self.path[1:], body, self.language()
+                        )
+                    elif self.path in schedule_api.ROUTES:
+                        result = schedule_api.request(
+                            root, self.path[1:], body, self.language()
+                        )
                     else:
                         result = request(
                             path,
@@ -2711,7 +3147,7 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                                 if isinstance(k, str) and k in ended
                             }
                         for item in done.values():
-                            describe_skipped(item, lang)
+                            describe_skipped(item, lang, root)
                             if item.get("error"):
                                 item["error"] = translate_error(item["error"], lang)
                         if done:
@@ -2725,6 +3161,8 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                 }
             except Changed as exc:
                 result = {"error": strings(self.language())[exc.key], "conflict": True}
+                if by := getattr(exc, "by", None):
+                    result["by"] = by
             except DuplicateKey as exc:
                 result = {"error": str(exc), "duplicate": exc.key, "line": exc.line}
             except Exception as exc:
@@ -2735,12 +3173,13 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                 }
                 if missing := parts_chosen.missing_parts(exc):
                     result["missing_parts"] = missing
+            keep(result)
             localize_drafts(result, self.language())
             if result.get("error") in drafts.ERROR_CODES or self.path == "/draft_get":
                 # Editor-localized codes and opaque typed input must round-trip.
                 return json.dumps(result).encode()
             lang = self.language()
-            describe_skipped(result, lang)
+            describe_skipped(result, lang, root)
             if self.path == "/changes_rows":
                 for found in (result.get("before"), result.get("after")):
                     if found and found.get("error"):
@@ -2753,7 +3192,7 @@ def serve(path, port, root, lang=None, *, publish_port=None):
             if self.path == "/history_week":
                 for item in result.get("runs", []):
                     words_of_run(item, lang)
-            past = self.path in ("/past", "/history_run", "/resume_run")
+            past = self.path in ("/past", "/history_run", "/resume_run", "/accept_run")
             if past or self.path in night_server.ROUTES:
                 key = "night_view" if past else "night"
                 night = result.get(key) or {}
@@ -2786,6 +3225,18 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                                 label
                             )
             for job in [*result.get("jobs", []), *result.get("fileInfo", {}).values()]:
+                last = job.get("last") or {}
+                if last.get("status") == "held" and last.get("held"):
+                    # No step failed: what held it back, and why it stays so.
+                    job["failure_reason"] = ". ".join(
+                        translate_error(said, lang)
+                        for said in (
+                            holding.message(last["held"]),
+                            last.get("held_refused"),
+                        )
+                        if said
+                    )
+                    continue
                 for key, step in (job.get("last") or {}).get("steps", {}).items():
                     if (job.get("last") or {}).get("stopped"):
                         continue  # Said below, for the run as a whole.
@@ -2804,7 +3255,7 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                     elif (job.get("last") or {}).get("interrupted"):
                         job["failure_reason"] = list_failure("Interrupted", lang)
                     elif blocked := (job.get("last") or {}).get("blocked_by"):
-                        job["failure_reason"] = held_because(blocked["name"], lang)
+                        job["failure_reason"] = held_because(blocked["name"], lang, blocked.get("held"))
                     elif waits := (job.get("last") or {}).get("retry"):
                         job["failure_reason"] = list_failure(waits["reason"], lang)
             if waits := (result.get("run") or {}).get("retry"):
@@ -2866,13 +3317,27 @@ def serve(path, port, root, lang=None, *, publish_port=None):
                 mine = next(
                     (
                         entry
-                        for entry in line_shown(root, self.language())["running"]
+                        for part in ("running", "waiting")
+                        for entry in line_shown(root, self.language())[part]
                         if entry["job"] == body.get("job") and entry.get("stoppable")
                     ),
                     None,
                 )
                 if mine:
                     result["stop"] = dict(id=mine["id"], night=mine["night"])
+            if self.path == "/history_run" and result.get("run_id"):
+                began = jobs.began(root, str(body.get("job")), result["run_id"])
+                if began and began["by"] != "page":
+                    result["by"] = {began["by"]: True}
+                elif began and auth:
+                    if by := auth.started_by(access.person(), began.get("user")):
+                        result["by"] = by
+            if self.path in ("/history_run", "/accept_run") and result.get("held"):
+                result["held_said"] = translate_error(
+                    holding.message(result["held"]), lang
+                )
+                if refused := result.get("held_refused"):
+                    result["held_refused"] = translate_error(refused, lang)
             if self.path == "/history_run":
                 for item in result.get("steps", {}).values():
                     if item.get("error"):
@@ -2897,15 +3362,22 @@ def serve(path, port, root, lang=None, *, publish_port=None):
         browser_host = (
             "127.0.0.1" if publish_port == 80 else f"127.0.0.1:{browser_port}"
         )
+        origin, host = f"http://{browser_host}", browser_host
+        if auth:
+            auth.start(browser_host)
+            origin, host = auth.origin, auth.host
+        by_hand = False
         try:
             # Inside, since a signal can arrive as soon as the address is out.
-            print(f"http://{browser_host}/", flush=True)
+            print(f"{origin}/", flush=True)
             server.serve_forever()
         except KeyboardInterrupt:
+            by_hand = True
             return
         except SystemExit as stop:  # A signal, raised by the command line.
             global _leaving
             _leaving = stop.code
+            by_hand = stop.code == 128 + signal.SIGINT
             raise
         finally:
-            running.close()
+            running.close(by_hand=by_hand)

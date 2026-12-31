@@ -1,10 +1,13 @@
 """What the pages and "icebrewer changes" ask of the change history."""
 
 import sys
+from pathlib import Path
 
+from . import access
 from . import history_remote as remote
 from . import history_rows
 from . import job_history as history
+from . import schedule_file
 from .i18n import format_time, strings
 
 # The requests which write no file of the project. They need not wait for a
@@ -34,6 +37,39 @@ def choices_of(body):
     return found
 
 
+def keep_code(root, chosen, record):
+    """Refuse a restore which would write Python, or change who runs the
+    schedule, the time of a job or table care, for somebody who may not."""
+    person = access.person()
+    if person is None or person.admin:
+        return
+    root = Path(root).resolve()
+    repo = history.opened(root)
+    found, _ = history.targets(root, repo, chosen, history.record_of(repo, record))
+    changed = [
+        (name, item["now"][name], data)
+        for item in found.values()
+        for name, data in item["old"].items()
+        if data != item["now"][name]
+    ]
+    if "python.write" not in person.permissions and any(
+        name.endswith(".py") for name, _, _ in changed
+    ):
+        raise ValueError(
+            "This earlier version would change Python code, which needs the "
+            "permission to write Python"
+        )
+    for name, now, data in changed:
+        if Path(name).name.casefold() == schedule_file.NAME:
+            schedule_file.keep_place(_text(now), _text(data))
+            schedule_file.keep_care(_text(now), _text(data))
+            schedule_file.keep_times(_text(now), _text(data))
+
+
+def _text(data):
+    return None if data is None else data.decode("utf-8", "replace")
+
+
 def request(root, action, body):
     """Answer one request of a page, named "changes_" and one of ``ACTIONS``."""
     action = action.removeprefix("changes_")
@@ -41,7 +77,12 @@ def request(root, action, body):
         return history.status(root)
     if action == "list":
         return history.listing(
-            root, body["job"], body.get("limit", 100), body.get("offset", 0)
+            root,
+            body["job"],
+            body.get("limit", 100),
+            body.get("offset", 0),
+            body.get("record"),
+            body.get("since"),
         )
     if action == "read":
         return history.read(root, body["job"], body["record"])
@@ -54,6 +95,7 @@ def request(root, action, body):
     if action == "restore_preview":
         return history.restore_preview(root, names(body), body["record"])
     if action == "restore":
+        keep_code(root, names(body), body["record"])
         return history.restore(root, names(body), body["record"], body.get("expect"))
     if action == "record":
         title = body.get("title")

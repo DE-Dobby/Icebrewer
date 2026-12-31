@@ -42,7 +42,9 @@ const c = ko ? {
     ['담기 전에 확인하고 싶어요', '바뀔 행을 미리 봐요', 'guide/#적재-전-변경-사항-비교'],
     ['잘못 담은 걸 되돌리고 싶어요', '이전 스냅샷을 골라요', 'first-table/#담기--적재하고-이전-상태로-되돌려요'],
     ['파이썬 코드를 쓰고 싶어요', '함수를 단계로 끼워 넣어요', 'python/'],
-    ['Airflow로 돌리고 싶어요', '작업 하나를 명령 하나로 실행해요', 'guide/#작업-등록'],
+    ['API에서 데이터를 모으고 싶어요', 'Python 코드로 수집해요', 'collect/'],
+    ['정해진 시각에 돌리고 싶어요', '내 컴퓨터에서 예약해요', 'schedule/'],
+    ['Airflow로 돌리고 싶어요', '작업들을 DAG 파일로 출력해요', 'airflow/'],
   ],
 } : {
   title: 'Icebrewer documentation', steps: 'Your first table in three steps', want: 'What do you want to do?', limits: 'Where it does not fit',
@@ -53,7 +55,9 @@ const c = ko ? {
     ['Check before loading', 'See which rows would change', 'guide/#compare-before-loading'],
     ['Undo a bad load', 'Choose an earlier snapshot', 'first-table/#pour--load-and-restore'],
     ['Use my own Python code', 'Call a function as a step', 'python/'],
-    ['Run it from Airflow', 'One command runs a job', 'guide/#register-jobs'],
+    ['Collect from an API', 'Write the collecting in Python', 'collect/'],
+    ['Run on a schedule', 'Your computer runs the jobs', 'schedule/'],
+    ['Run it from Airflow', 'Print a DAG file of your jobs', 'airflow/'],
   ],
 };
 const latest = posts(lang).slice(0, 3);

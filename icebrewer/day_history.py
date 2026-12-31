@@ -9,14 +9,14 @@ import json
 from contextlib import suppress
 from datetime import datetime, timezone
 
-from . import chains, job_versions, jobs, overview, project_files, resume
+from . import chains, hold_api, job_versions, jobs, overview, project_files, resume
 from .pipeline import RULES, compile_graph, parse
-from .state import state_path
+from .state import state_path, shown_name
 
 DAYS = 7
 SHOWN = 200
-ATTENTION = ("failed", "partial", "interrupted", "not_run")
-COUNTS = ("committed", "added", "updated", "deleted", "outcome")
+ATTENTION = ("failed", "partial", "interrupted", "not_run", "held")
+COUNTS = ("committed", "added", "updated", "deleted", "outcome", "gap")
 
 
 def moment(text):
@@ -34,8 +34,18 @@ def names(definitions):
         title = None
         with suppress(ValueError):
             title = overview.definition(item["version"])[0]
-        found[job] = job if title is None else str(title)
+        found[job] = shown_name(job, item.get("path"), title)
     return found
+
+
+def file_names(root, ids):
+    """The files of those jobs which only have a file here and whose ID says
+    nothing, as one of 매출.yaml does. The job list calls them by the file."""
+    hidden = {k for k in ids if k.startswith("job_")}
+    if not hidden:
+        return {}
+    found = ((project_files.job_id(root / f), f) for f in project_files.discover(root))
+    return {key: name for key, name in found if key in hidden}
 
 
 def recover(db, root, running):
@@ -45,6 +55,27 @@ def recover(db, root, running):
             with jobs.lock(root, job):
                 jobs.recover(db, job, root)
                 db.commit()
+
+
+def mark_rebuilt(db, job, run_id, entries):
+    """Say of a gap of an older run that its table was built anew since: a later
+    run of the job wrote the table and recorded no gap."""
+    open_gaps = {e["table"]: e for e in entries if e.get("gap")}
+    if not open_gaps:
+        return
+    later = db.execute(
+        "SELECT steps,sources FROM runs WHERE job=? AND rowid>"
+        "(SELECT rowid FROM runs WHERE job=? AND run_id=?) ORDER BY rowid",
+        (job, job, run_id),
+    )
+    for steps, sources in later:
+        targets = (json.loads(sources or "{}").get(resume.KEY) or {}).get("targets", {})
+        for key, step in json.loads(steps or "{}").items():
+            table = step.get("table") or targets.get(key)
+            if step.get("committed") is None or step.get("gap"):
+                continue
+            if entry := open_gaps.pop(table, None):
+                entry["gap"] = dict(entry["gap"], rebuilt=True)
 
 
 def week(root, edges, day, *, job=None, only=None, limit=SHOWN):
@@ -111,11 +142,14 @@ def week(root, edges, day, *, job=None, only=None, limit=SHOWN):
                 shown,
             ).fetchall()
     called = names(definitions)
+    called.update(file_names(root, set(ran) - set(definitions)))
     place = {rowid: i for i, rowid in enumerate(shown)}
+    runs = [summary(row, called) for row in sorted(rows, key=lambda r: place[r["rowid"]])]
+    with jobs.database(root) as db:
+        for found in runs:
+            mark_rebuilt(db, found["job"], found["run_id"], found["tables"])
     empty.update(
-        runs=[
-            summary(row, called) for row in sorted(rows, key=lambda r: place[r["rowid"]])
-        ],
+        runs=runs,
         more=len(chosen) - len(shown),
         choices=sorted(
             (
@@ -156,6 +190,12 @@ def summary(row, called):
             dict(
                 table=step.get("table") or targets.get(key),
                 **{k: step[k] for k in COUNTS if k in step},
+                # A replace from a value on: rows written again are no rows added.
+                **(
+                    {"replaced": overview.split(step["replaced"])}
+                    if step.get("replaced")
+                    else {}
+                ),
             )
             for key, step in steps.items()
             if step.get("table") or key in targets
@@ -178,6 +218,10 @@ def summary(row, called):
         found["blocked_by"] = dict(
             job=blocker, name=called.get(blocker, held.get("name") or blocker)
         )
+        if held.get("held"):
+            found["blocked_by"]["held"] = True
+    if row["status"] == "held" and state.get("held"):
+        found["held"] = state["held"]
     if row["status"] == "running" and state.get("retry"):
         found["retry"] = state["retry"]
     return found
@@ -220,6 +264,17 @@ def graph(text):
     ]
 
 
+def asked_tables(root, text):
+    """What a run of the job as it is now would stop at to ask about its tables."""
+    from . import collect, connections, preview
+
+    # The page of a run is shown also where the tables cannot be read.
+    with suppress(Exception), connections.project(root):
+        steps = compile_graph(parse(text), editor=True)["steps"]
+        return collect.screen_questions(steps, preview.readonly(root))
+    return []
+
+
 def run(root, job, run_id):
     """One run as history keeps it, with the flow as it was then.
 
@@ -229,6 +284,7 @@ def run(root, job, run_id):
     job, run_id = str(job), str(run_id)
     detail = jobs.logs(root, job, run_id)
     with jobs.database(root) as db:
+        mark_rebuilt(db, job, run_id, list(detail.get("steps", {}).values()))
         row = db.execute(
             "SELECT revision,sources FROM runs WHERE job=? AND run_id=?"
             " ORDER BY rowid DESC",
@@ -244,6 +300,14 @@ def run(root, job, run_id):
     if text is not None:
         with suppress(ValueError):
             flow = graph(text)
+    if item:
+        with suppress(ValueError):
+            detail["hold_rule"] = hold_api.rule_of(item["version"])
+            detail["hold_applies"] = hold_api.applies(item["version"])
+            detail["hold_adding"] = hold_api.adding_tables(item["version"])
+            detail["applied"] = jobs.applied(item)
+    if held := detail.get("held"):
+        detail["held_now"] = hold_api.table_rows(root, held["tables"])
     if not item:
         # A job which only has a file here goes on from the editor.
         detail["file"] = next(
@@ -256,13 +320,20 @@ def run(root, job, run_id):
         )
     detail.update(
         job=job,
-        name=names({job: item}).get(job) if item else job,
+        name=names({job: item})[job] if item else file_names(root, {job}).get(job, job),
         registered=bool(item),
         flow=flow,
         changed=bool(item) and current != row["revision"],
         # Why the file of that time is missing, where it is.
         kept=state.get("definition"),
     )
+    if detail.get("status") not in ("success", "running", "not_run"):
+        now = item["version"] if item else None
+        if detail.get("file"):
+            with suppress(OSError, ValueError):
+                now = (root / detail["file"]).read_text(encoding="utf-8")
+        if now:
+            detail["new_tables"] = asked_tables(root, now)
     if detail.get("night"):
         detail["night_view"] = chains.view(root, run_id)
     if detail.get("night") or detail.get("attempts"):

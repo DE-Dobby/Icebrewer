@@ -1,6 +1,7 @@
 // The command which connects an AI tool to the table.
 import { useRef, useState } from "react";
 import { t } from "../core/i18n";
+import { can, useMe } from "../core/can";
 import { editorRead } from "../core/server";
 import type { PanelProps } from "../editor/registry";
 import { useEditor } from "../editor/useEditor";
@@ -9,8 +10,9 @@ let kind = "code", opened = false;
 
 export function AiTools({ n }: PanelProps) {
   useEditor();
+  useMe();
   const table = n.c[0][1].trim();
-  return table ? <Box key={table} table={table} /> : null;
+  return table && can("ai_tools") ? <Box key={table} table={table} /> : null;
 }
 
 function Box({ table }: { table: string }) {

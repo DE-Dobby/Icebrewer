@@ -184,7 +184,7 @@ def lose(route):
 
 
 def close_and_read_again(page):
-    with page.expect_navigation(timeout=10_000):
+    with page.expect_navigation(timeout=60_000):
         page.locator(".hsClose").click()
     page.locator("#cv .n[data-k='paid']").wait_for()
 

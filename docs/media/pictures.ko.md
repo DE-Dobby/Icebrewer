@@ -1,4 +1,4 @@
-# 0.4.0의 그림
+# 0.5.0의 그림
 
 [English](pictures.md)
 
@@ -17,6 +17,11 @@ Chrome이나 Chromium, `playwright`, `pillow`가 필요해요. 크기는 파일�
 
 커밋하기 전에 모든 그림을 눈으로 확인하세요. 개인 경로, 이름, 주소가 없어야 하고, 잘린
 곳이나 의도하지 않은 빈 화면이 없어야 해요.
+
+수집, 예약, Airflow 페이지의 그림(`collect-step`, `schedule-job`, `schedule-tab`,
+`airflow-dag`, 각각 `-ko`도)은 스크립트가 만들지 않아요. `examples/collect`의 파일로
+만든 프로젝트에서 1280 × 800 창을 두 배 크기로 직접 찍어요. 예약은 진짜 crontab이
+아닌 가짜 crontab에 켜요.
 
 | 파일 | 화면 | 보여 줄 상태 | 크기 |
 | --- | --- | --- | --- |

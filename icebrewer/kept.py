@@ -13,7 +13,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from . import evaluation, files
+from . import evaluation, files, own_files
 from .state import nfc
 
 FILE = "questions.csv"
@@ -32,6 +32,11 @@ def listed(root, base, name):
             f"The questions file {name} is outside the project. "
             "Keep the list in the project folder"
         )
+    if own_files.guarded(root) and own_files.own(path, Path(root).resolve()):
+        raise ValueError(f"The questions file {name} is one of Icebrewer's own files")
+    own_files.refuse(path, Path(root).resolve())
+    if own_files.guarded(root) and path.suffix.lower() != ".csv":
+        raise ValueError(f"The questions file {name} must be a .csv file")
     return path
 
 

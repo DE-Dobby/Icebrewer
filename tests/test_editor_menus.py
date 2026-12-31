@@ -49,7 +49,8 @@ def test_editor_menus(tmp_path, browser, lang):
         press("Escape")
         assert transform.evaluate("e=>e===document.activeElement")
         page.click("#more")
-        assert menu.get_by_role("menuitem").count() == 3
+        # The histories have buttons of their own, so arranging is left.
+        assert menu.get_by_role("menuitem").count() == 1
         press("Escape")
         page.click("#gear")
         menu.locator("#memoryButton small").filter(has_text="GB").wait_for()
@@ -229,7 +230,12 @@ serve:
         page.get_by_text(i18n.strings(lang)["reviewAgain"], exact=False).wait_for()
         assert "run" not in calls
         page.click("#reviewed")
-        click("#go", "run")
+        calls.clear()
+        focus_click(page, "#go")
+        # The table loses a row which it has: asked, also for the file's change.
+        with page.expect_response("**/run") as response:
+            page.click("#saveAndRun")
+        assert response.value.ok and calls.count("run") == 1
         assert path.read_text() == changed
         page.locator(".n.ok[data-k=publish]").wait_for()
         assert (
@@ -573,7 +579,7 @@ serve:
         def double(selector, delay):
             button = page.locator(selector)
             # These clicks do not wait, and a preview is still calculated at first.
-            expect(button).to_be_enabled(timeout=20_000)
+            expect(button).to_be_enabled(timeout=60_000)
             button.scroll_into_view_if_needed()
             box = button.bounding_box()
             x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
@@ -842,11 +848,11 @@ serve:
     t = i18n.strings(lang)
     with editor(tmp_path, browser, lang, setup) as first:
         # A busy machine can take far longer than usual to answer.
-        first.set_default_timeout(30000)
+        first.set_default_timeout(60_000)
 
         def tab(route):
             page = first.context.new_page()
-            page.set_default_timeout(30000)
+            page.set_default_timeout(60_000)
             page.goto(first.url.rstrip("/") + route)
             page.wait_for_selector("#items tr" if route == "/jobs" else ".n")
             return page
@@ -904,7 +910,7 @@ serve:
             ]:
                 page.bring_to_front()
                 with page.expect_response(
-                    "**/start" if page == listing else "**/run", timeout=30000
+                    "**/start" if page == listing else "**/run", timeout=60_000
                 ) as response:
                     page.click(button)
                 assert response.value.json()["error"] == t["jobRunning"]
@@ -1150,10 +1156,10 @@ def test_fixed_height_workflow(tmp_path, browser, count):
         page.fill("#findStep", "")
         if count == 200:
             page.click("#go")
-            page.wait_for_selector(".cells .running[data-step=paid_0]", timeout=12000)
+            page.wait_for_selector(".cells .running[data-step=paid_0]", timeout=60_000)
             assert "paid_0" in page.inner_text("#delays")
             page.wait_for_selector(
-                '.cells .station.written', state="attached", timeout=30000
+                '.cells .station.written', state="attached", timeout=60_000
             )
             page.click(".cells button:has(.station.written)")
             # The cube can appear before the run ends, while the live panel
@@ -1282,7 +1288,7 @@ def test_partial_run_and_resume_controls(tmp_path, browser, lang):
     reading, joining = tmp_path / "reading-seen", tmp_path / "joining-seen"
     held = _SLOW_JOIN + _HELD.format(reading=str(reading), joining=str(joining))
     with editor(tmp_path, browser, lang, held) as page:
-        page.set_default_timeout(12000)
+        page.set_default_timeout(60_000)
         with page.expect_response("**/run") as response:
             page.click("#go")
             page.wait_for_selector(".n.running[data-k=west]")
@@ -1424,10 +1430,11 @@ def test_job_running_then_partial(tmp_path, browser, lang):
         live.locator(".state.running").wait_for()
         assert live.locator('[data-line="stop"]').inner_text() == t["lineStop"]
         seen.touch()
-        live.locator(".state.partial").wait_for(timeout=12000)
+        live.locator(".state.partial").wait_for(timeout=60_000)
         assert listing.inner_text(".fix:visible") == t["fixStep"]
         assert listing.inner_text("#attention b") == "1"
-        assert live.locator(".run").is_hidden()
+        # A run which loaded in part goes on from its row.
+        assert live.locator(".run").inner_text() == t["resumeJob"]
         assert t["loadedSummary"].format(loaded=2, total=3) in listing.inner_text(
             "#items"
         )
@@ -1554,7 +1561,7 @@ def test_append_resume_after_preview(tmp_path, browser, lang, entry):
     )
     with editor(tmp_path, browser, lang) as page:
         # A busy machine can take far longer than usual to answer.
-        page.set_default_timeout(30000)
+        page.set_default_timeout(60_000)
         with page.expect_response("**/run") as first:
             page.click("#go")
         run_id = first.value.json()["runs"][0]["run_id"]
@@ -1890,6 +1897,7 @@ def test_no_destination(tmp_path, browser, lang):
         page.click("#go")
         page.get_by_text(t["noneLoaded"].format(rows=2)).wait_for()
         page.click("#addLoad")
+        page.click('#tableStep [data-kind="existing"]')
         target = "qa." + "가" * 120 + "region_17"
         page.fill('[data-c="0"]', target)
         assert target in page.inner_text("#plans")
@@ -1902,7 +1910,7 @@ def test_no_destination(tmp_path, browser, lang):
         assert page.inner_text("#unused")
         name = page.inner_text(".n.s b")
         preview(page)
-        assert f"{name} · {t['unwired']}" in page.inner_text("#previewErrors")
+        assert t["stepAside"].format(name=name) in page.inner_text("#previewErrors")
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -2062,7 +2070,7 @@ def test_insert_one_edge(tmp_path, browser, lang):
         page.locator(".pl").first.press("Enter")
         page.click("[data-t=filt]")
         page.click("#applyInsertion")
-        page.wait_for_selector("#alert:not(:empty)")
+        page.wait_for_selector("#stepBar.need")
         assert steps(page)["publish"]["inputs"] == ["a"]
         page.click('[data-f="mode"]')
         page.fill('[data-c="0"]', "id > 0")
@@ -2073,7 +2081,7 @@ def test_insert_one_edge(tmp_path, browser, lang):
         page.keyboard.press("Control+z")
         assert page_job(page) == before
         page.locator(".lb").last.click()
-        assert page.is_visible('#ins [data-c="0"]')
+        assert page.is_visible("#ins #newName")
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -2175,7 +2183,7 @@ def test_review_focus(tmp_path, browser, lang):
         page.keyboard.press("Delete")
         assert page.is_visible(".n[data-k=paid]")
         page.evaluate("document.getElementById('addLoad').click()")
-        assert page.evaluate("document.activeElement.dataset.c") == "0"
+        page.wait_for_function("document.activeElement.id === 'newSchema'")
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -2411,8 +2419,7 @@ def test_connections_return_draft(tmp_path, browser, lang, how):
         page.click("#gear")
         page.click("#memoryButton")
         page.click("#closeMemory")
-        page.click("#more")
-        page.click("#logs")
+        page.click("#railLogs")
         page.keyboard.press("Escape")
         page.click(".n[data-k=publish]")
         # An unrun step opens on its settings; lineage is on the other tab.
@@ -2490,7 +2497,7 @@ def test_decimal_choice(tmp_path, browser, lang):
     with editor(tmp_path, browser, lang, press=True) as page:
         page.click("#csvTypes summary")
         page.wait_for_selector(
-            "#csvNames option[value=amount]", state="attached", timeout=20000
+            "#csvNames option[value=amount]", state="attached", timeout=60_000
         )
         page.fill("#csvColumn", "id")
         assert page.input_value("#csvKind") == "text"
@@ -3256,9 +3263,13 @@ def test_draft_after_unregister(tmp_path, browser):
         page.click("tr:has(.draftMark) .more")
         page.once("dialog", lambda d: d.accept())
         page.click("#items .remove")
-        page.wait_for_selector('tr[data-id^="draft:"]')
+        # One row for the file, which leads to its draft.
+        draft = page.locator('#items a.title[href^="/?draft="]')
+        draft.wait_for()
+        assert page.locator("#items tr:has(.draftMark)").count() == 1
+        assert page.locator("#items tr", has_text="Order import").count() == 1
         path.rename(tmp_path / "moved.yaml")
-        page.click('tr[data-id^="draft:"] th .title')
+        draft.click()
         page.wait_for_selector("#conflict[open]")
         assert page.input_value("#nm") == "Detached edit"
         with page.expect_response("**/save") as result:
@@ -4202,8 +4213,7 @@ def test_large_counts_have_separators(tmp_path, browser, lang):
             "e=>getComputedStyle(e).textAlign==='right'"
         )
         page.click("#closeReport")
-        page.click("#more")
-        page.get_by_role("menuitem").first.click()
+        page.click("#railLogs")
         page.locator("#runs tbody tr").first.wait_for()
         check()
         run_view(page)
@@ -4500,7 +4510,7 @@ def test_jobs_asks_again_for_files_it_could_not_list(tmp_path, browser, lang):
 
         page.route("**/files", once)
         page.goto(page.url.split("?")[0].rstrip("/") + "/jobs")
-        page.locator("#items tr[data-file='orders.yaml']").wait_for(timeout=10000)
+        page.locator("#items tr[data-file='orders.yaml']").wait_for(timeout=60_000)
         assert page.inner_text("#error") == ""
 
 
@@ -4821,7 +4831,7 @@ serve:
         other.locator("#cv .n").last.click()
         other.click("#go")
         other.locator(".sn[data-s]").nth(1).wait_for(state="attached")
-        expect(said).to_have_text("", timeout=15000)
+        expect(said).to_have_text("", timeout=60_000)
         expect(page.locator("#exportFormat")).to_have_value("csv")
 
 
@@ -4876,9 +4886,9 @@ serve:
         page.click("#go")
         expect(page.locator("#st")).to_have_text(
             re.compile(rf"^{t['running']} · \d/\d · \d+{t['sec']}$"),
-            timeout=20000,  # the run has to be taken up first
+            timeout=60_000,  # the run has to be taken up first
         )
-        expect(page.locator("#st")).to_have_text(t["success"], timeout=15000)
+        expect(page.locator("#st")).to_have_text(t["success"], timeout=60_000)
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])

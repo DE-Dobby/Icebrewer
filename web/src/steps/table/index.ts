@@ -1,6 +1,8 @@
 // The Serve step's panel joins the editor.
 import { t } from "../../core/i18n";
 import { onStale } from "../../core/server";
+import { forgetOwners } from "../../core/owners";
+import { checkNewTables } from "../../core/session";
 import { redraw, selectStep, use, state } from "../../core/store";
 import { registerStep, type Field } from "../../editor/registry";
 import { host } from "./host";
@@ -21,11 +23,14 @@ export function registerTable() {
     // Reading the input computes it, so it is asked again only here, not on focus, save or preview.
     host.data.oldIncoming();
     host.data.changed();
+    forgetOwners();
     for (const n of Object.values(state.N)) if (n.t === "load") {
-      n.tableKind = undefined;
+      // One which is still to be made stays so: it is asked about again.
+      if (n.tableKind !== "new") n.tableKind = undefined;
       n.typingTable = false;
     }
   });
+  onStale((tables) => { if (tables) void checkNewTables(); });
   registerStep("load", {
     Panel: LoadPanel,
     problem(_key, n) {

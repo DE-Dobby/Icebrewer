@@ -109,12 +109,11 @@ def described(ai):
     return dict(model=ai["model"], host=host, local=local, unencrypted=plain)
 
 
-def send(ai, path, body=None, cancel=None, total=TOTAL):
-    """One request to the AI, its reply read as JSON."""
-    cancel = cancel or Cancel()
+def connection(ai, path, body=False):
+    """The line to the AI, not yet open, with what to ask for and its headers."""
     url = urlsplit(ai["endpoint"])
-    host, netloc = url.hostname, url.netloc
-    words = dict(host=netloc, model=ai.get("model", ""))
+    host = url.hostname
+    words = dict(host=url.netloc, model=ai.get("model", ""))
 
     def fail(key, **more):
         raise connections.message(key, **words, **more)
@@ -129,9 +128,8 @@ def send(ai, path, body=None, cancel=None, total=TOTAL):
         headers["Authorization"] = "Bearer " + key
     if host == "api.anthropic.com":
         headers["anthropic-version"] = "2026-10-21"
-    if body is not None:
+    if body:
         headers["Content-Type"] = "application/json"
-        body = json.dumps(body).encode()
     target = url.path.rstrip("/") + path
     # A proxy of the environment, never for this computer's own address. A
     # redirect is not followed, so that the key goes nowhere else.
@@ -158,6 +156,21 @@ def send(ai, path, body=None, cancel=None, total=TOTAL):
         conn.set_tunnel(host, url.port or 443, through)
     else:
         conn = http.client.HTTPSConnection(host, url.port, timeout=CONNECT)
+    return conn, target, headers
+
+
+def send(ai, path, body=None, cancel=None, total=TOTAL):
+    """One request to the AI, its reply read as JSON."""
+    cancel = cancel or Cancel()
+    netloc = urlsplit(ai["endpoint"]).netloc
+    words = dict(host=netloc, model=ai.get("model", ""))
+
+    def fail(key, **more):
+        raise connections.message(key, **words, **more)
+
+    conn, target, headers = connection(ai, path, body is not None)
+    if body is not None:
+        body = json.dumps(body).encode()
     late = threading.Timer(total, cancel.cancel, ["slow"])
     late.daemon = True
     try:

@@ -1,14 +1,17 @@
 // What shows around a run: the plan line, the outcome box, the live panel and
 // the question before rows are appended again.
+import { took } from "../core/took";
+import { gapText } from "../steps/collect/gap.ts";
 import { flushSync } from "react-dom";
 import { fill, t } from "../core/i18n";
+import { has } from "../core/can";
 import {
   resumeOffered, inputsFor, phaseLabel, resumeReason, rowLabel, statusText, stepRows, stoppedSaid, tableSummary, uncertainTables,
 } from "../core/outcome";
-import { confirmation, resumeOverCode, startRun, unwiredQuestion } from "../core/run";
+import { confirmation, resumeOverCode, startRun, tablesQuestion, unwiredQuestion } from "../core/run";
 import { loadWords, taken } from "../core/session";
 import { add, redraw, selectStep, use, state, undoEdit } from "../core/store";
-import { order } from "../core/model";
+import { cardOf, order } from "../core/model";
 import { schema } from "../core/kinds";
 import { num } from "../core/values";
 import { page } from "../core/session";
@@ -16,9 +19,13 @@ import { DupAdd } from "./Result";
 import { runParts } from "./registry";
 import { commands, guard } from "./menu";
 import { closeNow, historyHref, Modal } from "./Messages";
+import { cure } from "./schedule";
+import { LaterQuestion } from "./later";
 import { open as openPreview } from "../flow/state";
 import { useEditor } from "./useEditor";
 import { waitText } from "../ui/range";
+import { s as aiSaid, write as writeToAi } from "../ai/session";
+import { openSide } from "./side";
 import { readData, request } from "../core/server";
 
 export const executing = () => !!state.liveRun || state.localRun;
@@ -81,6 +88,11 @@ export function Receipt() {
       if (counts.length) line = t("noneLoaded").replace("{rows}", num(counts.reduce((a, b) => a + b, 0)));
     }
   }
+  // A table which lacks rows says so beside the success of its run, until it is built anew.
+  const gaps = s.localRun || s.liveRun ? [] : tables.flatMap((k) => {
+    const gap = (s.N[k].record as any)?.gap;
+    return gap ? [gapText(gap, s.N[k].c[0][1])] : [];
+  });
   const addLoad = () => {
     const last = order(state).at(-1);
     if (last && !state.busy) add("load", state.N[last].x, state.B2 + 16, last);
@@ -88,12 +100,13 @@ export function Receipt() {
   return (
     <div id="receipt">
       <span id="plans">{line}</span>
-      <button className="bt" id="addLoad" hidden={!keys.length || !!tables.length || s.localRun || !!s.liveRun} onClick={(e) => guard.run(() => {
+      <button className="bt" id="addLoad" hidden={!has("jobs.edit") || !keys.length || !!tables.length || s.localRun || !!s.liveRun} onClick={(e) => guard.run(() => {
         flushSync(addLoad);
-        document.querySelector<HTMLElement>('#ins [data-c="0"]')?.focus();
+        document.querySelector<HTMLElement>('#ins #newSchema, #ins [data-c="0"]')?.focus();
       }, e.currentTarget)}>{t("addTarget")}</button>
       {s.baseline && s.runs[0] && s.runs[0].status !== "running" && !s.localRun && !s.liveRun ? <LastRun run={s.runs[0]} before={stoppedSince(s)} steps={s.counted?.run === s.runs[0].run_id ? s.counted!.steps : 0} /> : null}
       <div id="unused">{unusedText}</div>
+      {gaps.length ? <div id="gapSaid" role="status">{gaps.join(" ")}</div> : null}
     </div>
   );
 }
@@ -114,13 +127,15 @@ export const repair = {
       field = i >= 0 ? `[data-c="${i}"]` : j >= 0 ? `[data-rule="${j}"][data-field="col"]` : null;
     }
     const panel = document.getElementById("ins")!;
-    ((field && panel.querySelector<HTMLElement>(field)) || panel.querySelector<HTMLElement>("[data-c], [data-rule], #parentStep"))?.focus();
+    ((field && panel.querySelector<HTMLElement>(field)) || panel.querySelector<HTMLElement>("#newSchema, [data-c], [data-rule], #parentStep"))?.focus();
   },
 };
 
 export function Outcome() {
   const s = useEditor();
   const outcome = s.outcome;
+  // The run of this page takes the steps with it, which is a change of the job.
+  const runs = has("jobs.edit") && has("jobs.run");
   const offer = outcome && ["failed", "partial", "interrupted"].includes(outcome.status) && outcome.resume;
   const hidden = !!(s.liveRun || s.localRun || !outcome || (!offer && !tableSummary(outcome)));
   const running = executing();
@@ -134,12 +149,12 @@ export function Outcome() {
   // A stop is nothing to repair.
   const stopped = !!outcome?.stopped;
   const offered_ = offer ? resumeReason(outcome.resume) || (!resumeOffered() ? t("resumeEdited") : "") : "";
-  const reason = stopped ? [stoppedSaid(outcome), offered_].filter(Boolean).join(" ") : offer && resumeOffered() && retry ? t("retryHint") : offered_;
+  const reason = stopped ? [stoppedSaid(outcome, Object.values(s.N).map((n: any) => n.record)), offered_].filter(Boolean).join(" ") : offer && resumeOffered() && retry ? t("retryHint") : offered_;
   const date = outcome?.run_date;
   const failedLine = failed && !running ? (
     <>
       {(stopped ? t("runStopped") : edited ? t("attempt") : t("failed")) + " · " + s.N[failed].n}
-      {stopped ? null : <button className={resumeFirst ? "bt" : "bt p"} id="repair" onClick={() => repair.step(failed)}>{t("fixStep")}</button>}
+      {stopped || !has("jobs.edit") ? null : <button className={resumeFirst ? "bt" : "bt p"} id="repair" onClick={() => repair.step(failed)}>{t("fixStep")}</button>}
     </>
   ) : null;
   return (
@@ -147,12 +162,12 @@ export function Outcome() {
       <section id="outcome" hidden={hidden}>
         <span id="failedStep" role="alert">{!hidden ? failedLine : null}</span>
         <b id="loadSummary" role="status">{hidden ? "" : [stoppedSince(s) ? t("runBefore") : "", tableSummary(outcome)].filter(Boolean).join(" · ")}</b>
-        <button title={date ? fill(t("rdResume"), { date }) : t("resumeHelp")} id="resumeRun" className={resumeFirst ? "bt p" : "bt"} hidden={!offer} disabled={blocked || !resumeOffered()} onClick={keepFocus(resumeOverCode)}>{t("resumeJob")}</button>
-        <button id="restartRun" className="bt" hidden={!offer} disabled={blocked} onClick={keepFocus((button) => startRun(false, button))}>{t("startOver")}</button>
-        <span id="resumeReason">{hidden ? "" : [uncertainTables(outcome), reason, date && offer && resumeOffered() && !blocked ? fill(t("rdResume"), { date }) : ""].filter(Boolean).join(" ")}</span>
+        <button title={date ? fill(t("rdResume"), { date }) : t("resumeHelp")} id="resumeRun" className={resumeFirst ? "bt p" : "bt"} hidden={!offer || !runs} disabled={blocked || !resumeOffered()} onClick={keepFocus(resumeOverCode)}>{t("resumeJob")}</button>
+        <button id="restartRun" className="bt" hidden={!offer || !runs} disabled={blocked} onClick={keepFocus((button) => startRun(false, button))}>{t("startOver")}</button>
+        <span id="resumeReason">{hidden ? "" : [uncertainTables(outcome), runs ? reason : "", runs && date && offer && resumeOffered() && !blocked ? fill(t("rdResume"), { date }) : ""].filter(Boolean).join(" ")}</span>
       </section>
       <div role="status" id="removedEdit" hidden={!s.removed}>{s.removed} <button className="bt" id="undoEdit" onClick={() => undoEdit()}>{t("undoEdit")}</button></div>
-      <div role="alert" id="alert" className="error" title={s.alertTitle || undefined}>{s.alert || (hidden ? failedLine : null)}{offered?.columns && offered.alert === s.alert && state.N[offered.key] ? <DupAdd step={offered.key} columns={offered.columns} /> : null}</div>
+      <div role="alert" id="alert" className="error" title={s.alertTitle || undefined}>{s.alert || (hidden ? failedLine : null)}{s.alert && s.runs[0]?.status === "held" ? <> <a id="heldLook" href={historyHref(s.runs[0].run_id)}>{t("holdLook")}</a></> : null}{has("jobs.edit") && offered?.columns && offered.alert === s.alert && state.N[offered.key] ? <DupAdd step={offered.key} columns={offered.columns} /> : null}</div>
     </>
   );
 }
@@ -185,6 +200,36 @@ function fromAddress() {
     const failed = Object.keys(state.N).find((k) => state.S[k] === "failed");
     if (failed) repair.step(failed);
   }
+  // A warning about missing rows leads to the step which can build its tables anew.
+  // The schedule of the list of jobs sends the change which lets it run the job.
+  if (params.has("cure")) {
+    const kind = params.get("cure")!, table = params.get("table") ?? "";
+    url.searchParams.delete("cure");
+    url.searchParams.delete("table");
+    history.replaceState(null, "", url);
+    if (!state.draft.discard) cure(kind, table);
+  }
+  // A held run leads to the step at which its rows dropped, for a person or the AI.
+  if (params.has("step")) {
+    const step = params.get("step")!, ask = params.has("ai");
+    url.searchParams.delete("step");
+    url.searchParams.delete("ai");
+    history.replaceState(null, "", url);
+    if (!state.draft.discard && state.N[step]) {
+      selectStep(step);
+      // Written for the person to send: nothing is asked by itself.
+      if (ask && has("ai.use")) {
+        openSide("ai");
+        if (!aiSaid.text.trim()) writeToAi(t("holdAiAsk", { step: state.N[step].n }));
+      }
+    }
+  }
+  if (params.has("rebuild")) {
+    url.searchParams.delete("rebuild");
+    history.replaceState(null, "", url);
+    const step = Object.keys(state.N).find((k) => state.N[k].t === "collect");
+    if (step) selectStep(step);
+  }
 }
 
 /** A button which was off while it worked takes the focus back. */
@@ -196,8 +241,9 @@ const keepFocus = (start: (button: HTMLButtonElement) => unknown) => async (e: R
   });
 };
 
-const seconds = (value: number) => num(Math.floor(value || 0)) + t("sec");
-const liveTitle = (x: any) => (x.title || x.name || "") + (x.raw ? " · " + (x.raw_status === "rawUsed" ? t("rawUsed") + " " : "↓ ") + x.raw : "");
+const seconds = (value: number) => took(Math.floor(value || 0));
+// The name of the card, where the run keys a step by a name nobody gave it.
+const liveTitle = (x: any, key: string) => (state.N[cardOf(state.N, key)]?.n || x.title || x.name || "") + (x.raw ? " · " + (x.raw_status === "rawUsed" ? t("rawUsed") + " " : "↓ ") + x.raw : "");
 export const stepReady = (step: any) => !!step && ["ok", "already"].includes(phase(step));
 export const phase = (x: any) =>
   x.status === "blocked" ? "blocked" : x.status === "failed" ? "failed" : x.outcome === "no_new_files" ? "no_new_files"
@@ -220,16 +266,16 @@ export function LivePanel() {
       <>
         <h3 id="liveHeading">{t("running")}</h3>
         {matched ? null : <p className="warn">{t("liveDifferent")}</p>}
-        <div role="status">{active.length ? t("liveCurrent").replace("{step}", () => active.map((k) => liveTitle(r.steps[k])).join(", ")) : ""}</div>
+        <div role="status">{active.length ? t("liveCurrent").replace("{step}", () => active.map((k) => liveTitle(r.steps[k], k)).join(", ")) : ""}</div>
         {tableSummary(r) ? <p>{tableSummary(r)}</p> : null}
         {current?.error ? <p className="error">{current.error}</p> : null}
         {needs.length ? <p>{t("needsSteps")} {needs.join(", ")}</p> : null}
         <progress aria-label={t("running")} value={Number(r.completed)} max={Number(r.total) || 1}></progress>
         {Object.entries<any>(r.steps).filter(([k, x]) => k === selected || x.status === "running").map(([k, x]) => {
           const done = ["done", "success"].includes(x.status), busy = x.status === "running";
-          const time = num(x.duration ?? 0) + t("sec");
+          const time = took(x.duration ?? 0, 3);
           const value = done && x.rows != null ? num(x.rows) + rowLabel(x.rows) + " · " + time : done ? time : busy ? seconds(x.duration) : phaseLabel(x);
-          return <div key={k} className={"step " + x.status}><span>{done ? "✓ " : busy ? "● " : ""}{liveTitle(x)}</span><span>{value}</span></div>;
+          return <div key={k} className={"step " + x.status}><span>{done ? "✓ " : busy ? "● " : ""}{liveTitle(x, k)}</span><span>{value}</span></div>;
         })}
       </>
     );
@@ -241,7 +287,7 @@ export function LivePanel() {
         <div className="rgWait" role="status">
           <p>{r.retry.said}</p>
           <p>{waitText(r.retry)}</p>
-          <button type="button" className="bt" id="retryStop" onClick={() => stopRetry(r.run_id)}>{t("rgStop")}</button>
+          {has("jobs.run") ? <button type="button" className="bt" id="retryStop" onClick={() => stopRetry(r.run_id)}>{t("rgStop")}</button> : null}
         </div>
       </>
     );
@@ -263,6 +309,20 @@ export function UnwiredConfirm() {
         <button className="bt" id="cancelUnwired" autoFocus onClick={answer(c?.cancel)}>{t("connCancel")}</button>
         <button className="bt" id="runUnwired" onClick={answer(c?.run)}>{t("unwiredRun")}</button>
         {c?.places.map((p) => <button key={p.label} className="bt p" data-place="" onClick={answer(p.put)}>{p.label}</button>)}
+      </div>
+    </Modal>
+  );
+}
+
+export function TablesConfirm() {
+  useEditor();
+  const c = tablesQuestion.open;
+  return (
+    <Modal id="tablesConfirm" aria-labelledby="tablesConfirmTitle" aria-describedby="tablesConfirmText" open={!!c} onClose={() => tablesQuestion.open?.cancel()}>
+      <h3 id="tablesConfirmTitle">{t("tablesTitle")}</h3>
+      <div id="tablesConfirmText">
+        {c ? <LaterQuestion found={c.found} pick={(given) => { closeNow("tablesConfirm"); c.pick(given); }}
+          cancel={{ id: "cancelTables", then: () => { closeNow("tablesConfirm"); c.cancel(); } }} /> : null}
       </div>
     </Modal>
   );

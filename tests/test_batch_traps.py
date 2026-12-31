@@ -1,11 +1,15 @@
 """Things a batch run accepted which did not do what they looked like."""
 
 import json
+import re
+import shlex
 import sys
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from icebrewer import cli, jobs, overview
+from icebrewer import airflow_dag, cli, jobs, overview, schedule
+from icebrewer.state import state_path
 
 
 @pytest.fixture
@@ -352,3 +356,64 @@ def test_other_broken_json_keeps_its_own_message(tmp_path, ib, text):
     path.write_text("collect: {a: a.json}\nserve:\n  s.j: {from: a, mode: overwrite}\n")
     out, err = ib("run", path, code=1)
     assert "holds a list" not in out + err
+
+
+def test_no_machine_output_holds_values(tmp_path, ib, monkeypatch, capsys):
+    """A collect step whose rows repeat a key, run every way which a program or a
+    log reads. The history of this computer keeps the keys, for the editor."""
+    monkeypatch.setenv("ICEBREWER_PYTHON", "trust")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    sent = []
+    monkeypatch.setattr(
+        "icebrewer.notify.deliver", lambda name, summary: sent.append(summary)
+    )
+    (tmp_path / "code").mkdir()
+    (tmp_path / "code" / "people.py").write_text(
+        "import pyarrow as pa\n"
+        "from icebrewer import Position\n"
+        "def collect(position=None):\n"
+        f"    print('saw {MARK}')\n"
+        f"    yield pa.table({{'email': ['{MARK}', '{MARK}']}})\n"
+        "    yield Position(1)\n"
+    )
+    path = tmp_path / "found.yaml"
+    path.write_text(
+        "notify: {on: [failure], to: ops}\n"
+        "collect:\n  p: {python: code/people.py}\n"
+        "serve:\n  s.p: {from: p, mode: append, check: {unique: email}}\n"
+    )
+    ib("apply", path)
+    out, err = ib("run", "found", "--json", code=1)
+    said = [out, err]
+    run_id = json.loads(out)["run_id"]
+    for args in (("logs", "found"), ("logs", "found", run_id), ("list",)):
+        said += ib(*args, "--json")
+
+    # The task of the DAG file, as Airflow would give it to its shell.
+    command = re.search(r"bash_command='(.*)',", airflow_dag.TASK)[1]
+    args = shlex.split(command)
+    args = args[args.index("$ib") + 1 :]
+    assert args[-1] == "--json"
+    values = {"$IB_ROOT": str(tmp_path), "$IB_JOB": "found", "$IB_RUN": "af-1"}
+    values["$IB_AT"] = "2026-03-10T00:00:00+00:00"
+    said += ib(*[values.get(a, a) for a in args[2:]], code=1)
+
+    # What a scheduled tick writes, which goes into the schedule log.
+    (tmp_path / "icebrewer-schedule.yaml").write_text(
+        "jobs:\n  found: {every: 5m}\n"
+    )
+    capsys.readouterr()
+    for minutes in (0, 10):
+        now = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+        schedule.tick_one(tmp_path, "job.found", now=now)
+    said += capsys.readouterr()
+    log = state_path(tmp_path, "schedule.log")
+    said.append(log.read_text() if log.exists() else "")
+    assert len(jobs.logs(tmp_path, "found")) == 3
+
+    assert sent and MARK not in json.dumps(sent)
+    for text in said:
+        assert MARK not in text, text
+    # Git gets job files and code, never the database of runs.
+    steps = jobs.logs(tmp_path, "found", run_id)["steps"]
+    assert any(MARK in json.dumps(s.get("repeated")) for s in steps.values())

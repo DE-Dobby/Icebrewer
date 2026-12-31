@@ -919,12 +919,19 @@ def split_rule(step, rule):
     return kept, skipped
 
 
-def evaluate(step, rule, full, new, original, refs, planning=False):
+def evaluate(step, rule, full, new, original, refs, planning=False, stays=None):
     """Run a target's check. ``full`` and ``new`` use table column names."""
     from . import integrity
 
     if not (step.get("columns") or step.get("skip")):
-        return integrity.evaluate(rule, full, new, refs, planning)
+        return integrity.evaluate(rule, full, new, refs, planning, stays)
+    held = None
+    if stays:
+        names = renames(step)
+
+        def held(columns):
+            found = stays([names.get(c, c) for c in columns])
+            return None if found is None else found.rename_columns(columns)
     kept, skipped = split_rule(step, rule)
     # Search reads the table as it is loaded, with the names which it has there.
     search = kept.get("search")
@@ -932,7 +939,12 @@ def evaluate(step, rule, full, new, original, refs, planning=False):
     results = []
     if set(kept).intersection(integrity.RULES):
         results = integrity.evaluate(
-            kept, incoming_view(step, full), incoming_view(step, new), refs, planning
+            kept,
+            incoming_view(step, full),
+            incoming_view(step, new),
+            refs,
+            planning,
+            held,
         )
     if skipped:
         results += integrity.evaluate(skipped, original, original, refs, planning)

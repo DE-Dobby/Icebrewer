@@ -1,0 +1,16 @@
+/* The dialog of the failure notices; it comes with the part which holds it. */
+dialog.notices { width: min(480px, 92vw); border: 1px solid var(--ln2); border-radius: 14px; padding: 20px 22px;
+  box-shadow: 0 12px 40px #27160733; }
+dialog.notices::backdrop { background: #2716074d; }
+dialog.notices h3 { margin: 0 0 8px; }
+dialog.notices p { margin: 8px 0; }
+dialog.notices form { display: block; background: none; padding: 0; margin: 12px 0; }
+dialog.notices form label { display: block; max-width: none; margin-bottom: 4px; }
+dialog.notices form div { display: flex; gap: 8px; }
+dialog.notices form input { margin: 0; flex: 1; min-width: 0; }
+dialog.notices ul { margin: 4px 0; padding-left: 18px; }
+dialog.notices .head { font-weight: 600; margin-bottom: 0; }
+dialog.notices .mu { color: var(--mu); font-size: 13px; }
+dialog.notices .bad { color: var(--red); }
+dialog.notices .good { color: #1d7a45; }
+dialog.notices .end { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }

@@ -11,7 +11,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 
-from pyiceberg.catalog.sql import SqlCatalog
+from pyiceberg.catalog.sql import IcebergTables, SqlCatalog
 from pyiceberg.exceptions import (
     CommitFailedException,
     NamespaceAlreadyExistsError,
@@ -22,6 +22,8 @@ from pyiceberg.table import CommitTableRequest, StagedTable
 from pyiceberg.partitioning import PartitionSpec
 from pyiceberg.schema import Schema
 from pyiceberg.table.sorting import SortOrder
+from sqlalchemy import update
+from sqlalchemy.orm import Session
 
 
 class RestFake:
@@ -33,6 +35,8 @@ class RestFake:
             warehouse=folder.as_uri(),
         )
         self.faults = []
+        # The list of routes the config answers with, None to send none.
+        self.endpoints = None
         self.log = []
         self.lock = threading.Lock()
         fake = self
@@ -119,10 +123,50 @@ class RestFake:
             "config": {},
         }
 
+    def transaction(self, changes):
+        """All tables or none, as a server with transactions/commit does."""
+        catalog, staged = self.catalog, []
+        for change in changes:
+            request = CommitTableRequest.model_validate(change)
+            name = tuple(request.identifier.namespace.root) + (
+                request.identifier.name,
+            )
+            current = catalog.load_table(name)
+            requirements = request.requirements
+            if not current.metadata.snapshots:
+                # Polaris accepts an assertion on a ref of an empty table,
+                # which PyIceberg's own check refuses.
+                requirements = [
+                    r for r in requirements if getattr(r, "ref", "main") == "main"
+                ]
+            new = catalog._update_and_stage_table(
+                current, name, requirements, request.updates
+            )
+            staged.append((name, current, new))
+        for name, current, new in staged:
+            catalog._write_metadata(new.metadata, new.io, new.metadata_location)
+        with Session(catalog.engine) as session:
+            for name, current, new in staged:
+                rows = IcebergTables
+                session.execute(
+                    update(rows)
+                    .where(
+                        rows.table_namespace == name[0],
+                        rows.table_name == name[1],
+                        rows.metadata_location == current.metadata_location,
+                    )
+                    .values(metadata_location=new.metadata_location)
+                )
+            session.commit()
+        return None
+
     def answer(self, method, path, body):
         catalog = self.catalog
         if path == ["config"]:
-            return {"defaults": {}, "overrides": {}}
+            listed = {} if self.endpoints is None else {"endpoints": self.endpoints}
+            return {"defaults": {}, "overrides": {}, **listed}
+        if path == ["transactions", "commit"]:
+            return self.transaction(json.loads(body)["table-changes"])
         if path == ["namespaces"]:
             if method == "POST":
                 name = json.loads(body)["namespace"]
@@ -170,8 +214,13 @@ class RestFake:
         if method == "GET":
             return self.table(catalog.load_table(name))
         request = CommitTableRequest.model_validate_json(body)
+        requirements = request.requirements
+        if catalog.table_exists(name) and not catalog.load_table(name).snapshots():
+            requirements = [
+                r for r in requirements if getattr(r, "ref", "main") == "main"
+            ]
         target = StagedTable(name, None, "", None, catalog) if not catalog.table_exists(name) else catalog.load_table(name)
-        answer = catalog.commit_table(target, request.requirements, request.updates)
+        answer = catalog.commit_table(target, requirements, request.updates)
         return {
             "metadata-location": answer.metadata_location,
             "metadata": json.loads(answer.metadata.model_dump_json(by_alias=True)),

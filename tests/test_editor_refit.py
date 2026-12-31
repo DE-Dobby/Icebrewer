@@ -116,7 +116,7 @@ def test_the_header_still_says_a_run_is_over_after_another_action(tmp_path, brow
     done = i18n.strings(lang)["success"]
     with editor(tmp_path, browser, lang) as page:
         page.click("#go")
-        expect(page.locator("#st")).to_have_text(done, timeout=20000)
+        expect(page.locator("#st")).to_have_text(done, timeout=60_000)
         # The server answers that the file is not what this tab holds.
         page.route("**/flow", lambda route: route.fulfill(
             status=409, json={"conflict": True, "error": "changed"}

@@ -101,19 +101,20 @@ export function tableData(source: Source) {
       if (noTable(entry?.error)) return false;
     },
 
-    incoming(key: string, name: string): IncomingEntry | null {
+    /** ``load`` says that the person asked, so that the code before the table runs. */
+    incoming(key: string, name: string, load = false): IncomingEntry | null {
       const asked = source.incoming(key);
       if (!asked) return null;
       // The answer says what the columns of this table take.
       const signature = asked.signature + " " + name;
       const before = incoming.get(signature);
-      if (before && !before.old) return before;
+      if (before && !before.old && !(load && before.deferred)) return before;
       // What was read before stays on screen while it is read again.
       const entry: IncomingEntry = { data: before?.data };
       incoming.set(signature, entry);
       if (incoming.size > 20) incoming.delete(incoming.keys().next().value!);
       entry.promise = source
-        .ask<{ columns?: Incoming[]; deferred?: boolean }>("incoming", asked.body)
+        .ask<{ columns?: Incoming[]; deferred?: boolean }>("incoming", load ? { ...(asked.body as object), load: true } : asked.body)
         // Code which did not run has given no columns, which says nothing of them.
         .then((found) => void Object.assign(entry, { data: found.columns || [], deferred: found.deferred }))
         .catch((e) => {

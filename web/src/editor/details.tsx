@@ -1,5 +1,6 @@
 // What a step's record says: rows, changes, warnings and checks. A port of
 // details() and what it uses in index.html.
+import { cardOf } from "../core/model";
 import type { ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { fileNotes, warningText } from "../canvas/words";
@@ -170,7 +171,7 @@ export function MemorySummary({ m }: { m: any }) {
   return (
     <span className="memorySummary">
       <span>{t("memoryPeak")} <b>{memorySize(m.peak_bytes)}</b> {t("memoryOf")} {memorySize(m.limit_bytes)}</span>
-      {step ? <span className="mu">· {fill(t("memoryAt"))} {m.peak_name || state.N[step]?.n || step}</span> : null}
+      {step ? <span className="mu">· {fill(t("memoryAt"))} {m.peak_name || state.N[cardOf(state.N, step)]?.n || step}</span> : null}
     </span>
   );
 }

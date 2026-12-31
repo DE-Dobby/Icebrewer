@@ -29,21 +29,6 @@ input[type=search] { appearance: none; padding-left: 34px;
 .shape.bad { --fill: var(--red); --line: var(--red); color: #fff; }
 .shape.off { --fill: #f4f1ee; --line: #e3dcd6; color: #b3a79d; }
 
-.flowDraw { overflow: auto; max-width: 100%; }
-.flowDraw > div { position: relative; margin: 0 auto; }
-.flowDraw > div > svg { position: absolute; inset: 0; }
-.flowDraw path { fill: none; stroke: #d9cec5; stroke-width: 2; }
-.flowDraw path.off { stroke-dasharray: 3 6; }
-.flowDraw ul { list-style: none; margin: 0; padding: 0; }
-.flowDraw li { position: absolute; text-align: center; line-height: 1.25; }
-.flowDraw li > a, .flowDraw li { display: flex; flex-direction: column; align-items: center; }
-/* A link is as narrow as its step, so that a long name is cut short. */
-.flowDraw li > a { max-width: 100%; }
-.flowDraw li > .shape, .flowDraw li > a > .shape { position: relative; }
-.flowDraw li b { max-width: 100%; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
-.flowDraw li small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mu); font-size: 12px; }
-.flowDraw li[data-bad] small { color: var(--red); font-weight: 600; }
-.flowDraw a:hover b { text-decoration: underline; }
 
 /* ---- nothing to show ---- */
 .blank { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 44px 16px; text-align: center; color: var(--mu); }

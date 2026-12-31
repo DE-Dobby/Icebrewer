@@ -227,6 +227,7 @@ def test_a_step_which_no_table_uses_is_marked_and_asked_about(
         # The step goes where it was meant to be, and the run goes on.
         page.click("#go")
         page.locator("#unwiredConfirm [data-place]").click()
+        page.click("#saveAndRun")  # The table gets fewer rows than it has.
         page.wait_for_selector(".app.executing")
         page.wait_for_selector(".app:not(.executing)")
         idle(page)
@@ -234,11 +235,17 @@ def test_a_step_which_no_table_uses_is_marked_and_asked_about(
         assert not page.locator(".mark.caution").count()
 
 
-def test_an_unused_step_does_not_stop_saving(tmp_path, browser):
+def test_a_new_unused_step_holds_back_the_save(tmp_path, browser):
     project(tmp_path, PLAIN)
     with editor(tmp_path, browser, "en") as page:
         add_step(page, "sql", "orders")
         finish(page)
+        before = (tmp_path / "orders.yaml").read_text()
+        page.click("#save")
+        page.locator("#alert", has_text="not connected").wait_for()
+        assert (tmp_path / "orders.yaml").read_text() == before
+        page.click("#ins [data-place]")
+        page.locator("#notConnected").wait_for(state="detached")
         page.click("#save")
         page.locator("#saveState.clean").wait_for()
         assert "query:" in (tmp_path / "orders.yaml").read_text()

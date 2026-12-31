@@ -7,7 +7,7 @@ import zlib
 from contextvars import ContextVar
 from pathlib import Path
 
-from . import documents, formats, memory, office
+from . import connections, documents, formats, memory, office, own_files
 
 KEYS = {
     ".pdf": ("box", "pages"),
@@ -353,6 +353,7 @@ def project_file(root, path):
         full = next(iter(files.matches(full, base)), full)
     if not full.resolve().is_relative_to(base) or not full.is_file():
         raise ValueError(f"Choose a file of the project: {path}")
+    own_files.refuse(full, connections.bound_project() or base)
     if full.suffix.lower() not in KEYS:
         raise ValueError(f"Parts cannot be chosen in this kind of file: {path}")
     return full

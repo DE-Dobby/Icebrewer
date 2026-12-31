@@ -1,3 +1,4 @@
+import { cardOf } from "./model.ts";
 // The run date rule in words, and which steps cannot run without it. A port of
 // run-date-dialog.html and the first part of run-date.html.
 import { fill, lang, t } from "./i18n.ts";
@@ -52,7 +53,7 @@ export const users = () =>
     if (s.mode === "replace_date" || (s.type === "database" && s.date_column)) return true;
     const { name, build, ...rest } = s;
     return uses(rest);
-  }).map(([k]) => state.N[k].n);
+  }).map(([k]) => state.N[cardOf(state.N, k)].n);
 /** A date already in the name is replaced, then a *, else it goes before the ending. */
 export function put(path: string, caret: number | null) {
   if (/\d{4}-\d\d-\d\d/.test(path)) return path.replace(/\d{4}-\d\d-\d\d(?!.*\d{4}-\d\d-\d\d)/, "{run_date}");

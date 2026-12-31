@@ -140,7 +140,9 @@ def test_local_page(tmp_path, monkeypatch, capsys, route, env, flags, cookie, ex
             html = response.read().decode()
             assert f'<html lang="{expected}">' in html
             if expected == "en":
-                assert not any("가" <= c <= "힣" for c in html)
+                # A language is chosen by its own name, in whichever language.
+                said = html.replace('"languageKo":"한국어"', "")
+                assert not any("가" <= c <= "힣" for c in said)
             if route == "/connections":
                 assert "Max-Age=31536000" in html
             assert f'<script nonce="{nonce}">' in html
@@ -309,43 +311,72 @@ def test_init_directory(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
 def test_published_port(tmp_path, monkeypatch, capsys, lang):
+    import json
+    import secrets
     from http.client import HTTPConnection
     from threading import Thread
+
+    from icebrewer import accounts
 
     def once(http):
         assert http.server_address[0] == "0.0.0.0"
         browser = "127.0.0.1:18090"
-        for host, origin, expected in [
-            (browser, browser, 200),
-            (browser, "localhost:18090", 403),
-            (browser, "127.0.0.1:18091", 403),
-            ("example.org:18090", "example.org:18090", 403),
-        ]:
-            client = HTTPConnection("127.0.0.1", http.server_port, timeout=5)
+
+        def ask(method, path, body=None, cookie="", host=browser, origin=browser):
+            client = HTTPConnection("127.0.0.1", http.server_port, timeout=30)
             thread = Thread(target=http.handle_request)
             thread.start()
             try:
-                method = "GET" if expected == 200 else "POST"
                 client.request(
                     method,
-                    "/",
-                    "{}",
+                    path,
+                    None if body is None else json.dumps(body),
                     {
                         "Host": host,
                         "Origin": "http://" + origin,
                         "Content-Type": "application/json",
+                        "Cookie": cookie,
                     },
                 )
-                assert client.getresponse().status == expected
+                response = client.getresponse()
+                response.read()
+                kept = "; ".join(
+                    value.split(";")[0]
+                    for name, value in response.getheaders()
+                    if name.lower() == "set-cookie"
+                )
+                return response.status, response.getheader("Location"), kept
             finally:
                 client.close()
                 thread.join()
+
+        for host, origin in [
+            (browser, "localhost:18090"),
+            (browser, "127.0.0.1:18091"),
+            ("example.org:18090", "example.org:18090"),
+        ]:
+            assert ask("POST", "/", {}, host=host, origin=origin)[0] == 403
+        assert ask("GET", "/")[:2] == (303, "/login?next=%2F")
+        first = {"name": "admin", "password": accounts.FIRST_PASSWORD}
+        status, _, cookie = ask("POST", "/login", first)
+        assert status == 200 and cookie
+        # The documented password opens nothing but the page that replaces it.
+        assert ask("GET", "/", cookie=cookie)[:2] == (303, "/login")
+        assert ask("POST", "/jobs", {}, cookie)[0] == 403
+        new = {"new": "fake-" + secrets.token_urlsafe(16)}
+        status, _, cookie = ask("POST", "/password", new, cookie)
+        assert status == 200 and cookie
+        assert ask("GET", "/", cookie=cookie)[0] == 200
 
     monkeypatch.setattr(server.ThreadingHTTPServer, "serve_forever", once)
     monkeypatch.setenv("ICEBREWER_LANG", "" if lang == "en" else lang)
     server.serve(None, 0, tmp_path, publish_port=18090)
     err = capsys.readouterr().err
-    assert err.strip() == server.strings(lang)["publishWarning"]
+    words = server.strings(lang)
+    assert err.splitlines() == [
+        words["publishSignInWarning"],
+        words["firstPasswordUnchanged"],
+    ]
 
 
 @pytest.mark.parametrize("suffix", ["owner"])
@@ -552,3 +583,20 @@ shutil.copy("dist/" + name, sys.argv[sys.argv.index("-o") + 1])
             f"{digest[:2]}/{digest[2:4]}/{digest[4:]}/{name}"
         )
     assert urls == expected
+
+
+def test_the_image_is_given_every_module_and_page_of_the_wheel():
+    named = set(Path(".dockerignore").read_text().split())
+    wanted = [
+        *Path("icebrewer").glob("*.py"),
+        *(p for p in Path("docs").glob("*.md") if p.name != "releasing.md"),
+    ]
+    assert not [str(p) for p in wanted if f"!{p.as_posix()}" not in named]
+
+
+def test_a_job_without_a_python_step_does_not_load_it():
+    code = (
+        "import sys, icebrewer.engine; "
+        "sys.exit('icebrewer.python_step' in sys.modules)"
+    )
+    assert subprocess.run([sys.executable, "-c", code]).returncode == 0

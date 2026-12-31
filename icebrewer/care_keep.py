@@ -99,7 +99,7 @@ def brought(table, snapshot):
 
 def carry(table, expired, published):
     """The updates which keep all of the above when ``expired`` are removed."""
-    from .files import JOB, PROPERTY, noop_key
+    from .files import JOB, PROPERTY, delivered_updates, noop_key
 
     properties = table.properties
     kept = [s for s in table.metadata.snapshots if s.snapshot_id not in expired]
@@ -141,6 +141,7 @@ def carry(table, expired, published):
         if name in properties
     ]
     updates = [SetPropertiesUpdate(updates=changed)]
+    updates.extend(delivered_updates(table, expired))
     if gone:
         updates.append(RemovePropertiesUpdate(removals=gone))
     return tuple(updates)

@@ -53,7 +53,8 @@ CLI 옵션, `ICEBREWER_MEMORY`, 프로젝트에 저장한 값 순으로
 Icebrewer는 프로세스 메모리를 주기적으로 측정해요. 네이티브 라이브러리가
 한 번에 많은 메모리를 할당하면 다음 검사 전에 커널이 종료할 수 있어요.
 벡터나 큰 조인 작업에는 여유를 두세요. `ib logs shop_sales`에서 최대 사용량을
-확인하고 필요하면 컨테이너 크기를 늘리세요. [가이드](guide.ko.md)를 참고하세요.
+확인하고 필요하면 컨테이너 크기를 늘리세요. [메모리 한도](guide.ko.md#메모리-한도)를
+참고하세요.
 
 ## 변경 기록
 
@@ -119,11 +120,32 @@ docker run --rm -it --memory 3g --user "$(id -u):$(id -g)" \
 폴더는 마운트한 것만 보이고, 이미지에 들어 있는 파일도 함께 보여요. 데이터 폴더에서
 고르려면 원래 경로 그대로 마운트하세요.
 
-**로그인 기능이 없어요.** 포트 공개 시 `127.0.0.1`을 생략하면 네트워크의
-누구나 데이터를 읽고 내 자격 증명으로 작업을 실행할 수 있어요. 직접
-접속하는 클라이언트는 Host와 Origin 헤더를 맞춰 보낼 수 있어요. 신뢰하는
-컴퓨터에서만 사용하고 신뢰하지 않는 컨테이너를 편집기 네트워크에 연결하지
-마세요. 외부에 노출된 호스트에서 이 옵션을 직접 사용하지 마세요.
+**로그인이 켜져 있어요.** 아이디 `admin`, 비밀번호 `icebrewer-admin`으로
+로그인하고 새 비밀번호를 정하세요. [로그인과 권한](sign-in.ko.md)을 보세요.
+공개 규칙의 `127.0.0.1`은 꼭 두세요. 빼면 네트워크의 누구나 편집기에 접속할 수
+있고, 새 프로젝트는 문서에 적힌 비밀번호로 열려요. 로그인 없이 쓰려면 `ui` 뒤에
+`--no-sign-in`을 붙여요. 그러면 포트에 닿는 누구나 데이터를 읽고 내 자격 증명으로
+작업을 실행할 수 있어요.
+
+이 컨테이너에는 crontab이 없어서 [예약](schedule.ko.md#컨테이너에서)을 스스로
+시작하지 않아요. 같은 프로젝트 폴더로 두 번째 컨테이너를 옆에 띄우고, 편집기가
+예약 실행을 보고 멈출 수 있게 `/tmp`를 함께 쓰세요.
+
+```sh
+docker run -d --name icebrewer-scheduler --restart unless-stopped --memory 3g \
+  --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" -v icebrewer-line:/tmp \
+  -e XDG_CONFIG_HOME="$PWD/.icebrewer/config" \
+  icebrewer:local schedule run
+```
+
+편집기 명령에도 `-v icebrewer-line:/tmp -e XDG_CONFIG_HOME="$PWD/.icebrewer/config"`를
+붙이세요. 연결 환경 변수처럼 실행에 필요한 설정과 비밀값은 둘 다에 주세요.
+`docker stop icebrewer-scheduler`로 끝내면 진행 중인 실행은 멈추고, 다음에 띄우면
+다시 실행해요.
+
+다른 사람에게 열려면 `--publish-port` 대신
+[`--url`](sign-in.ko.md#서버의-첫-비밀번호)과 `--host 0.0.0.0`을 쓰고 앞에 HTTPS
+프록시를 두세요.
 
 ## 캐시, 자격 증명과 연결
 
@@ -163,7 +185,7 @@ Colima나 Docker Desktop에서는 `host.docker.internal`로 호스트에
 
 ## Compose와 외부 예약 실행
 
-프로젝트에서 `GUIDES`를 소스의 docs 폴더로 지정하세요. [편집기만 실행](compose.editor.yaml)하거나
+프로젝트에서 `GUIDES`를 소스의 docs 폴더로 지정하세요. [편집기와 예약을 함께 실행](compose.editor.yaml)하거나
 cron 등에서 위와 같은 환경 변수로 [일회성 작업](compose.run.yaml)을 호출하세요.
 이 파일은 다시 실행해도 안전한 `shop_sales.yaml`을 실행해요. 반복 실행할 수 있는 내 작업은
 `command`에 적어 주세요. 예제는 Docker 메모리를
@@ -172,7 +194,7 @@ cron 등에서 위와 같은 환경 변수로 [일회성 작업](compose.run.yam
 ```sh
 export PROJECT="$(pwd -P)" RUN_AS="$(id -u):$(id -g)"
 export GUIDES=/absolute/path/to/icebrewer/docs
-docker compose -f "$GUIDES/compose.editor.yaml" up editor
+docker compose -f "$GUIDES/compose.editor.yaml" up
 # 스케줄러에서 실행
 docker compose -f "$GUIDES/compose.run.yaml" run --rm -T daily
 ```
@@ -203,3 +225,55 @@ shop_sales = DockerOperator(
     mounts=[Mount(source=project, target=project, type="bind")],
 )
 ```
+
+## Kubernetes
+
+[kubernetes.yaml](kubernetes.yaml)은 로그인을 켠 편집기 **하나**를 실행해요. 파드
+하나짜리 Deployment, 프로젝트를 담는 볼륨, Secret에서 파일로 받는 첫 비밀번호,
+Ingress의 HTTPS, 상태 확인용 `/healthz`로 이뤄져요. 복제본을 늘리지 마세요. 계정,
+작업, 로컬 테이블이 프로젝트 폴더 하나의 파일이에요.
+
+파일은 `XDG_CONFIG_HOME`을 볼륨 안의 폴더로 정해서, 메모리 선택이 파드가 바뀌어도
+남게 해요. `/tmp`는 `emptyDir`예요. 메모리가 모자라는 작업은 거기에 써서, 루트
+파일 시스템을 읽기 전용으로 해도 돼요.
+
+파드에는 `icebrewer schedule run`을 실행하는 두 번째 컨테이너 `scheduler`가 있어요.
+편집기에서 저장한 [예약](schedule.ko.md#컨테이너에서)을 이 컨테이너가 시작해요. 두
+컨테이너는 이미지, 볼륨, 설정, `/tmp`가 같아서 편집기가 예약 실행을 보고 멈출 수
+있어요. 컨테이너마다 3 GiB 제한이 있고, 실행은 그래도 서로 차례를 기다려요.
+
+적용하기 전에 이미지를 클러스터가 읽는 레지스트리에 올려 파일에 이름을 적고,
+`ice.example.com` 자리에 내 호스트 이름을 넣고(`--url`도 함께),
+`--trusted-proxy`를 Ingress 컨트롤러가 접속해 오는 주소 범위로 바꾸세요. Ingress
+컨트롤러와 인증서가 필요해요.
+
+```sh
+docker build -t icebrewer:local .
+kubectl create secret generic icebrewer \
+  --from-literal=first-password="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
+kubectl create secret tls icebrewer-tls --cert=tls.crt --key=tls.key
+kubectl apply -f docs/kubernetes.yaml
+kubectl rollout status deployment/icebrewer
+kubectl get secret icebrewer -o jsonpath='{.data.first-password}' | base64 -d
+kubectl exec deployment/icebrewer -- icebrewer users list
+```
+
+마지막에서 두 번째 줄이 `admin`의 첫 비밀번호를 보여 줘요. 마지막 줄은 편집기가
+시작해 계정이 생긴 뒤에 쓸 수 있어요. 파드가 새로 떠도 볼륨의 같은 프로젝트를
+써요. 새 파드가 뜨는 몇 초 동안은 주소가 `503`으로 답해요.
+
+`icebrewer` Secret은 지우지 마세요. 안의 비밀번호는 새 프로젝트에만 쓰지만,
+Secret과 `first-password` 키가 없으면 파드가 뜨지 않아요. 파드가 준비되지 않으면
+`kubectl describe pod -l app=icebrewer`가 없는 Secret이나 볼륨을 알려 주고,
+`kubectl logs deployment/icebrewer`가 편집기가 멈춘 이유를 알려 줘요.
+
+Ingress 컨트롤러는 접속한 사람의 주소를 그대로 넘겨야 해요. 컨트롤러의 Service가
+기본값인 `externalTrafficPolicy: Cluster`이면 k3s 같은 곳에서는 그 자리에 클러스터의
+주소가 들어가요. 그러면 기록에 모두가 그 주소로 남고, 어디서든 비밀번호를 스무 번
+틀리면 `admin`까지 모두가 기다려야 해요. 컨트롤러 Service를
+`externalTrafficPolicy: Local`로, 컨트롤러 설정을 관리하는 방법에 맞춰 바꾸세요.
+
+이 파일은 로컬 k3s 클러스터(k3d)의 Traefik과 자체 서명 인증서로, 루트 파일 시스템을
+읽기 전용으로 한 경우까지 시험했어요.
+관리형 클라우드 클러스터, 다른 Ingress 컨트롤러, 네트워크 드라이브 볼륨,
+클러스터 안의 회사 로그인은 시험하지 않았어요.

@@ -27,7 +27,7 @@ from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import git_run, history_imports, job_diff, jobs, project_files
+from . import access, git_run, history_imports, job_diff, jobs, project_files, schedule_file
 from .disk_names import Twins, actual
 from .git_run import GitError
 from .i18n import strings
@@ -502,7 +502,7 @@ class Repository:
                     env[key] = os.environ.get(key) or value
         return env
 
-    def commit(self, files, message, *, merged=None, always=False):
+    def commit(self, files, message, *, merged=None, always=False, author=None):
         """Record {path in project: bytes} on the branch, joined with the commit
         ``merged``. Returns the new commit, or None where nothing differs."""
         files = {path: data for path, data in files.items() if not conflicted(data)}
@@ -540,7 +540,7 @@ class Repository:
                 "-F",
                 "-",
                 data=(message + trailer).encode(),
-                env=self.identity(),
+                env=self.identity() | authored(author),
             )
             # Only from the commit it was built on.
             if self.move(new, tip):
@@ -877,7 +877,7 @@ def note_refused(root, job, found):
         update(root, change)
 
 
-def saved(root, job, file, *, before=None, command=False):
+def saved(root, job, file, *, before=None, command=False, wrote=None):
     """After a job was saved. It never fails and never waits for Git: it keeps
     what was written and records it in the background. Returns the thread which
     records, or None where nothing is to be recorded.
@@ -886,7 +886,8 @@ def saved(root, job, file, *, before=None, command=False):
     outside of Icebrewer. ``command`` is a save by a command, such as in a
     deployment: in a repository which was not made here, such as a clone on a
     server, it makes no commit unless the user chose a mode there, so that
-    "git pull" goes on working."""
+    "git pull" goes on working. ``wrote`` stays with the record, so that the
+    record of who did what finds it again."""
     try:
         root = Path(root).resolve()
         mode = load(root).get("mode")
@@ -903,6 +904,10 @@ def saved(root, job, file, *, before=None, command=False):
         if found:
             return None
         entry = dict(kind="save", job=job, path=path, files=packed(files))
+        if who := signer():  # The thread which records knows nobody.
+            entry["author"] = who
+        if wrote:
+            entry["wrote"] = wrote
         if before is not None and before != files[path]:
             if not holds_secret(path, before.decode("utf-8", "replace")):
                 entry["before"] = base64.b64encode(before).decode()
@@ -918,7 +923,7 @@ def saved(root, job, file, *, before=None, command=False):
         return None
 
 
-def commit_message(title, kind, jobs_of, *, titled=False, source=None):
+def commit_message(title, kind, jobs_of, *, titled=False, source=None, wrote=None):
     """``jobs_of`` is {job: (path, code paths)}."""
     title = " ".join(re.sub(r"[\x00-\x1f]+", " ", title).split())[:200]
     trailers = [f"Icebrewer-Kind: {kind}"]
@@ -929,7 +934,29 @@ def commit_message(title, kind, jobs_of, *, titled=False, source=None):
         trailers.append("Icebrewer-Titled: yes")
     if source:
         trailers.append(f"Icebrewer-From: {source}")
+    if wrote:
+        trailers.append(f"Icebrewer-Wrote: {wrote}")
     return (title or "Record") + "\n\n" + "\n".join(trailers) + "\n"
+
+
+def signer():
+    """Who is acting, as a record holds it, and None without sign-in."""
+    who = access.person()
+    return who and dict(id=who.id, name=who.display or who.name)
+
+
+def authored(author):
+    """Git's variables for a record by a signed-in person, and none without
+    sign-in. A name may be an e-mail, which would be sent to the remote, so the
+    address is made up from the account's id."""
+    if not author:
+        return {}
+    name = author["name"].partition("@")[0]
+    name = " ".join(re.sub(r"[<>\x00-\x1f]+", " ", name).split()).strip(".,:;\"'\\")
+    return dict(
+        GIT_AUTHOR_NAME=name or "Icebrewer user",
+        GIT_AUTHOR_EMAIL=f"{author['id']}@icebrewer.invalid",
+    )
 
 
 def of_job(job, path, files):
@@ -983,6 +1010,44 @@ def write_settings(root, repo, files):
     return now
 
 
+def write_schedule(root, repo, files):
+    """Add the schedule file to what is recorded, where it differs from the
+    last record."""
+    name = schedule_file.NAME
+    target = Path(root) / name
+    data = None if target.is_symlink() else content(target)
+    if data is None or len(data) > LARGEST or conflicted(data):
+        return
+    tip = repo.tip()
+    if tip and repo.blobs([(tip, name)])[(tip, name)] == data:
+        return
+    if not holds_secret(name, data.decode("utf-8", "replace")):
+        files[name] = data
+
+
+def schedule_saved(root):
+    """After the schedule file was saved. Like a saved job it is recorded in
+    the background, and nothing of it can fail the save."""
+    with suppress(Exception):
+        root = Path(root).resolve()
+        mode = load(root).get("mode")
+        if mode in ("manual", "off") or not git_run.available():
+            return None
+        if find(root) is None:  # No record yet: the first job makes one.
+            return None
+
+        who = access.person()
+
+        def keep():
+            with suppress(Exception), access.acting(who):
+                record(root, only=set(), title="Save the schedule")
+
+        thread = threading.Thread(target=keep, daemon=True)
+        thread.start()
+        return thread
+    return None
+
+
 def keep_shared(root, settings):
     if settings is not None:
         save(root, shared_settings=settings)
@@ -1008,7 +1073,8 @@ def apply_entry(root, repo, entry):
     tip = repo.tip()
     if kind == "restore":
         # Not "always": the record may have been made although it said it failed.
-        repo.commit(unpacked(entry["files"]), entry["message"])
+        files = unpacked(entry["files"])
+        repo.commit(files, entry["message"], author=entry.get("author"))
     elif kind == "save":
         path = entry["path"]
         files = unpacked(entry["files"])
@@ -1051,10 +1117,12 @@ def apply_entry(root, repo, entry):
         # The files of the job, before those which belong to none are added.
         jobs_of = of_job(job, path, files)
         settings = write_settings(root, repo, files)
+        write_schedule(root, repo, files)
         ignore_state(root, repo, files)
         known = tip and repo.blobs([(tip, path)])[(tip, path)] is not None
         title = f"Save {job}" if known else f"First record of {job}"
-        repo.commit(files, commit_message(title, "save", jobs_of))
+        text = commit_message(title, "save", jobs_of, wrote=entry.get("wrote"))
+        repo.commit(files, text, author=entry.get("author"))
         keep_shared(root, settings)
 
 
@@ -1108,6 +1176,7 @@ def parsed(text):
         subject=lines[0],
         title=None,
         kind=None,
+        wrote=None,
         jobs={},
         code={},
     )
@@ -1115,6 +1184,8 @@ def parsed(text):
         key, _, value = line.partition(": ")
         if key == "Icebrewer-Kind":
             item["kind"] = value
+        elif key == "Icebrewer-Wrote":
+            item["wrote"] = value
         elif key == "Icebrewer-Titled":
             item["title"] = lines[0]
         elif key in ("Icebrewer-Job", "Icebrewer-Code"):
@@ -1127,7 +1198,7 @@ def parsed(text):
     return item
 
 
-def log(repo, start=None):
+def log(repo, start=None, *only):
     """The records from ``start``, the newest first."""
     if not (start or repo.tip()):
         return []
@@ -1135,6 +1206,7 @@ def log(repo, start=None):
         "log",
         "--topo-order",
         "--format=%x1e%H%x1f%P%x1f%an%x1f%at%x1f%B",
+        *only,
         start or repo.ref,
         "--",
     ).stdout.decode("utf-8", "replace")
@@ -1249,7 +1321,13 @@ def code_then(root, repo, job, rev, path, data, extra=None):
 
 def job_at(repo, job, record):
     """(path, code paths, kind of record) of a job as it was at a record."""
-    for item in log(repo, record):
+    found = []
+    if re.fullmatch(r"[\w-]+", job):
+        # Git finds the one record without the others being read.
+        found = log(repo, record, "-1", f"--grep=^Icebrewer-Job: {job} ")
+    if not any(job in item["jobs"] for item in found):
+        found = log(repo, record)
+    for item in found:
         if path := item["jobs"].get(job):
             return path, item["code"].get(job, []), item["kind"]
     raise message("changesNotThen", job=job)
@@ -1345,13 +1423,16 @@ def record(root, only=None, title=None):
             if files:
                 ignore_state(root, repo, files)
             settings = write_settings(root, repo, files)
+            write_schedule(root, repo, files)
             if not files:
                 keep_shared(root, settings)
                 return dict(record=None, recorded=[])
             text = title or "Record " + ", ".join(jobs_of or ["settings"])
             kind = "record" if jobs_of else "settings"
             new = repo.commit(
-                files, commit_message(text, kind, jobs_of, titled=bool(title))
+                files,
+                commit_message(text, kind, jobs_of, titled=bool(title)),
+                author=signer(),
             )
             keep_shared(root, settings)
     except GitError as exc:
@@ -1449,9 +1530,10 @@ def status(root):
     return result
 
 
-def listing(root, job, limit=100, offset=0):
+def listing(root, job, limit=100, offset=0, record=None, since=None):
     """The records of one job, the newest first, leaving out the first
-    ``offset``."""
+    ``offset``. ``record`` starts the list there instead, and it goes on at
+    least to the one before ``since``."""
     root = Path(root).resolve()
     repo = opened(root)
     mine = [item for item in log(repo) if job in item["jobs"]] if repo else []
@@ -1459,6 +1541,11 @@ def listing(root, job, limit=100, offset=0):
         start, most = max(0, int(offset)), max(1, min(int(limit), 500))
     except (TypeError, ValueError):
         raise message("changesRequest") from None
+    if record:
+        places = {item["id"]: at for at, item in enumerate(mine)}
+        start = places.get(record, 0)
+        if since in places:
+            most = max(most, min(places[since] - start + 2, 500))
     total, mine = len(mine), mine[start : start + most]
     wanted = []
     for item in mine:
@@ -1508,8 +1595,14 @@ def listing(root, job, limit=100, offset=0):
         )
         if on:
             records[-1]["version"] = total - place
-    now = bool(job in unrecorded(root, repo, doubled=[])) if repo else False
-    return dict(records=records, total=total, unrecorded=now)
+    # What is not recorded stands in front of the newest record only.
+    now = False
+    if repo and not (record and start):
+        now = job in unrecorded(root, repo, doubled=[])
+    result = dict(records=records, total=total, unrecorded=now)
+    if record:
+        result["start"] = start
+    return result
 
 
 def read(root, job, record):
@@ -1795,7 +1888,7 @@ def restore(root, chosen, record, expect=None):
             title = "Restore " + ", ".join(jobs_of)
             text = commit_message(title, "restore", jobs_of, source=record)
             try:
-                new = repo.commit(files, text, always=True)
+                new = repo.commit(files, text, always=True, author=signer())
             except (GitError, OSError) as exc:
                 # The files are restored. As after a save, the record waits.
                 return record_later(root, files, text, found, exc)
@@ -1809,7 +1902,10 @@ def record_later(root, files, text, found, exc):
     whether it waits to be tried again."""
     answer = dict(record=None, restored=sorted(found), waiting=False)
     with suppress(OSError):
-        enqueue(root, dict(kind="restore", files=packed(files), message=text))
+        entry = dict(kind="restore", files=packed(files), message=text)
+        if who := signer():
+            entry["author"] = who
+        enqueue(root, entry)
         answer["waiting"] = True
     detail = exc.detail if isinstance(exc, GitError) else str(exc)
     code = exc.code if isinstance(exc, GitError) else "failed"

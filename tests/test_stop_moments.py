@@ -296,9 +296,6 @@ def test_a_stop_at_no_moment_leaves_a_write_counted(monkeypatch):
     def say(turn, now):
         turn._said = now
 
-    def late(*_):
-        raise AssertionError("abandon waits for a write which is over")
-
     def write(at):
         seen = [0]
 
@@ -329,22 +326,29 @@ def test_a_stop_at_no_moment_leaves_a_write_counted(monkeypatch):
             turns.active.reset(token)
         return seen[0], None
 
-    prior = signal.signal(signal.SIGALRM, late)
-    try:
-        for at in range(1, 500):
-            seen, stop = write(at)
-            while turns._gate._is_owned():  # No signal comes there, a trace does.
-                turns._gate.release()
-            signal.alarm(5)
-            turns.abandon([])
-            signal.alarm(0)
-            assert turns.writes() == 0, at
-            if seen < at:
-                break
-        assert at > 30
-    finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, prior)
+    wrong = []
+
+    def walk():
+        try:
+            for at in range(1, 500):
+                seen, stop = write(at)
+                while turns._gate._is_owned():  # No signal comes there, a trace does.
+                    turns._gate.release()
+                turns.abandon([])
+                assert turns.writes() == 0, at
+                if seen < at:
+                    break
+            assert at > 30
+        except BaseException as error:
+            wrong.append(error)
+
+    # In a thread of its own: Python keeps an exception which was being handled
+    # at such a stop, and later tests would find it in theirs.
+    thread = threading.Thread(target=walk, daemon=True)
+    thread.start()
+    thread.join(60)
+    assert not thread.is_alive(), "abandon waits for a write which is over"
+    assert not wrong, wrong
 
 
 def test_a_stop_before_the_run_can_record_its_end_is_said(tmp_path, monkeypatch):

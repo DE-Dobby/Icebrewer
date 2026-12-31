@@ -80,7 +80,8 @@ turns.spare = lambda: 64 << 30
 turn = turns.Turn(sys.argv[1], "a")
 turn.start()
 print(flush=True)
-again = retry.wait(turn, "first", 1, OSError("away"))
+# Longer than it takes to give the memory back, which counts as part of the wait.
+again = retry.wait(turn, "first", 8, OSError("away"))
 print(again, turn.limit > 0, flush=True)
 sys.stdin.read()
 """

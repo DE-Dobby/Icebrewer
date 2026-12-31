@@ -1,8 +1,11 @@
 // What keeps a step or the job unfinished. A port of requiredFields,
 // invalidDraft and the frame's frameCheck.
 import type { Field, StepDef } from "../editor/registry.ts";
+import { has } from "./can.ts";
 import { duplicateRule, columnsFrom, integerFields, tokens } from "./model.ts";
 import { kindText, schema } from "./kinds.ts";
+import { outputsOf } from "./graph.ts";
+import { takenTable } from "./owners.ts";
 import { fill, t } from "./i18n.ts";
 import { num } from "./values.ts";
 import { state, strayName } from "./store.ts";
@@ -39,6 +42,8 @@ export function invalidDraft(key: string, n: Step): [string, string, string?] | 
   const badList = (text: string) => badQuote(text) || columnsFrom(text).some((x) => !x);
   const unfinished = checkDefs[n.t]?.problem?.(key, n);
   if (unfinished) return [unfinished.selector, unfinished.message];
+  const taken = takenTable(n);
+  if (taken) return ["#switchExisting", taken];
   for (const [i, [label, value]] of n.c.entries()) {
     const field = schema[n.t][i + 1], selector = n.t === "load" && i > 1 ? `[data-pick="${i}"]` : `[data-c="${i}"]`;
     if (!value) continue;
@@ -97,11 +102,19 @@ function frameDefault(key: string, n: Step): Field[] {
 
 /** What keeps a step unfinished: empty required values, else a value to fix. */
 export function frameCheck(key: string) {
+  // Who may not change the job is told of nothing left to set, and nothing is asked about it.
+  if (!has("jobs.edit")) return { fields: [], missing: [], bad: undefined, count: 0 };
   const n = state.N[key];
   const fields: Field[] = [...(checkDefs[n.t]?.fields ?? frameDefault)(key, n)];
   const needed = n.t === "join" || n.t === "union" ? 2 : Number(!!kindText(n.t)[3]);
   for (let i = state.E.filter((e) => e[1] === key).length; i < needed; i++)
     fields.unshift({ at: "#parentStep", label: t("input"), empty: true, message: t(!n.vacant ? "chooseParent" : n.vacant[0] !== null ? "joinLeftFirst" : "joinRightFirst") });
+  // Of a step with several tables a line says which one it takes.
+  for (const [from, to, output] of state.E) {
+    const tables = to === key ? outputsOf(state.N[from]) : [];
+    if (tables.length && !tables.includes(output!))
+      fields.unshift({ at: "#takenTable", label: t("colTakes"), empty: true, message: fill(t("colChooseOutput"), { source: state.N[from].n }) });
+  }
   if (n.placing === "?") fields.unshift({ at: "#placeStep", label: t("placeLabel"), empty: true, message: t("placeChoose") });
   if (n.raw != null) fields.push({ at: "#rawTable", label: t("rawTable"), empty: !n.raw.trim() });
   const missing = fields.filter((f) => !f.optional && f.empty);

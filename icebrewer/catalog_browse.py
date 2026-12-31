@@ -240,7 +240,10 @@ def incoming(root, base, steps, target, load_code=False):
         source = steps[source]["inputs"][0]
     needed = files.ancestors(steps, source)
     # The code of a Python step does not run by merely opening the table's panel.
-    if not load_code and any(steps[k].get("type") == "python" for k in needed):
+    if not load_code and any(
+        steps[k].get("type") in ("python", "collect") and steps[k].get("code")
+        for k in needed
+    ):
         return dict(columns=[], deferred=True)
     subset = {k: dict(s) for k, s in steps.items() if k in needed}
     doc = run_date.inherit(compile_graph(parse(render("{}", subset))))

@@ -30,7 +30,7 @@
     .mark.todo i { background: white; border: 1.5px dashed #8f8580; }
 
     /* All tables. */
-    .tableList col.cState { width: 118px; } col.cName { width: 20%; } col.cSize { width: 78px; }
+    .tableList col.cState { width: 118px; } .tableList col.cName { width: 20%; } col.cSize { width: 78px; }
     .tableList col.cSnapshots { width: 98px; } col.cFiles { width: 120px; } .tableList col.cLast { width: 100px; }
     .tableList col.cOpen { width: 104px; }
     .tableList tbody :is(th, td) { height: 56px; }
@@ -44,8 +44,38 @@
     .actions .primary:hover:not(:disabled) { color: var(--od); border-color: #c9bdb6; }
     .tableList td.actions { padding-right: 16px; }
     td.files { word-break: keep-all; }
+    /* A heading over figures keeps its words whole. */
+    .snapshots thead th { overflow-wrap: normal; }
+    body:lang(ko) { word-break: keep-all; }
     @media (min-width: 1400px) { col.cFiles { width: 172px; } }
-    .loadFailed { display: block; color: var(--red); font-weight: 600; font-size: 12.5px; }
+    .tableList.loads col.cName { width: auto; } .tableList.loads { table-layout: fixed; } .tableList col.cJob { width: 24%; } .tableList col.cRows { width: 130px; }
+    .tableList col.cGood { width: 170px; }
+    .tableList th.num, .tableList td.num { text-align: right; padding-right: 24px; }
+    .tableList.loads col.cState { width: 134px; } .tableList.tidy col.cSize { width: 100px; }
+    .tableList.tidy col.cFiles { width: 184px; }
+    /* The columns with a width leave none for "What care does" in a narrow
+       window, so that they give up some of theirs. */
+    @media (max-width: 1100px) {
+      .tableList.tidy col.cState { width: 96px; } .tableList.tidy col.cName { width: 18%; }
+      .tableList.tidy col.cSize { width: 92px; } .tableList.tidy col.cSnapshots { width: 112px; }
+      .tableList.tidy col.cFiles { width: 120px; } .tableList.tidy col.cOpen { width: 84px; }
+    }
+    .tableList .title, .tableList td.job { overflow-wrap: anywhere; }
+    /* The head of the list stays at any width: the list scrolls sideways. */
+    .listWrap { overflow-x: auto; position: relative; }
+    .listWrap thead th { position: static; }
+    .listWrap table { min-width: 700px; } .listWrap table.tidy { min-width: 860px; }
+    /* A window of 900 shows the whole list, also beside a scrollbar. */
+    @media (max-width: 1100px) { .listWrap table.tidy { min-width: 820px; } }
+    @media (max-width: 900px) {
+      .tableList col.cJob { width: 18%; } .tableList col.cRows { width: 110px; }
+      .tableList col.cGood { width: 130px; } .tableList.loads col.cOpen { width: 84px; }
+    }
+    .tablesLayout.list { grid-template-columns: minmax(0, 1fr); }
+    .tablesLayout.list .heading { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .heading #tableSearch { width: 240px; max-width: 100%; }
+    .mark.held { color: var(--od); } .mark.held i { background: var(--o); }
+    .mark.stopped i { background: white; border: 1.5px solid #8f8580; }
     tr.empty td { padding: 0; border: 0; color: var(--mu); text-align: center; }
 
     /* One table. */
@@ -54,60 +84,73 @@
     .tableHead h1 { font-size: 20px; margin: 0; }
     .tableHead p { margin: 0; }
     /* A long name takes two lines, then is cut off, before it pushes the buttons to a second line. */
-    .tableHead :is(h1, p) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-    .tableHead .title { flex: 100 1 120px; min-width: 0; display: flex; align-items: center; gap: 12px; }
-    .tableHead .title > div { min-width: 0; }
-    .tableHead .title > .chip { flex: none; }
+    .tableHead h1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+    /* The name, its state and what loaded it stand in one line where they fit. */
+    .tableHead .title { flex: 100 1 320px; min-width: 0; display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; }
+    .tableHead .named { display: flex; align-items: center; gap: 12px; min-width: 0; max-width: 100%; }
+    .tableHead .named > h1 { min-width: 0; }
+    .tableHead .named > .chip { flex: none; }
+    .tableHead .title > p { overflow-wrap: anywhere; min-width: 0; }
     .grp::before { content: ","; }
-    .tableHead .count { text-align: right; margin-right: 4px; }
-    .tableHead .count b { display: block; font-size: 20px; }
-    .tableHead .count span { font-size: 13px; color: var(--mu); }
-    .tableHead .count span.up { color: var(--green); font-weight: 700; }
+    .trouble { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin: 0; padding: 4px 24px; font-size: 13.5px; overflow-wrap: anywhere; }
+    .trouble.failed b { color: var(--red); } .trouble.held b { color: var(--od); }
+    .trouble a { font-weight: 600; color: var(--od); text-decoration: underline; }
+    p#apart { color: var(--red); font-weight: 600; }
     .tabs { display: flex; gap: 22px; padding: 0 24px; flex-wrap: wrap; }
+    .tableHead nav.tabs { background: none; border-radius: 0; margin: 0; }
     .tabs a { padding: 7px 0; font-weight: 600; color: var(--mu); border-bottom: 2px solid transparent; }
     .tabs a[aria-current=page] { color: var(--tx); border-color: var(--o); }
 
     .overview { display: flex; flex-direction: column; gap: 12px; }
-    .pairCards { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 440px); gap: 12px; align-items: stretch; }
     .cardHead { display: flex; align-items: center; gap: 10px; padding: 8px 16px; min-height: 40px; flex-wrap: wrap; }
     .cardHead a { font-weight: 600; font-size: 13px; color: var(--od); }
     .inside { margin: 0; padding: 8px 16px; }
     .made .flowDraw { padding: 0 8px 6px; --shape: 34px; }
     .made .flowDraw li b { margin-top: 1px; }
 
-    .snapshots table, .dataCard table, .care table { table-layout: auto; }
+    .snapshots table, .dataCard table, .care table, .back table { table-layout: auto; }
     .snapshots thead th, .dataCard thead th { position: static; padding-block: 4px; border-radius: 0; }
     .snapshots :is(th, td), .dataCard :is(th, td) { padding: 3px 10px; height: 29px; }
     .snapshots :is(th, td):first-child, .dataCard :is(th, td):first-child { padding-left: 16px; }
-    .snapshots td { white-space: nowrap; }
+    .snapshots { overflow-x: auto; }
+    .snapshots td { white-space: nowrap; height: 42px; }
     .snapshots td.end { text-align: right; padding-right: 16px; }
-    .back { border: 0; background: none; padding: 0 4px; font-weight: 600; color: var(--mu); }
-    .back:hover:not(:disabled) { color: var(--od); text-decoration: underline; }
+    .snapshots td.end > * + * { margin-left: 8px; }
+    .snapshots a.run { font-weight: 600; font-size: 13px; color: var(--mu); }
+    .snapshots a.run:hover { color: var(--od); text-decoration: underline; }
+    .bt.small { padding: 3px 10px; font-size: 13px; }
+    .changedRows > span + span { margin-left: 8px; }
+    .changedRows .up { color: var(--green); font-weight: 600; } .down { color: var(--red); font-weight: 600; }
+
     .dataCard .scroll { overflow: auto; border-top: 1px solid var(--ln); border-radius: 0 0 14px 14px; }
     .dataCard table { width: max-content; min-width: 100%; }
     .dataCard th small { font-weight: 400; line-height: 15px; }
     .dataCard td { white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
     .dataCard th { white-space: nowrap; }
+    .dataCard .exportLine { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px 16px; border-top: 1px solid var(--ln); }
+    .dataCard .exportBar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .dataCard .exportLine:not(:has(.exportBar)) { display: none; }
+    .dataCard .at { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+    .dataCard .at select, .filterRow :is(select, input) { border: 1px solid var(--ln2); border-radius: 7px; background: white; padding: 4px 6px; font: inherit; }
+    .dataCard .at select { font-weight: 400; }
+    .filtersBar, .filterRow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .filtersBar { padding: 4px 16px 8px; }
+    .filterRow:not([hidden]) { display: flex; margin: 0; padding: 0; background: none; border: 0; width: auto; }
+    .filterRow input { width: 180px; }
+    .filtered { cursor: pointer; border: 1px solid var(--ln2); background: white; }
+    .order { border: 0; background: none; padding: 0 2px; margin-left: 4px; color: var(--mu); }
+    th[aria-sort] .order { color: var(--od); font-weight: 700; }
+    #readSaid { font-size: 13px; }
+    .dataCard .exportBar select { border: 1px solid var(--ln2); border-radius: 7px; background: white; padding: 5px; }
+    .dataCard .exportBar .error { overflow-wrap: anywhere; }
     th.num, td.num { text-align: right; }
 
-    /* Care, short beside the snapshots. */
-    .care.short col.cState { width: 92px; }
-    .care.short col.cOpen { width: 100px; }
-    .care.short .cardHead { border-bottom: 1px solid var(--ln); }
-    .care.short #summary { flex-basis: 100%; order: 3; font-size: 12.5px; }
-    .care.short .steps :is(th, td) { height: auto; padding: 7px 8px; line-height: 1.35; }
-    .care.short .steps td:first-child { padding-left: 16px; }
-    .care.short .steps .mark { font-size: 0; gap: 0; }
-    .care.short .steps .mark i { width: 20px; height: 20px; }
-    .care.short col.cState { width: 44px; }
-    .care.short th span { display: block; font-weight: 400; font-size: 13px; }
-    .care.short th span.title { font-weight: 600; font-size: 14px; margin: 0; }
-    .care.short table.compare :is(th, td) { height: auto; padding: 6px 16px; }
+    .care table.compare :is(th, td) { height: auto; padding: 6px 16px; }
     /* Care, in full on its own tab. */
-    .care:not(.short) > .cardHead { padding-inline: 0; }
-    .care:not(.short) > .inside { padding-inline: 0; }
+    .care > .cardHead { padding-inline: 0; }
+    .care > .inside { padding-inline: 0; }
     col.cState { width: 140px; } col.cAction { width: 24%; } col.cPreview { width: 29%; }
-    .care:not(.short) table.steps, .care:not(.short) table.compare, .care table.past { table-layout: fixed; }
+    .care table.steps, .care table.compare, .care table.past { table-layout: fixed; }
     col.cItem { width: 25%; } col.cValue { width: 17%; }
     col.cTime { width: 17%; } col.cDid { width: 30%; }
     .care section h2, .care > section > h2 { margin: 24px 0 6px; }
@@ -121,7 +164,6 @@
     }
     @media (max-width: 1100px) {
       .tablesLayout { grid-template-columns: 190px minmax(0, 1fr); }
-      .pairCards { grid-template-columns: minmax(0, 1fr); }
     }
 
     .loadNow { position: relative; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
@@ -132,6 +174,7 @@
     .loadSaid { font-size: 13px; color: var(--mu); overflow-wrap: anywhere; max-width: 420px; }
     .loadSaid.bad { color: var(--red); }
     .loadSaid a { margin-left: 8px; text-decoration: underline; }
+    .versions { margin: 0 0 10px; font-weight: 600; }
     .trace { margin-bottom: 14px; }
     .trace label { display: flex; align-items: center; gap: 10px; font-weight: 600; flex-wrap: wrap; }
     .trace select { max-width: 100%; }

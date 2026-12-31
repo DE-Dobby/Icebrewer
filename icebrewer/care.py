@@ -22,7 +22,7 @@ from pyiceberg.table.update import RemoveSnapshotsUpdate
 from pyiceberg.table.update.snapshot import ManageSnapshots
 
 from . import care_guard, care_keep, care_lock, care_store, care_trim, files, memory
-from . import storage, table_step
+from . import hold, storage, table_step
 from .care_guard import Refused
 from .state import state_path
 
@@ -253,7 +253,8 @@ def _marks(snapshot):
     return {
         name: value
         for name, value in summary.additional_properties.items()
-        if name.startswith(INCREMENTAL + ".")
+        # And the position of a collect step, which a merge must carry over.
+        if name.startswith((INCREMENTAL + ".", "icebrewer.collect."))
     }
 
 
@@ -488,6 +489,8 @@ def _carried(table, base):
         "icebrewer.updated": "0",
         "icebrewer.deleted": "0",
     }
+    if last := hold.loaded(table, base)[0]:
+        props[hold.LOADED] = last
     for name in ("icebrewer.run-date", "source-snapshots", files.JOB):
         if value := summary.get(name):
             props[name] = value

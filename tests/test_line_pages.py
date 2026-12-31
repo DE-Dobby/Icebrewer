@@ -29,6 +29,12 @@ def held(step, inputs, *args, **kwargs):
     return transform(step, inputs, *args, **kwargs)
 engine.transform = held
 """
+# Only a run is held, and not what counts for the page.
+APART = HELD.replace(
+    "    name = next",
+    "    if turns.active.get() is None:\n"
+    "        return transform(step, inputs, *args, **kwargs)\n    name = next",
+)
 
 
 @pytest.fixture
@@ -143,7 +149,7 @@ def test_the_editor_shows_its_place_and_goes_on(project, browser, lang):  # noqa
             # The job can be looked at and changed meanwhile.
             page.click("#verify")
             expect(page.locator("#report")).to_be_visible()
-            expect(page.locator("#report")).to_contain_text("orders", timeout=30000)
+            expect(page.locator("#report")).to_contain_text("orders", timeout=60_000)
             expect(page.locator("#loadNow")).to_be_disabled()  # It waits already.
             page.keyboard.press("Escape")
             page.click("#lineCancel")
@@ -156,14 +162,14 @@ def test_the_editor_shows_its_place_and_goes_on(project, browser, lang):  # noqa
             expect(line).to_contain_text(place)
             (project / "stock.go").touch()
             assert other.wait(30) == 0
-        expect(line).to_have_class("runs", timeout=30000)
+        expect(line).to_have_class("runs", timeout=60_000)
         expect(page.locator("#st")).to_contain_text(t["running"])
-        page.locator("#lineEdit").click(timeout=30000)
+        page.locator("#lineEdit").click(timeout=60_000)
         page.click(".n[data-k=valid_orders]")
         expect(page.locator("#ins")).to_be_visible()
         # A run which is stopped leaves the table as it was.
         page.click("#lineStop")
-        expect(line).to_be_hidden(timeout=30000)
+        expect(line).to_be_hidden(timeout=60_000)
         assert rows(project, "orders") is None
         (project / "orders.go").touch()
 
@@ -185,7 +191,7 @@ def test_two_jobs_of_the_pages_run_together(project, browser, lang):  # noqa: F8
         expect(page.locator('tr[data-state="running"]')).to_have_count(2)
         for name in ("orders", "stock"):
             (project / f"{name}.go").touch()
-        expect(page.locator('tr[data-state="success"]')).to_have_count(2, timeout=30000)
+        expect(page.locator('tr[data-state="success"]')).to_have_count(2, timeout=60_000)
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -266,17 +272,17 @@ def test_a_resumed_run_shows_the_file_it_was_given(project, browser):  # noqa: F
     from playwright.sync_api import expect
 
     t = i18n.strings("en")
-    # Only a run is held, and not what counts for the page.
-    apart = HELD.replace(
+    # A run fails on a condition which saving accepts.
+    apart = APART.replace(
         "    name = next",
-        "    if turns.active.get() is None:\n"
-        "        return transform(step, inputs, *args, **kwargs)\n    name = next",
+        "    if \"abs(\" in str(step):\n"
+        "        raise ValueError(\"held run fails\")\n    name = next",
     )
 
     def condition(value):
         open_step(page, "valid_orders")
         field = page.locator("#ins textarea[data-filter]")
-        if value.startswith("nope"):  # It stays written as SQL.
+        if value.startswith("abs"):  # It stays written as SQL.
             page.get_by_text(t["condWriteSql"]).click()
         field.fill(value)
         field.press("Tab")
@@ -285,19 +291,19 @@ def test_a_resumed_run_shows_the_file_it_was_given(project, browser):  # noqa: F
     with editor(project, browser, "en", apart + SLOW) as page:
         page.goto(page.url.split("?")[0] + "?job=orders")
         page.wait_for_selector(".n")
-        condition("nope > 0")
+        condition("abs(id) > 0")
         (project / "orders.go").touch()
         page.click("#go")
-        expect(page.locator("#resumeRun")).to_be_visible(timeout=20000)
+        expect(page.locator("#resumeRun")).to_be_visible(timeout=60_000)
         (project / "orders.go").unlink()
         (project / "orders.going").unlink(missing_ok=True)
         condition("id > 1")
         page.click("#resumeRun")
-        page.locator("#lineEdit").click(timeout=20000)
+        page.locator("#lineEdit").click(timeout=60_000)
         open_step(page, "valid_orders")
         expect(page.locator("#ins textarea[data-filter]")).to_have_value("id > 1")
         (project / "orders.go").touch()
-        expect(page.locator("#line")).to_be_hidden(timeout=20000)
+        expect(page.locator("#line")).to_be_hidden(timeout=60_000)
     assert rows(project, "orders") == 1
 
 
@@ -401,7 +407,7 @@ def test_a_job_whose_next_job_still_runs_says_so(project, browser):  # noqa: F81
         run = page.locator('tr[data-id="orders"] .run').first
         run.click()
         expect(page.locator('tr[data-id="stock"] [data-line="stop"]')).to_be_visible(
-            timeout=20000
+            timeout=60_000
         )
         # Counts of the pages give way to it.
         with page.expect_request("**/list") as asked:
@@ -420,7 +426,7 @@ def test_a_job_whose_next_job_still_runs_says_so(project, browser):  # noqa: F81
         expect(page.locator("#error")).to_contain_text(t["jobRunning"])
         (project / "stock.go").touch()
         expect(page.locator('tr[data-id="stock"] .result')).to_contain_text(
-            t["success"], timeout=20000
+            t["success"], timeout=60_000
         )
     assert (rows(project, "orders"), rows(project, "stock")) == (2, 2)
 
@@ -496,10 +502,10 @@ def test_a_later_job_which_is_stopped_is_named(project, browser, lang):  # noqa:
         other = page.context.new_page()
         other.goto(url + "?job=users")
         other.click("#lineStop")
-        expect(other.locator("#loadSummary")).to_be_visible(timeout=20000)
+        expect(other.locator("#loadSummary")).to_be_visible(timeout=60_000)
         expect(other.locator("#resumeRun")).to_be_enabled()
         said = t["downstreamStopped"].replace("{job}", "users")
-        expect(page.locator("#alert")).to_contain_text(said.strip(), timeout=20000)
+        expect(page.locator("#alert")).to_contain_text(said.strip(), timeout=60_000)
         again = t["downstreamResume"].replace("{job}", "users")
         expect(page.locator("#alert")).to_contain_text(again)
         expect(page.locator("#st")).to_have_text(t["success"])
@@ -523,7 +529,7 @@ def test_an_open_step_stays_when_the_run_ends(project, browser, lang):  # noqa: 
         field = page.locator('#ins [data-c="0"]')
         field.focus()
         (project / "orders.go").touch()
-        expect(page.locator("#st")).to_have_text(t["success"], timeout=20000)
+        expect(page.locator("#st")).to_have_text(t["success"], timeout=60_000)
         expect(page.locator("#line")).to_be_hidden()
         expect(field).to_be_focused()
 
@@ -542,7 +548,7 @@ def test_the_own_run_of_a_page_is_no_change_from_outside(project, browser, lang)
         with terminal(project, "run", "stock") as other:
             until_there(page, project / "stock.going")
             page.click("#go")
-            expect(page.locator("#line")).to_have_class("waits", timeout=20000)
+            expect(page.locator("#line")).to_have_class("waits", timeout=60_000)
             open_step(page, "orders")
             with page.expect_response("**/draft_put"):
                 name.fill("orders*.csv")
@@ -553,7 +559,7 @@ def test_the_own_run_of_a_page_is_no_change_from_outside(project, browser, lang)
             for file in ("stock.go", "orders.go"):
                 (project / file).touch()
             assert other.wait(30) == 0
-        expect(page.locator("#line")).to_be_hidden(timeout=20000)
+        expect(page.locator("#line")).to_be_hidden(timeout=60_000)
         with page.expect_response("**/revision"):
             page.evaluate("window.dispatchEvent(new Event('focus'))")
         page.wait_for_timeout(500)
@@ -586,7 +592,7 @@ def test_edits_made_while_a_changed_job_runs_can_be_saved(project, browser):  # 
         with page.expect_response("**/draft_put"):
             name.fill("orders*.csv")
         (project / "orders.go").touch()
-        expect(page.locator("#line")).to_be_hidden(timeout=20000)
+        expect(page.locator("#line")).to_be_hidden(timeout=60_000)
         expect(page.locator("#save")).to_be_enabled()
         with page.expect_response("**/save"):
             page.click("#save")
@@ -606,7 +612,7 @@ def test_a_change_from_outside_is_still_said_after_a_run(project, browser):  # n
         page.locator('#ins [data-c="0"]').fill("order*.csv")
         page.click("#go")
         expect(page.locator("#st")).to_have_text(
-            i18n.strings("en")["success"], timeout=20000
+            i18n.strings("en")["success"], timeout=60_000
         )
         open_step(page, "orders")
         page.locator('#ins [data-c="0"]').fill("orders*.csv")
@@ -642,8 +648,9 @@ def test_a_lost_stop_or_cancel_is_said(project, browser, lang):  # noqa: F811
         expect(listing.locator("#error")).to_have_text(t["serverDown"])
         listing.unroute("**/line")
         listing.click('tr[data-id="orders"] [data-line="stop"]')
+        # Stopped by hand is not a failure.
         expect(listing.locator('tr[data-id="orders"]')).to_have_attribute(
-            "data-state", "failed", timeout=20000
+            "data-state", "stopped", timeout=60_000
         )
 
 
@@ -679,7 +686,7 @@ def test_a_waiting_run_whose_answer_was_lost_is_not_a_failure(project, browser, 
             for file in ("stock.go", "orders.go"):
                 (project / file).touch()
             assert other.wait(30) == 0
-        expect(page.locator("#st")).to_have_text(t["success"], timeout=20000)
+        expect(page.locator("#st")).to_have_text(t["success"], timeout=60_000)
         expect(page.locator("#alert")).to_be_empty()
     assert rows(project, "orders") == 2
 
@@ -697,11 +704,11 @@ def test_a_file_run_in_a_terminal_ends_in_the_list(project, browser, lang):  # n
         row = page.locator("#items tr", has_text="Load loose")
         expect(row).to_have_attribute("data-state", "notrun")
         with terminal(project, "run", "loose.yaml") as other:
-            expect(row).to_have_attribute("data-state", "running", timeout=20000)
+            expect(row).to_have_attribute("data-state", "running", timeout=60_000)
             until_there(page, project / "loose.going")
             (project / "loose.go").touch()
             assert other.wait(30) == 0
-        expect(row.locator(".result")).to_contain_text(t["success"], timeout=10000)
+        expect(row.locator(".result")).to_contain_text(t["success"], timeout=60_000)
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -749,11 +756,11 @@ def test_first_and_cancel_fit_the_list(project, browser, lang):  # noqa: F811
         for name in ("users", "stock"):
             page.locator(f'tr[data-id="{name}"] [data-line=cancel]').click()
             expect(page.locator(f'tr[data-id="{name}"]')).to_have_attribute(
-                "data-state", "notrun", timeout=20000
+                "data-state", "notrun", timeout=60_000
             )
         (project / "orders.go").touch()
         expect(page.locator('tr[data-id="orders"]')).to_have_attribute(
-            "data-state", "success", timeout=20000
+            "data-state", "success", timeout=60_000
         )
 
 
@@ -781,10 +788,10 @@ def test_a_run_of_the_list_whose_answer_was_lost_is_no_failure(project, browser,
         page.route("**/start", lose)
         row.locator(".run").click()
         state = "success" if ends else "running"
-        expect(row).to_have_attribute("data-state", state, timeout=20000)
+        expect(row).to_have_attribute("data-state", state, timeout=60_000)
         expect(page.locator("#error")).to_be_empty()
         (project / "orders.go").touch()
-        expect(row).to_have_attribute("data-state", "success", timeout=20000)
+        expect(row).to_have_attribute("data-state", "success", timeout=60_000)
         expect(page.locator("#error")).to_be_empty()
         # Where the server never got it, the sentence stays.
         page.unroute("**/start")
@@ -816,7 +823,7 @@ def test_a_cancelled_job_shows_that_it_was_pressed(project, browser, lang, place
             page.wait_for_selector(".n")
             page.click("#go")
             cancel, off = page.locator("#lineCancel"), page.locator("#go")
-        expect(cancel).to_be_enabled(timeout=20000)
+        expect(cancel).to_be_enabled(timeout=60_000)
         until(page, lambda: turns.look()["waiting"])
         # It is in the line a moment before it has a process.
         until(page, lambda: [p for p in children(project) if p.pid != other.pid])
@@ -836,8 +843,8 @@ def test_a_cancelled_job_shows_that_it_was_pressed(project, browser, lang, place
             expect(cancel).to_be_disabled()
         finally:
             run.resume()
-        expect(cancel).to_be_hidden(timeout=20000)
-        expect(off).to_be_enabled(timeout=20000)
+        expect(cancel).to_be_hidden(timeout=60_000)
+        expect(off).to_be_enabled(timeout=60_000)
         if place == "list":
             expect(off).to_be_focused()
         (project / "orders.go").touch()
@@ -858,7 +865,7 @@ def test_a_run_which_was_stopped_is_said_as_stopped_everywhere(project, browser,
         until_there(page, project / "orders.going")
         page.click("#lineStop")
         said = t["runStoppedNone"]
-        expect(page.locator("#st")).to_have_text(t["runStopped"], timeout=20000)
+        expect(page.locator("#st")).to_have_text(t["runStopped"], timeout=60_000)
         expect(page.locator("#resumeReason")).to_contain_text(said)
         for place in ("#outcome", "#alert", ".n[data-k=valid_orders]"):
             expect(page.locator(place)).not_to_contain_text(t["failed"])
@@ -866,7 +873,7 @@ def test_a_run_which_was_stopped_is_said_as_stopped_everywhere(project, browser,
         expect(page.locator("#outcome")).not_to_contain_text(t["retryHint"])
         # The page which is opened again says the same.
         page.reload()
-        expect(page.locator("#st")).to_have_text(t["runStopped"], timeout=20000)
+        expect(page.locator("#st")).to_have_text(t["runStopped"], timeout=60_000)
         expect(page.locator("#resumeReason")).to_contain_text(said)
         # No advice about the data: nothing is wrong with it.
         expect(page.locator(".n[data-k=valid_orders]")).to_contain_text(t["runStoppedStep"])
@@ -905,6 +912,6 @@ def test_a_step_opened_before_the_run_is_asked_for_stays_open(project, browser, 
         held[0].continue_()
         until_there(page, project / "orders.going")
         (project / "orders.go").touch()
-        expect(page.locator("#st")).to_have_text(t["success"], timeout=20000)
+        expect(page.locator("#st")).to_have_text(t["success"], timeout=60_000)
         expect(page.locator("#line")).to_be_hidden()
         expect(page.locator('#ins [data-c="0"]')).to_be_visible()

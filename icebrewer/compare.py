@@ -153,8 +153,13 @@ def compare(
     missing=False,
     kept=(),
     rows=None,
+    emptied=False,
 ):
     """What a load changes. ``kept`` numbers old rows which it must not remove.
+
+    With ``emptied`` the new rows take the place of old ones in a table which
+    keeps its columns: a column which they lack is NULL in them, and counts as
+    changed. ``schema`` still names it as missing from what arrives.
 
     ``rows`` is a limit and a dictionary, which receives the first rows behind
     each number: those of ``changed`` as they were, as they become, and which
@@ -174,6 +179,11 @@ def compare(
         old = new.slice(0, 0)
     # Arrow cannot take rows out of a view column.
     old, new = unviewed(old), unviewed(new)
+    if emptied:
+        for field in old.schema:
+            # A missing key matches no rows, and is said as it is below.
+            if field.name not in new.column_names and field.name not in (keys or ()):
+                new = new.append_column(field.name, pa.nulls(len(new), field.type))
     result = dict(
         scope=mode,
         key=keys,
@@ -232,7 +242,7 @@ def compare(
     columns = {}
     changed = 0
     differ = []
-    common = [n for n in names if n in before and n in after and n not in keys]
+    common = [n for n in names if n in before and n in new.column_names and n not in keys]
     for start in range(0, len(right), 65536):
         memory.check()
         a = old.take(left.slice(start, 65536))
@@ -288,3 +298,38 @@ def compare(
             stays = pc.and_(stays, outside(len(old), differ))
         found["same"] = old.filter(stays).slice(0, limit)
     return result
+
+
+def keeps(old, new):
+    """Whether every row of the table is still there after it is replaced. The
+    engine counts, within the job's memory: no row becomes a Python value."""
+    names = old.column_names
+    if not set(names) <= set(new.column_names):
+        return False
+    if len(new) < len(old):
+        return False
+    try:
+        new = new.select(names).cast(old.schema)
+        context = datafusion_session.session()
+        context.register_record_batches("was", [old.to_batches() or _empty(old)])
+        context.register_record_batches("now", [new.to_batches() or _empty(new)])
+        columns = ", ".join('"' + n.replace('"', '""') + '"' for n in names)
+        mark = "_icebrewer_count"
+        while mark in names:
+            mark += "_"
+        found = datafusion_session.collect(
+            context.sql(
+                f"SELECT 1 FROM (SELECT {columns}, 1 AS {mark} FROM was UNION ALL "
+                f"SELECT {columns}, -1 AS {mark} FROM now) "
+                f"GROUP BY {columns} HAVING sum({mark}) > 0 LIMIT 1"
+            )
+        )
+    except MemoryError:
+        raise
+    except Exception:  # DataFusion raises no class of its own.
+        return False  # A kind which cannot be counted says nothing: ask.
+    return not len(found)
+
+
+def _empty(table):
+    return [pa.RecordBatch.from_pylist([], schema=table.schema)]

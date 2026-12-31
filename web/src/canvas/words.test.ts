@@ -13,6 +13,7 @@ test("a run date condition is said in words", () => {
 
 test("loads, joins and tidying", () => {
   assert.equal(loadWords({ c: [["", "t"], ["", "upsert"]] }, () => ["id"]), "Update by key · id");
+  assert.equal(loadWords({ c: [["", "t"], ["", "replace_from"]], replaceColumn: "height" }, () => []), "replaced from height");
   assert.equal(joinedWords([["id", "id"], ["a", "b"], ["", "x"]]), "id, a = b");
   assert.equal(tidyWords({}), en.tidyUnchanged);
 });

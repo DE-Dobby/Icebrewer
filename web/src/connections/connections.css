@@ -28,7 +28,7 @@ main:not(.inline)>h1{font-size:24px;margin:10px 0 16px}
 main:not(.inline)>b{display:block;border-top:1px solid var(--ln);padding-top:14px}
 #open.primary{background:transparent;color:var(--od);border:none;padding-left:0}
 main:not(.inline)>section{border-top:1px solid var(--ln);border-bottom:none;padding:18px 0}
-#locations section{padding:0}
+#locations section,#apis section,#ais section{padding:0}
 #feedback:empty,#notice:empty{display:none}
 [hidden]{display:none!important}
 @media(max-width:650px){
@@ -40,9 +40,16 @@ main:not(.inline)>section{border-top:1px solid var(--ln);border-bottom:none;padd
  .submit label{flex-basis:100%}
 }
 #parallelSettings :is(input,select){width:auto;max-width:9em}
-#locations{flex:1;min-width:190px}#locations section{border:none}
-#locations b{width:auto}
+#locations,#apis,#ais{flex:1;min-width:190px}#locations section,#apis section,#ais section{border:none}
+#locations b,#apis b,#ais b{width:auto}
 .inline .outside,.inline #items,.inline #open{display:none}
 .inline,.inline form{margin:0;padding:0;border:0;background:white}
 .inline .grid,.inline .submit{display:grid;grid-template-columns:1fr}
 .inline button{min-height:36px}
+#choices{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+#choices b{width:100%}
+#moved p{margin:4px 0}
+#apis section:has(.connUses){padding-bottom:8px}
+.connUses{flex-basis:100%;margin-top:-6px;font-size:12.5px;color:var(--mu)}
+.connUses summary{cursor:pointer;width:max-content;max-width:100%}
+.connUses p{margin:2px 0 0;overflow-wrap:anywhere}

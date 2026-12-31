@@ -588,7 +588,7 @@
       #searchForm {display:flex;gap:8px}
       .hit {display:grid;grid-template-columns:22px minmax(0,1fr);gap:8px;padding:9px 0;border-bottom:1px solid var(--ln)}
       .hit > b {display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--o2);color:var(--od);font-size:12px}
-      .hit small {display:block;color:var(--mu);font-size:12px;font-weight:600;overflow-wrap:anywhere}
+      .hit small {display:block;color:var(--mu);font-size:12px;font-weight:600;word-break:keep-all;overflow-wrap:anywhere}
       .app .hitText {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;width:100%;border:0;background:none;padding:0;text-align:left;font:inherit;line-height:1.65;color:inherit;overflow-wrap:anywhere}
       .app .hitText[aria-expanded=true] {display:block;white-space:pre-line}
       .hit mark {background:var(--o2);color:inherit;border-radius:3px;font-weight:600}

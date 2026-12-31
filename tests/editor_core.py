@@ -43,6 +43,9 @@ def browser():
         import playwright.sync_api as playwright
     else:
         playwright = pytest.importorskip("playwright.sync_api")
+    # As long as a locator waits. Its own 5 s are too short for a run, which
+    # starts programs, on a busy machine.
+    playwright.expect.set_options(timeout=60_000)
     with playwright.sync_playwright() as pw:
         channel = None if Path(pw.chromium.executable_path).exists() else "chrome"
         try:
@@ -117,7 +120,7 @@ def editor(tmp_path, browser, lang, setup="", press=False):
     try:
         context = browser.new_context(viewport={"width": 1280, "height": 720})
         page = context.new_page()
-        page.set_default_timeout(20000)
+        page.set_default_timeout(60_000)
         page.goto(proc.stdout.readline().strip())
         page.locator(".n:visible, #overview:not([hidden])").first.wait_for()
         if press:
@@ -157,7 +160,7 @@ def choose_last(page):
     page.locator("#cv .n").last.click()
 
 
-def until(page, ready, seconds=20):
+def until(page, ready, seconds=60):
     """Wait for something no page wait can see: a file or a list of requests.
     The page keeps answering meanwhile."""
     for _ in range(int(seconds / 0.05)):

@@ -5,6 +5,9 @@ Nothing here writes. ``storage`` asks ``foreign`` at every commit too.
 
 # The load modes a snapshot of Icebrewer names. Another tool writes none.
 MODES = {"append", "create", "overwrite", "upsert", "replace_date", "compact"}
+# Those of a Python collect step. An older Icebrewer does not know them, and so
+# never merges or expires what holds a position.
+MODES |= {"replace_from", "collect_append", "collect_upsert", "collect_overwrite"}
 GUARD = "icebrewer_guard"
 
 

@@ -18,14 +18,15 @@ Icebrewer는 클러스터를 운영하지 않고 파일이나 데이터베이스
 단계를 이어 만들고, 단계만으로 모자라면 SQL이나 Python을 써요. 기본 변환과 SQL은
 DataFusion이, 테이블 쓰기는 PyIceberg가 맡아요.
 
-0.4.0은 알파 버전이에요. 0.x 버전 사이에는 명령줄 옵션, 출력 형식, 편집기와 동작이 바뀔 수 있지만
+0.5.0은 알파 버전이에요. 0.x 버전 사이에는 명령줄 옵션, 출력 형식, 편집기와 동작이 바뀔 수 있지만
 버전 1 YAML은 계속 읽어요([호환성](docs/maintenance.ko.md)).
 [GitHub 이슈](https://github.com/DE-Dobby/Icebrewer/issues/new/choose)로 의견을 보내 주세요.
 
 - 작업 전체를 YAML 파일 하나에 담고, 브라우저의 그래프나 텍스트로 고쳐요.
-- 로컬 파일, PostgreSQL, MySQL, S3, Iceberg 스냅샷을 읽어요.
+- 로컬 파일, PostgreSQL, MySQL, S3, Iceberg 스냅샷을 읽고, [Python으로 행을 수집](https://de-dobby.github.io/Icebrewer/ko/docs/collect/)해요.
 - 기본 단계, SQL, [직접 만든 Python 함수](docs/python.ko.md)로 변환해요.
 - [기준일자](docs/guide.ko.md#기준일자)를 두면 하루치만 읽고 그날만 교체해요.
+- 작업을 [예약 실행](https://de-dobby.github.io/Icebrewer/ko/docs/schedule/)하거나 [Airflow](https://de-dobby.github.io/Icebrewer/ko/docs/airflow/)에서 돌려요.
 - 게시하기 전에 검사해요. 통과하지 못한 테이블은 바뀌지 않아요.
 - 바뀔 행을 미리 보고 열이 어느 원본에서 왔는지 추적해요.
 - [실패한 실행을 이어서 실행](https://de-dobby.github.io/Icebrewer/ko/docs/guide/#실패한-실행-이어서-실행하기)하고, 자동으로 다시 시도하고, 명령 하나로 모든 작업을 실행해요.
@@ -69,14 +70,16 @@ icebrewer ui --port 0
 
 ## 어떤 작업에 잘 맞을까요?
 
-한 사람이 컴퓨터 한 대에서, 메모리에 들어가는 데이터를 다룰 때 쓰기 좋아요.
+한 사람이나 몇 사람이 컴퓨터 한 대에서, 메모리에 들어가는 데이터를 다룰 때 쓰기 좋아요.
 모든 작업이 기본으로 메모리의 25%를 나눠 써요([메모리 한도](https://de-dobby.github.io/Icebrewer/ko/docs/guide/#메모리-한도)).
 
 다음이 필요하다면 맞지 않거나 따로 대비해야 해요.
 
 - 여러 테이블을 한 번에 반영하기. 테이블별로 저장해서 도중에 멈추면 일부만 반영될 수 있어요.
-- 예약 실행. 예약 기능은 없어서 [밖에서 실행](https://de-dobby.github.io/Icebrewer/ko/docs/operations/)해야 해요.
-- 여러 사람이 함께 쓰기. 편집기에는 로그인이 없고 내 컴퓨터에서만 접속을 받아요.
+  수집 단계 하나의 테이블들만 함께 저장해요.
+- 예약 서비스. [예약 실행](https://de-dobby.github.io/Icebrewer/ko/docs/schedule/)은 컴퓨터가 켜져 있을 때만 동작해요.
+- 여러 사람의 작업 공간 나누기. [로그인을 켜고 사람마다 역할](docs/sign-in.ko.md)을 줄 수 있지만, 모두 한
+  프로젝트에서 일하고 테이블을 볼 수 있으면 모든 테이블을 봐요.
 - Windows. 작업 잠금에 POSIX `fcntl`을 써요.
 - 신뢰할 수 없는 프로젝트 실행하기. 먼저 [보안 안내](SECURITY.md)를 읽어 주세요.
 - [REST 카탈로그](docs/catalog.ko.md)에 게시하는 동안 다른 도구로 되돌리기. 마지막 반영 사이에 썼다가 되돌리면 감지하지 못할 수 있어요.

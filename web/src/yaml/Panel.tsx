@@ -66,7 +66,7 @@ export function YamlPanel({ file, signature, request, marked, onChoose }: YamlPr
   return (
     <section id="yaml" aria-label="YAML">
       <header>
-        <b>{file}</b>
+        <b title={file}>{file}</b>
         <span className="mu">{t("yamlReadOnly")}</span>
         <button type="button" className="bt" id="yamlCopy" disabled={shown.of !== signature || !!shown.error}
           onClick={() => void navigator.clipboard.writeText(shown.text!).then(() => setCopied(true))}>

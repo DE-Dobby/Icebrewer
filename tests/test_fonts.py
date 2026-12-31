@@ -119,11 +119,11 @@ def test_font_is_packaged():
     if ignored.exists():
         # The build context lists files one by one.
         listed = ignored.read_text()
-        for name in ["fonts/*.woff2", "fonts/LICENSE.txt"] + [
-            p.name for p in PACKAGE.iterdir() if p.is_file()
-        ]:
-            assert f"!icebrewer/{name}\n" in listed, name
-        for path in (PACKAGE.parent / "examples/start").iterdir():
-            assert f"!examples/start/{path.name}\n" in listed, path.name
+        wanted = ["icebrewer/fonts/*.woff2", "icebrewer/fonts/LICENSE.txt"]
+        wanted += [f"icebrewer/{p.name}" for p in PACKAGE.iterdir() if p.is_file()]
+        start = (PACKAGE.parent / "examples/start").iterdir()
+        wanted += [f"examples/start/{p.name}" for p in start]
+        missing = sorted(n for n in wanted if f"!{n}\n" not in listed)
+        assert not missing, "Not in .dockerignore: " + ", ".join(missing)
     assert '"icebrewer/fonts/LICENSE.txt"' in text
     assert "SIL OPEN FONT LICENSE" in (PACKAGE / "fonts/LICENSE.txt").read_text()

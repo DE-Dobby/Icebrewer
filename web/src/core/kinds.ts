@@ -18,11 +18,12 @@ export const schema: Record<Kind, string[]> = {
   dd: ["dedupe", "key"],
   sql: ["sql", "query"],
   py: ["python", "code"],
+  collect: ["collect", "code"],
   chk: ["check", "unique", "min_rows"],
   load: ["load", "table", "mode", "key", "replace_by"],
 };
 
-export const stepNames: Record<Kind, string> = {cols:"tidy", file:"file", db:"database", ice:"iceberg", filt:"filtered", dd:"unique_rows",
+export const stepNames: Record<Kind, string> = {cols:"tidy", file:"file", db:"database", ice:"iceberg", collect:"collect", filt:"filtered", dd:"unique_rows",
   chk:"checked", join:"joined", union:"combined", agg:"summary", sql:"query", py:"python", split:"pieces",
   embed:"vectors", load:"publish"};
 
@@ -119,6 +120,7 @@ export const kindText = (kind: Kind): KindText =>
           9,
           t("custom"),
         ],
+        collect: [t("collect"), t("apiCode"), [[t("pyFile"), ""]], 0, t("apiCodeEmpty")],
         py: [t("transform"), t("codePython"), [[t("pyFile"), ""]], 9, t("pyEmpty")],
         chk: [
           t("transform"),
@@ -147,4 +149,4 @@ export const kindText = (kind: Kind): KindText =>
 
 export type Band = "collect" | "transform" | "serve";
 export const bandOf = (kind: Kind): Band =>
-  kind === "file" || kind === "db" || kind === "ice" ? "collect" : kind === "load" ? "serve" : "transform";
+  kind === "file" || kind === "db" || kind === "ice" || kind === "collect" ? "collect" : kind === "load" ? "serve" : "transform";

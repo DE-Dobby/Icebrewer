@@ -1,0 +1,5 @@
+.acLang { display: inline-flex; padding: 2px; gap: 2px; border: 0; border-radius: 10px; background: #f3efeb; }
+.acLang button { min-height: 30px; padding: 4px 14px; border: 0; border-radius: 8px; background: none; color: var(--mu); font-weight: 600; }
+.acLang button[aria-pressed=true] { background: #fff; color: var(--od); box-shadow: 0 1px 3px #4a2a141f; }
+.acDoor > .acLang { display: flex; width: max-content; margin: 16px auto 0; }
+.acMenu > .acLang { margin: 6px 0; }

@@ -183,8 +183,8 @@ CASES = {
         "paid",
         nothing,
         1,
-        '#ins [data-c="0"]',
-        fill('#ins [data-c="0"]', "sales.copy"),
+        "#ins #newSchema",
+        lambda page: (page.fill("#ins #newSchema", "sales"), page.fill("#ins #newName", "copy")),
     ),
 }
 
@@ -585,7 +585,7 @@ def test_a_save_beside_another_tabs_draft_asks_first(tmp_path, browser):  # noqa
         kept(page)
         # Another tab opens the draft and writes it.
         other = page.context.new_page()
-        other.set_default_timeout(20000)
+        other.set_default_timeout(60_000)
         other.goto(page.url)
         other.locator("#cv .n").first.wait_for()
         open_step(other, "orders")
@@ -742,7 +742,7 @@ def test_leaving_the_editor(tmp_path, browser, lang):  # noqa: F811
         page.click('a[href="/jobs"]')
         page.click("#saveLeave")
         # A save can take longer than a click on a busy machine.
-        page.wait_for_url("**/jobs", timeout=30_000)
+        page.wait_for_url("**/jobs", timeout=60_000)
         assert "other.csv" in (tmp_path / "orders.yaml").read_text()
 
 

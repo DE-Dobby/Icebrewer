@@ -429,6 +429,8 @@ def _written_sentences():
 # Words which a Korean sentence keeps: names of things the user types.
 _KEPT_ENGLISH = (
     "icebrewer reembed",
+    "--new-tables from-start",
+    "--new-tables from-now",
     "SQL CAST",
     "Asia/Seoul",
     "REST",
@@ -441,6 +443,7 @@ _KEPT_ENGLISH = (
     "run_date: {days_ago: 1}",
     "--memory auto",
     "icebrewer python on",
+    "icebrewer connections add",
     "CSV UTF-8",  # As Excel names the format.
 )
 
@@ -471,7 +474,7 @@ _RAISED_ANOTHER_WAY = {
     # reasons.say hands the key on.
     "whyCheck", "whyColumns", "whyNewColumns", "whyMissingColumns", "whyConvert", "whyDenied", "whyDiskFull", "whyDuplicate",
     "newRenamedKept", "newAlikeKept", "newTextKept", "newPartitionKept",
-    "whyCsvType", "whyMixed", "whySql", "whySqlSyntax", "whyTable", "whyType",
+    "whyCsvType", "whyMixed", "whySql", "whySqlReason", "whySqlSyntax", "whyTable", "whyType",
     "dbInstall",  # "icebrewer[...]" stands where the package name goes.
     "draftNoAccessDetail",  # The system adds its words to the sentence.
     "fileChanged",  # The default of state.Changed.
@@ -558,10 +561,11 @@ def test_pipeline_errors_in_korean(document, korean):
     with pytest.raises(ValueError) as caught:
         pipeline.compile_graph(pipeline.parse(document))
     out = i18n.translate_error(str(caught.value), "ko")
-    assert i18n.strings("ko")[korean].replace("{mode}", "other") in out, out
+    expected = i18n.strings("ko")[korean].replace("{mode}", "other")
+    assert expected.replace("{modes}", storage.mode_list) in out, out
     assert not re.search(r"[A-Za-z]{2,} [A-Za-z]{2,}", out), out
     if korean == "badMode":
-        assert "replace_date" in out
+        assert "replace_from" in out
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -721,7 +725,7 @@ def test_a_list_for_group_by_says_how_to_write_it():
 
 def test_a_value_said_twice(monkeypatch):
     said = dict(i18n.raised("en"), twice="Install {name}. Then run {name} again")
-    texts = {lang: i18n.strings(lang) for lang in ("en", "ko")}
+    texts = {lang: dict(i18n.strings(lang)) for lang in ("en", "ko")}
     texts["ko"]["twice"] = "{name}을 설치하고 {name}을 다시 실행해요"
     monkeypatch.setattr(i18n, "raised", lambda lang: said)
     monkeypatch.setattr(i18n, "strings", texts.get)
@@ -731,3 +735,16 @@ def test_a_value_said_twice(monkeypatch):
     )
     other = i18n.translate_error("Install a. Then run b again", "ko")
     assert "설치하고" not in other
+
+
+@pytest.mark.parametrize("lang", ["en", "ko"])
+def test_each_refusal_of_a_mode_names_them_all(lang):
+    said = [
+        f"Add mode: one of {storage.mode_list}",
+        f"Unknown mode other. Use one of {storage.mode_list}",
+        f"Expected one of {storage.mode_list}",
+    ]
+    for message in said:
+        out = i18n.translate_error(message, lang)
+        assert storage.mode_list in out, out
+        assert (out == message) is (lang == "en"), out

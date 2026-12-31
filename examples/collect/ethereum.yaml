@@ -1,0 +1,10 @@
+collect:
+  chain:
+    python: code/ethereum.py
+    tables: [blocks, txs]
+    connections: [ethereum_node]
+    settings: {per_run: 10}
+serve:
+  eth.blocks: {from: chain.blocks, mode: replace_from, column: number}
+  eth.txs: {from: chain.txs, mode: replace_from, column: number}
+retry: {times: 3, wait: 30s}

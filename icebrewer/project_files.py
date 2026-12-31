@@ -5,7 +5,7 @@ import os
 import re
 from contextlib import suppress
 
-from . import jobs, pipeline
+from . import jobs, own_files, pipeline
 from .i18n import strings
 from .state import job_id, nfc
 
@@ -44,6 +44,7 @@ def read_definition(root, filename):
         or path.is_symlink()
         or not path.is_file()
         or path.stat().st_size > 256 * 1024
+        or own_files.refused(path, root)
     ):
         return None
     try:
@@ -156,6 +157,7 @@ def suggestions(root, prefix="", *, limit=100, seconds=0.1):
                         any(n.startswith(prefix) for n in typed)
                         and entry.is_file(follow_symlinks=False)
                         and readable(path)
+                        and not own_files.own(path)
                     ):
                         paths.append(literal(composed(root, name)))
         except OSError:
@@ -203,6 +205,7 @@ def folder_listing(base, folder="", query="", offset=0):
                         continue
                     if not directory and not (
                         entry.is_file(follow_symlinks=False) and readable(entry.name)
+                        and not own_files.own(entry.path)
                     ):
                         continue
                     shown = nfc(name if asked else entry.name)

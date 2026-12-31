@@ -1,16 +1,33 @@
 // The switch which lets the code of a project run, and what a try gave.
 import { exactType, isNumber, ResultHead, seconds } from "../../code/parts";
+import { has } from "../../core/can";
 import { figure } from "../../core/figure";
 import { Tallies } from "../../code/Tallies";
 import { useState } from "react";
 import { t } from "../../core/i18n";
 import { num, typeName } from "../../core/values";
-import { askAgain, change, python, type Consent as Allowed, type Try } from "./state";
+import { allowed, askAgain, change, python, type Consent as Allowed, type Try } from "./state";
+
+/** Allows the files. Where "Show result" was just refused, `then` also shows the
+ * result; allowing alone never runs the code, and so calls nothing. */
+export function AllowButtons({ count, name, allow, then, big }: { count: number; name: string; allow: () => void; then?: () => void; big?: boolean }) {
+  const kind = big ? "bt p" : "bt p sqlFix";
+  return then ? (
+    <span className="pyAllowBoth">
+      <button type="button" className="bt p" data-f="pyStep:allowRun" onClick={then}>{t("pyAllowRun")}</button>
+      <button type="button" className="bt" data-f={name} onClick={allow}>{t("pyAllowOnly")}</button>
+    </span>
+  ) : (
+    <button type="button" className={kind} data-f={name} onClick={allow}>{count === 1 ? t("pyAllowOne") : t("pyAllowFiles", { n: num(count) })}</button>
+  );
+}
 
 /** Off until the person switches it on for this project on this computer. */
-export function Consent({ state }: { state?: Allowed }) {
+export function Consent({ state, refused }: { state?: Allowed; refused?: { allow: () => void; then: () => void } }) {
   const [texts, setTexts] = useState<Record<string, string>>({});
   const [failed, setFailed] = useState("");
+  // Who may not write Python reads the code and switches nothing.
+  const writes = has("python.write");
   if (!state) return <p className="mu">{t("fieldReading")}</p>;
   if (state.error)
     return (
@@ -37,7 +54,7 @@ export function Consent({ state }: { state?: Allowed }) {
               <button type="button" className="sfLink" data-f={"pyStep:look:" + file.path} aria-expanded={texts[file.path] !== undefined} onClick={() => void look(file.path)}>
                 {file.path}
               </button>
-              <small className="mu">{t("pyLines", { n: num(file.lines) })}{file.jobs.length ? " · " + file.jobs.join(", ") : ""}</small>
+              <small className="mu">{t("pyLines", { n: num(file.lines) })}{file.jobs.length ? " · " + file.jobs.join(", ") : ""}{file.connections?.length ? " · " + t("connection") + " " + file.connections.join(", ") : ""}</small>
               {texts[file.path] !== undefined && <pre tabIndex={0}>{texts[file.path]}</pre>}
             </li>
           ))}
@@ -46,7 +63,7 @@ export function Consent({ state }: { state?: Allowed }) {
       {state.problems?.map((problem) => <p key={problem} className="sqlFail">{problem}</p>)}
     </>
   );
-  const allow = () => void act({ op: "enable", files: Object.fromEntries(files.map((f) => [f.path, f.sha256])) });
+  const allow = () => void act({ op: "enable", ...allowed(files) });
   return (
     <>
       {!state.enabled ? (
@@ -55,24 +72,24 @@ export function Consent({ state }: { state?: Allowed }) {
           <p>{t("pyOffMeans")}</p>
           <p>{t(files.length ? "pyOffRead" : "pyOffEmpty")}</p>
           {list}
-          <button type="button" className="bt p" data-f="pyStep:enable" onClick={allow}>{t("pyEnable")}</button>
+          {writes && <button type="button" className="bt p" data-f="pyStep:enable" onClick={allow}>{t("pyEnable")}</button>}
         </div>
       ) : (
         <>
           {!!changed.length && (
             <div className="pyOff">
-              <b>{t("pyFilesChanged")}</b>
+              <b>{t(changed.some((f) => f.connections?.length) ? "colFilesAllow" : "pyFilesChanged")}</b>
               {list}
-              <button type="button" className="bt p" data-f="pyStep:allow" onClick={allow}>{t("pyAllow")}</button>
+              {writes && <AllowButtons big name="pyStep:allow" count={changed.length} allow={refused?.allow ?? allow} then={refused?.then} />}
             </div>
           )}
           <p className="pyOn">
             <span className="mu">{t("pyOn")}</span>{" "}
-            <button type="button" className="sfLink" data-f="pyStep:disable" onClick={() => void act({ op: "disable" })}>{t("pyDisable")}</button>
+            {writes && <button type="button" className="sfLink" data-f="pyStep:disable" onClick={() => void act({ op: "disable" })}>{t("pyDisable")}</button>}
           </p>
         </>
       )}
-      {state.venv && (
+      {writes && state.venv && (
         <label className="pyInterpreter">
           {t("pyInterpreter")}
           <select value={state.interpreter} onChange={(e) => void act({ op: "interpreter", interpreter: e.currentTarget.value })}>
@@ -108,7 +125,7 @@ export function Result({ big, connected, tried, current, failure, run, allow }: 
   /** What is shown of the error of a failed try. */
   failure?: React.ReactNode;
   /** Null where the box above offers it already. */
-  allow: null | (() => void);
+  allow: null | { count: number; allow: () => void; then: () => void };
 }) {
   const headed = (body: React.ReactNode) => (
     <>
@@ -135,9 +152,7 @@ export function Result({ big, connected, tried, current, failure, run, allow }: 
     return (
       <>
         {failure}
-        {data.not_allowed && allow && (
-          <button type="button" className="bt sqlFix" data-f="pyStep:allowFailed" onClick={allow}>{t("pyAllow")}</button>
-        )}
+        {data.not_allowed && allow && <AllowButtons name="pyStep:allowFailed" {...allow} />}
       </>
     );
   const columns = data.columns ?? [], rows = data.rows ?? [];

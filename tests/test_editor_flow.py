@@ -152,7 +152,7 @@ def test_a_failed_check_leads_with_its_rows_and_offers_the_next_step(
             page.click("#go")
         ran(page)
         # In the head, and in the place of Run as the main action.
-        assert page.locator("#goResume").is_visible()
+        assert page.locator("#resumeRun:visible, #goResume:visible").count() == 1
         page.locator("#cv .n.failed").first.click()
         note = page.locator(".failNote")
         note.wait_for()

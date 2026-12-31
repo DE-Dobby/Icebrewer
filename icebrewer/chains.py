@@ -19,16 +19,19 @@ from datetime import datetime, timezone
 from graphlib import CycleError, TopologicalSorter
 from uuid import uuid4
 
+from . import hold as holding
 from . import jobs, memory, notify, run_date, turns
 from . import resume as recovery
 from . import retry as retries
 from .pipeline import compile_graph, parse, require
-from .state import StoreError, state_path, unlocking
+from .state import StoreError, state_path, unlocking, shown_name
 
 # The sources of a row which was held back, and of the row of a night.
 HELD = "icebrewer:not_run"
 NIGHT = "icebrewer:night"
-FAILED = ("failed", "partial", "interrupted")
+FAILED = ("failed", "partial", "interrupted", "held")
+# What is counted as failed. A run which was held back is never that.
+BROKE = ("failed", "partial", "interrupted")
 # No job can be named so, which keeps the lock file apart from those of jobs.
 ALL = ".all"
 
@@ -43,7 +46,7 @@ def title(item):
         name = parse(item["version"]).get("name")
         if name is not None:
             return str(name)
-    return item["id"]
+    return shown_name(item["id"], item.get("path"))
 
 
 def held_by(deps, order, bad, done):
@@ -84,6 +87,9 @@ def write_held(root, held, run_id, because, *, item, night):
             if prior:
                 db.execute("DELETE FROM runs WHERE rowid=?", (prior["rowid"],))
             said = dict(job=because["id"], name=title(because))
+            blocker = newest(db, because["id"], run_id)
+            if blocker and blocker["status"] == "held":
+                said["held"] = True  # It waits, nothing failed.
             if night:
                 said["night"] = True
             db.execute(
@@ -151,6 +157,10 @@ def walk(
     night = chain.night
     failures, skipped = {}, {}
 
+    def ended(name):
+        if night:
+            note_end(root, run_id, name)
+
     def hold():
         for k in held_by(deps, order, bad, done):
             chain.held[k] = bad[k]
@@ -162,6 +172,7 @@ def walk(
                 item=definitions[k],
                 night=night,
             )
+            ended(k)
 
     hold()
     for k in order:
@@ -183,9 +194,11 @@ def walk(
                 # A job which follows another can lose that link meanwhile.
                 if not current or (deps[k] and not parents) or not set(parents) <= done:
                     skipped[k] = "removed" if not current else "dependencies_changed"
+                    ended(k)
                     continue
                 run_one(current, turn)
             done.add(k)
+            ended(k)
         except turns.Cancelled:
             # Taken out of the line. It did not run, and did not fail.
             skipped[k] = "cancelled"
@@ -199,6 +212,7 @@ def walk(
             if current and not isinstance(exc, jobs.AlreadyRunning):
                 if not hasattr(exc, "status") and str(exc) not in jobs.REFUSALS:
                     write_unstarted(root, current, run_id, night)
+            ended(k)
             hold()
             if on_failure:
                 on_failure(k, exc)
@@ -253,6 +267,143 @@ def read_night(db, run_id=None):
         return None
     plan = json.loads(row["sources"])[NIGHT]
     return dict(rowid=row["rowid"], run_id=row["run_id"], started=row["started"], **plan)
+
+
+def stopped_by_hand(row):
+    return bool(json.loads(row["sources"]).get(recovery.KEY, {}).get("stopped"))
+
+
+def ended_of(db, night, order):
+    """The jobs which the run of all jobs saw to their end, however that was.
+    A record from before this says it by its rows: one which was cut off says
+    so, and one which never started has none."""
+    if "ended" in night:
+        return set(night["ended"])
+    found = set()
+    for k in order:
+        row = newest(db, k, night["run_id"])
+        if row and row["status"] != "running":
+            state = json.loads(row["sources"]).get(recovery.KEY, {})
+            if not (state.get("interrupted") or state.get("stopped")):
+                found.add(k)
+    return found
+
+
+def note_end(root, run_id, name, ended=True):
+    """Keep in the record of the run of all that ``name`` came to its end, or
+    with ``ended`` false that it runs again."""
+    with suppress(sqlite3.Error, StoreError), jobs.database(root) as db:
+        db.execute("BEGIN IMMEDIATE")
+        night = read_night(db, run_id)
+        if not night:
+            return
+        row = night.pop("rowid")
+        for key in ("run_id", "started"):
+            night.pop(key)
+        found = ended_of(db, dict(night, run_id=run_id), night["jobs"])
+        (found.add if ended else found.discard)(name)
+        night["ended"] = sorted(found)
+        db.execute(
+            "UPDATE runs SET sources=? WHERE rowid=?",
+            (json.dumps({NIGHT: night}), row),
+        )
+
+
+def remaining(db, night, order, deps, done):
+    """The jobs which a resume runs, a held one among them: what it reads may
+    have been put right. Left out, besides those which are done: one which has
+    a later result of its own, and what waits for one which is left out."""
+    blocked, todo = set(), []
+    for k in order:
+        if k in done:
+            continue
+        last = newest(db, k)
+        later = (
+            last is not None
+            and last["status"] != "not_run"
+            and last["rowid"] > night["rowid"]
+            and last["run_id"] != night["run_id"]
+        )
+        if (
+            later
+            and last["status"] != "success"
+            or any(p in blocked for p in deps[k])
+        ):
+            blocked.add(k)
+        elif not later:
+            todo.append(k)
+    return todo
+
+
+def passed_by(db, night, order, deps, done, todo):
+    """What a resume says of the jobs which it does not touch: for each, its
+    line in the report. Nothing is recorded and nobody is told."""
+    found = {}
+    for k in order:
+        if k in done or k in todo:
+            continue
+        own, last = newest(db, k, night["run_id"]), newest(db, k)
+        blocker = next((p for p in deps[k] if p in found), None)
+        if own and own["status"] == "held":
+            found[k] = dict(status="held")
+        elif own and own["status"] == "not_run" and blocker:
+            found[k] = dict(status="not_run", blocked_by=blocker)
+        elif (
+            last
+            and last["status"] == "success"
+            and last["rowid"] > night["rowid"]
+            and last["run_id"] != night["run_id"]
+        ):
+            found[k] = dict(status="ran_since", run_id=last["run_id"])
+        elif own and own["status"] != "not_run":
+            # It failed in this run and has run since: that run is the one to go on.
+            found[k] = dict(status="skipped", error="newer_run", refused="newer_run")
+        else:
+            found[k] = dict(status="skipped")
+    return found
+
+
+def left_out(db, definitions, deps, keys):
+    """Of ``keys``, in the order they would run: the jobs which have not
+    succeeded, each with why, going by the newest run of its own. ``after`` says
+    whether another job waits for it. The command line, the run page and what a
+    run of all counts as go by this one list."""
+    found = {}
+    for k in keys:
+        last = newest(db, k)
+        status = last["status"] if last else None
+        on = next((p for p in deps[k] if p in found), None)
+        if status == "held":
+            why = "held"
+        elif status not in (None, "success", "not_run"):
+            why = "failed"
+        else:
+            why = "waits" if on else "never"
+        found[k] = dict(
+            job=k,
+            name=title(definitions[k]),
+            why=why,
+            on=title(definitions[on]) if why == "waits" else None,
+            after=any(k in parents for parents in deps.values()),
+        )
+    return list(found.values())
+
+
+def unsucceeded(db, night, order, deps, done, todo):
+    """The jobs which a resume does not run and which have not succeeded."""
+    keys = []
+    for k in order:
+        last = newest(db, k)
+        if k in done or k in todo:
+            continue
+        if not (
+            last
+            and last["status"] == "success"
+            and last["rowid"] > night["rowid"]
+            and last["run_id"] != night["run_id"]
+        ):
+            keys.append(k)
+    return keys
 
 
 def ordered(definitions):
@@ -332,7 +483,7 @@ def notify_not_started(root):
     """One failure message for a night which could not begin."""
     with suppress(Exception):
         chain = notify.Chain()
-        chain.night = True
+        chain.night, chain.root = True, root
         with jobs.database(root) as db:
             definitions = jobs.definitions(db)
         for name, item in definitions.items():
@@ -356,6 +507,11 @@ def run_all(
     retry=None,
     on_retry=None,
     source=None,
+    now=None,
+    scheduled=None,
+    leave_out=(),
+    hold=None,
+    on_date=None,
 ):
     """Run every registered job, parents first, under one run ID.
 
@@ -387,6 +543,13 @@ def run_all(
             retry,
             on_retry,
             source,
+            now,
+            dict(
+                scheduled=scheduled,
+                leave_out=frozenset(leave_out),
+                hold=hold,
+                on_date=on_date,
+            ),
         )
 
 
@@ -404,14 +567,19 @@ def _night(
     retry,
     on_retry,
     source,
+    now,
+    more,
 ):
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
     with jobs.database(root) as db:
-        definitions = jobs.definitions(db)
+        # A job left out takes those which wait for it, so no edge is lost.
+        definitions = {
+            k: v for k, v in jobs.definitions(db).items() if k not in more["leave_out"]
+        }
         night = read_night(db, run_id) if resume or run_id else None
     require(definitions, "No jobs are registered. Apply a job file first")
     deps, order = ordered(definitions)
-    done, since = set(), {}
+    done, since, apart, without, todo = set(), {}, {}, [], None
     if resume:
         require(night, "No failed run to resume")
         run_id = night["run_id"]
@@ -428,7 +596,10 @@ def _night(
                         jobs.recover(db, k, root)
                         db.commit()
             done, since = done_already(db, night, order, deps)
-        require(len(done) < len(order), "No failed run to resume")
+            require(len(done) < len(order), "No failed run to resume")
+            todo = remaining(db, night, order, deps, done)
+            apart = passed_by(db, night, order, deps, done, todo)
+            without = unsucceeded(db, night, order, deps, done, todo)
     else:
         removed = []
         run_id = run_id or uuid4().hex
@@ -443,7 +614,7 @@ def _night(
             now = datetime.fromisoformat(night["now"])
         if date and not date_read(definitions) and on_unused_date:
             on_unused_date(date)
-        plan = dict(jobs=order, days=days, date=date, now=now.isoformat())
+        plan = dict(jobs=order, days=days, date=date, now=now.isoformat(), ended=[])
         with jobs.database(root) as db:
             db.execute("BEGIN IMMEDIATE")
             if night:
@@ -455,20 +626,28 @@ def _night(
             )
 
     chain = notify.Chain()
-    chain.night = True
+    chain.night, chain.root = True, root
     chain.parallel = parallel
     chain.on_repeat = on_repeat
     chain.tell, chain.source, chain.skip = on_wait, source, False
     chain.deadline = chain.missing = chain.on_unkept = None
     chain.resume = False
+    chain.accept = False
     chain.retry = retry
     chain.on_retry = on_retry
     chain.requested = run_id
     chain.now = now
     chain.chosen = None if resume else date
+    chain.chose = bool(night and night.get("date"))
     chain.unused_date = None
     chain.transform_only = False
     chain.from_start = False
+    chain.scheduled, chain.hold = more["scheduled"], more["hold"]
+    chain.on_date = more["on_date"]
+    chain.same_source = False
+    chain.new_tables = None
+    chain.was = None
+    chain.shown = None
     chain.days = days
     chain.handed = dict(days)
     for k in order:
@@ -484,12 +663,22 @@ def _night(
         retry = False
         if resume and own and own["status"] == "success":
             return  # Resumed by hand since the night began.
+        if (
+            resume
+            and not own
+            and last
+            and last["status"] not in ("success", "not_run")
+            and last["rowid"] > night["rowid"]
+        ):
+            # It has run on its own since, and that run is the one to go on.
+            raise ValueError("newer_run")
         if resume and own and own["status"] not in ("not_run", "success"):
             # What another run did since is not to be loaded over.
             if own["rowid"] != last["rowid"]:
                 raise ValueError("newer_run")
             # A run which read nothing left no state, and starts anew.
             retry = "inputs" in json.loads(own["sources"]).get(recovery.KEY, {})
+        note_end(root, run_id, name, ended=False)
         chain.resume = retry
         chain.target = name if retry else None
         chain.transform_only = False
@@ -506,12 +695,18 @@ def _night(
                 run_id,
                 chain,
                 run_one,
-                done=set(done),
+                done=done | set(apart),
                 bad={},
                 stop_on_failure=stop_on_failure,
                 on_failure=on_failure,
             )
         success = not failures and not chain.held
+        # Also one which was taken out of the line has not succeeded.
+        without += [k for k, why in skipped.items() if why != "removed"]
+        chain.short = bool(without)
+    except (InterruptedError, KeyboardInterrupt, SystemExit) as exc:
+        chain.stopped = turns.by_hand(exc) or turns.left_by_hand
+        raise
     finally:
         chain.finish(success)
 
@@ -536,6 +731,8 @@ def _night(
             item.update(status="ran_since", run_id=since[k])
         elif k in done:
             item.update(status="already_done")
+        elif k in apart:
+            item.update(apart[k])
         elif k in skipped:
             item.update(status="skipped", reason=skipped[k])
         else:
@@ -544,18 +741,48 @@ def _night(
         report[k] = item
     for k in removed:
         report[k] = dict(name=k, status="skipped", reason="removed")
-    failed = [k for k in order if k in failures]
-    held = [k for k in order if k in chain.held]
+    failed = [
+        k for k in order if k in failures and not isinstance(failures[k], holding.Held)
+    ]
+    # One which a resume passes by because it is held is held still.
+    on_hold = [
+        k
+        for k in order
+        if isinstance(failures.get(k), holding.Held) or report[k]["status"] == "held"
+    ]
+    held = [k for k in order if k in chain.held or report[k]["status"] == "not_run"]
+    with jobs.database(root) as db:
+        without = left_out(db, definitions, deps, [k for k in order if k in without])
+        recorded = read_night(db, run_id)
+        finished, _ = done_already(db, recorded, order, deps)
+        again = remaining(db, recorded, order, deps, finished)
     # A job which could not be started is not a finished night either.
     left = [k for k, v in report.items() if v["status"] == "not_started"]
+    # One which is left out because it is held, or waits for one which is, is
+    # not a failure of this run.
+    waiting = {w["name"] for w in without if w["why"] == "held"}
+    on_hold += [w["job"] for w in without if w["why"] == "held" and w["job"] not in on_hold]
+    broken = any(
+        w["why"] != "held" and w["on"] not in waiting for w in without
+    )
+    if failed or left or broken or held and not on_hold:
+        status = "failed"
+    else:
+        status = "held" if on_hold else "success"
     return dict(
         all=True,
         run_id=run_id,
-        status="failed" if failed or held or left else "success",
+        status=status,
+        held=on_hold,
         jobs=report,
         failed=failed,
         not_run=held,
         not_started=left,
+        left_out=without,
+        # A resume which found no job to run.
+        nothing_left=resume and not todo,
+        # How many a resume would run now.
+        to_resume=len(again),
     )
 
 
@@ -600,6 +827,71 @@ def together(root, job, run_id):
         )
         for k in sorted(found, key=lambda k: place.get(k, len(place)))
     ]
+
+
+def cut(root):
+    """The newest run of all jobs where it ended before all of it had run: a
+    person stopped it, the computer went away, or it was told to end at the
+    first failure. Its own record says which jobs came to their end. None where
+    every job had its turn: what failed or was held back then says so in its
+    own row."""
+    if not state_path(root, "jobs.db").exists() or running(root):
+        return None
+    with jobs.database(root) as db:
+        night = read_night(db)
+        if not night:
+            return None
+        definitions = jobs.definitions(db)
+        try:
+            deps, order = ordered(definitions)
+        except ValueError:
+            return None
+        order = [k for k in order if k in night["jobs"]]
+        done, _ = done_already(db, night, order, deps)
+        todo = remaining(db, night, order, deps, done)
+        ended = ended_of(db, night, order)
+        never, stopped, failed, on_hold, unfinished = [], 0, 0, 0, False
+        for k in todo:
+            row = newest(db, k, night["run_id"])
+            if row is None:
+                never.append(k)
+            elif stopped_by_hand(row):
+                stopped += 1
+                unfinished = True
+            elif row["status"] == "held":
+                on_hold += 1
+            elif row["status"] in (*BROKE, "running"):
+                failed += 1
+            unfinished = unfinished or k not in ended
+        if not unfinished:
+            return None
+        good = {}
+        for k in never:
+            # One which has run on its own since shows that instead.
+            if (last := newest(db, k)) and last["rowid"] > night["rowid"]:
+                continue
+            found = db.execute(
+                "SELECT started FROM runs WHERE job=? AND status='success'"
+                " ORDER BY rowid DESC LIMIT 1",
+                (k,),
+            ).fetchone()
+            good[k] = found["started"] if found else None
+        # Any job which has a record of it opens the whole of it.
+        seen = next((k for k in order if newest(db, k, night["run_id"])), None)
+    return dict(
+        run_id=night["run_id"],
+        started=night["started"],
+        job=seen,
+        total=len(order),
+        ok=len(done),
+        left=len(todo),
+        failed=failed,
+        stopped=stopped,
+        held=on_hold,
+        # Neither done nor run by a resume. With these the counts add up.
+        apart=len(order) - len(done) - len(todo),
+        never=good,
+    )
 
 
 def view(root, run_id):
@@ -648,6 +940,8 @@ def view(root, run_id):
                     entry["because"] = dict(
                         job=blocker, name=title(other) if other else because.get("name", blocker)
                     )
+                    if because.get("held"):
+                        entry["because"]["held"] = True
             if entry["status"] in FAILED:
                 state = json.loads(row["sources"]).get(recovery.KEY, {})
                 entry.update(jobs.stop_said(state))
@@ -667,13 +961,26 @@ def view(root, run_id):
         place.get(e["id"], len(place)),
     )
     found.sort(key=rank)
+    with jobs.database(root) as db:
+        todo = remaining(db, night, order, deps, done)
+        without = [] if going else left_out(
+            db, definitions, deps, unsucceeded(db, night, order, deps, done, todo)
+        )
     return dict(
         run_id=run_id,
         started=night["started"],
         running=going,
         jobs=found,
         total=len(found),
-        failed=sum(e["status"] in FAILED for e in found),
+        # What a resume would run, and how many of those have failed.
+        left=len(todo),
+        left_out=without,
+        rerun_failed=sum(
+            e["status"] in BROKE and not e.get("stopped")
+            for e in found
+            if e["id"] in todo
+        ),
+        failed=sum(e["status"] in BROKE for e in found),
         not_run=sum(e["status"] == "not_run" for e in found),
         resumable=not going
         and any(k not in done for k in order),

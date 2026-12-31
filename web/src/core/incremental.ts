@@ -24,3 +24,8 @@ export function lengthText(seconds: number) {
   const [unit, size] = ([["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]] as const).find(([, s]) => seconds % s === 0)!;
   return new Intl.NumberFormat(lang() || "en", { style: "unit", unit, unitDisplay: "long" }).format(seconds / size);
 }
+
+/** Whether the whole name says when a row was changed. By another column only
+ * new rows are found: what changes in old rows later is not read. */
+export const saysWhenChanged = (column: string) =>
+  /^((last)?(updated|modified)(at|on|time|date)?|update(at|on|time|date))$/.test(column.replace(/_/g, "").toLowerCase());

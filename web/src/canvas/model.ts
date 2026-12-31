@@ -1,4 +1,5 @@
 // What the canvas is given by the editor, and what it asks of it.
+import type { Edge } from "../core/types.ts";
 import type { CardStep, CardWords, Progress } from "./cards.ts";
 import type { Mark } from "./marks.ts";
 import type { LineageInfo } from "./lineage.ts";
@@ -8,13 +9,15 @@ export interface CanvasStep extends CardStep {
   x: number;
   y: number;
   record?: CardStep["record"] & { duration?: number; title?: string };
+  /** Of a collect step. */
+  tables?: string[];
 }
 
 export interface CanvasModel {
   /** The job has been read. Until then no step is known to be missing. */
   opened: boolean;
   steps: Record<string, CanvasStep>;
-  edges: [string, string][];
+  edges: Edge[];
   states: Record<string, string | undefined>;
   selected: string | null;
   /** The chosen line. */

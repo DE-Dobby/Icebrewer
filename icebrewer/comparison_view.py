@@ -35,6 +35,18 @@ def display_types(record):
     return result
 
 
+def becomes(record, name, pair, t):
+    """What the table holds in a column after the load, where that differs."""
+    if pair["after"] is None:
+        return t["columnNulls"]
+    if pair["before"] is not None:
+        return pair["after"]
+    added = {c["name"] for c in record.get("new_columns") or ()}
+    if record.get("new_table") or name in added:
+        return f"{t['columnAdded']} · {pair['after']}"
+    return t["columnNotLoaded"]
+
+
 def blocks(record, lang, *, concise=False, samples=True):
     t = strings(lang)
     output = []
@@ -154,15 +166,26 @@ def blocks(record, lang, *, concise=False, samples=True):
             and not in_error
             and not (concise and field == "edit" and d["schema"] == table.get("schema"))
         ):
-            tables.append(
-                (
-                    [t["column"], t["beforeValue"], t["incoming"]],
-                    [
-                        [k, v["before"] or "—", v["after"] or "—"]
-                        for k, v in d["schema"].items()
-                    ],
+            if field == "edit":
+                tables.append(
+                    (
+                        [t["column"], t["beforeValue"], t["incoming"]],
+                        [
+                            [k, v["before"] or "—", v["after"] or "—"]
+                            for k, v in d["schema"].items()
+                        ],
+                    )
                 )
-            )
+            else:
+                tables.append(
+                    (
+                        [t["column"], t["beforeValue"], t["afterLoad"]],
+                        [
+                            [k, v["before"] or "—", becomes(record, k, v, t)]
+                            for k, v in d["schema"].items()
+                        ],
+                    )
+                )
         output.append(
             dict(edit=field == "edit", labels=labels, note=note, tables=tables)
         )

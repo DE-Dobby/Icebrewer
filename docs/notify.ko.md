@@ -12,6 +12,17 @@ notify:
   to: team_slack
 ```
 
+## 프로젝트 웹훅 하나
+
+작업 화면의 **실패 알림**에 웹훅 하나를 넣으면, 자체 `notify`로 실패를 받지 않는
+모든 작업의 실패와 보류를 알려 드려요. 예약 실행도 포함해요. 경고, 성공,
+미리보기는 보내지 않아요. 직접 멈춘 실행은 여기에도, 작업의 알림 대상에도 아무것도
+보내지 않아요. 직접 멈춘다는 것은 멈춤 버튼, 전체 멈추기, Ctrl+C예요. 시간 제한이나
+종료처럼 다른 것이 실행을 끝내면 실패로 알려요. 어떤 메시지에도 행 값은 담지
+않아요. 주소는 다른 비밀값처럼 보관하고 다시 보여 주지 않아요.
+바꾸려면 연결 관리 권한이 필요해요.
+시스템에 키 저장소가 없으면 환경 변수 `ICEBREWER_NOTIFY_WEBHOOK`을 쓰세요.
+
 ## Slack 웹훅 만들기
 
 1. [api.slack.com/apps](https://api.slack.com/apps)에서 새 앱 만들기를 시작해 주세요.
@@ -68,7 +79,9 @@ Slack 수신 웹훅(hooks.slack.com, hooks.slack-gov.com)에는 일반 텍스트
 다른 곳에는 JSON을 보내요. 예를 들어 앞 작업에서 두 행을 적재하고
 다음 작업에서 검사를 통과하지 못하면 다음과 같은 알림을 받아요.
 
-`run --all`은 작업들이 지정한 알림 대상마다 한 번씩 보내요. 다른 작업이 멈췄거나 여러 작업이 실패했거나 `run --all`이 실패하면 작업 ID 목록 `failed`, `not_run`도 담아요.
+`run --all`은 작업들이 지정한 알림 대상마다 한 번씩 보내요. 다른 작업이 멈췄거나 여러 작업이 실패했거나 `run --all`이 실패하면 작업 ID 목록 `failed`, `not_run`도 담아요. 그중 보류한 작업은 실패가 아니라 `held_jobs`에 담아요.
+
+[보류한 실행](guide.ko.md#보류한-실행)은 `failure`를 받는 곳에 결과 `held`로 보내요.
 
 ```json
 {"root_job":"raw","job":"summary","result":"failure","step":"verify","reason":"Duplicate values in the key id","rows_loaded":2,"tables_changed":true,"duration_seconds":1.23}

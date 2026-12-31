@@ -8,9 +8,9 @@ from editor_core import add_step, browser, editor  # noqa: F401  (browser is a f
 def test_band_added_step_marks_the_left_field(tmp_path, browser):
     with editor(tmp_path, browser, "en") as page:
         add_step(page, "load")
-        field = page.locator("#ins [data-c='0']")
+        field = page.locator("#ins #newSchema")
         field.wait_for()
         assert field.evaluate("e => e === document.activeElement")
         assert field.get_attribute("aria-invalid") != "true"
         page.locator("#nm").focus()
-        page.locator("#ins [data-c='0'][aria-invalid='true']").wait_for()
+        page.locator("#ins #newSchema[aria-invalid='true']").wait_for()

@@ -96,6 +96,6 @@ icebrewer run daily.yaml --from 2026-03-10 --to 2026-03-12
 
 ## 매일 아침 돌리기
 
-Icebrewer에는 예약 실행 기능이 없어요. cron 같은 도구가 `icebrewer run daily.yaml`을 부르게 하면 실행할 때마다 규칙대로 날짜를 정해요. [서버에서 실행하기](docs/operations.ko.md)를 보세요.
+Icebrewer에는 예약 실행 기능이 없어요. cron 같은 도구가 `icebrewer run daily.yaml`을 부르게 하면 실행할 때마다 규칙대로 날짜를 정해요. [서버에서 실행하기](docs/operations.ko.md)를 보세요. *덧붙임: 0.5.0에는 [예약 실행](docs/schedule.ko.md)이 있어요.*
 
 SQL, 데이터베이스, 검사에서 쓰는 [기준일자](docs/guide.ko.md#기준일자)와 [여러 날 실행](docs/guide.ko.md#여러-날-실행하기)은 사용 안내에 있어요.

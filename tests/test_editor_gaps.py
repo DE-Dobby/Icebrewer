@@ -30,7 +30,7 @@ def touch(browser, url):  # noqa: F811
     )
     try:
         page = context.new_page()
-        page.set_default_timeout(20000)
+        page.set_default_timeout(60_000)
         page.goto(url)
         page.locator("#cv .n").first.wait_for()
         yield page

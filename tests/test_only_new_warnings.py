@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from icebrewer import engine, i18n, pipeline, preview, storage
+from icebrewer import engine, i18n, incremental, pipeline, preview, storage
 
 
 def job(transform, mode="append", keys="", raw=False, both=True):
@@ -126,5 +126,50 @@ def test_the_page_is_sent_the_sentence_of_each_warning(built):
     page = Path(i18n.__file__).with_name("web") / built
     text = page.read_text(encoding="utf-8")
     keys = [k for k in i18n.strings("en") if k.startswith("newFiles") and k != "newFiles"]
-    assert len(keys) == 5
+    assert len(keys) == 9
     assert not [k for k in keys if k not in text]
+
+
+def whole(transform, mode="upsert", keys=", key: [id]"):
+    return pipeline.compile_graph(
+        pipeline.parse(
+            "collect:\n  orders: {path: 'orders*.csv', only_new: true}\n"
+            "  buyers: {path: 'buyers*.csv'}\n"
+            f"transform:\n  made:\n{transform}"
+            f"serve:\n  sales.made: {{from: made, mode: {mode}{keys}}}\n"
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "transform,keys,kind,left_out",
+    [
+        ("    from: orders\n    split: 100\n", ", key: [id]", "newFilesSplit", True),
+        (
+            "    from: orders\n    dedupe: buyer\n    keep: {latest: id}\n",
+            ", key: [id]",
+            "newFilesKey",
+            True,
+        ),
+        (
+            "    sql: select o.id from orders o join buyers b on o.buyer = b.buyer\n"
+            "    from: [orders, buyers]\n",
+            ", key: [id]",
+            "newFilesQuery",
+            True,
+        ),
+        (
+            "    python: made.py\n    from: orders\n",
+            ", key: [id]",
+            "newFilesPython",
+            False,
+        ),
+    ],
+)
+def test_what_depends_on_keys_or_code_is_told(transform, keys, kind, left_out):
+    steps = whole(transform, keys=keys)["steps"]
+    found = incremental.new_files_warnings(steps)
+    assert [w["kind"] for notes in found.values() for w in notes] == [kind]
+    assert bool(incremental.schedule_refusals(steps)) == left_out
+    for lang in ("en", "ko"):
+        assert i18n.strings(lang)[kind].format(step="made")

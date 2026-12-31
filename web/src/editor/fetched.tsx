@@ -9,7 +9,7 @@ export function fetched<Part>(file: string, name: string) {
   const { here, load } = partOf<Part>(file, name);
 
   /** The part once it is here, and until then what to show of it. */
-  return function useFetched() {
+  function useFetched() {
     const [tried, setTried] = useState(0);
     const [said, setSaid] = useState<"codeLoading" | "codeLoadSlow" | "codeLoadFailed" | "partUpdated">("codeLoading");
     const [, setCame] = useState(false);
@@ -31,5 +31,6 @@ export function fetched<Part>(file: string, name: string) {
       </div>
     );
     return { part: here(), waiting };
-  };
+  }
+  return Object.assign(useFetched, { load });
 }

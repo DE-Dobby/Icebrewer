@@ -31,7 +31,7 @@ export function SaveState() {
     // The change history records this save later.
     if (clean && held) text += " · " + t("histHeldShort");
     // With no file yet, the draft is the only copy.
-    if (!clean && fresh && s.draft.stored) text += " · " + t("draftKept");
+    if (!clean && fresh && s.draft.stored) text += " · " + t(codeFiles.dirty() ? "draftKeptCodeTab" : "draftKept");
   }
   return <span id="saveState" role="status" hidden={hidden} title={t("draftTip")} className={!hidden && clean ? "clean" : undefined}>{text}</span>;
 }

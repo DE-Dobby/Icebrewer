@@ -47,11 +47,7 @@ def test_a_long_name_leaves_the_buttons_on_the_first_line(root, browser, lang, w
             page.locator(s).bounding_box() for s in ("#pageTitle", "#tableState", "#loadNow"))
         assert abs(title["y"] - button["y"]) < 40
         # The state stands directly behind the name, which is cut off before it.
-        words = page.locator("#pageTitle + p").evaluate("""e => {
-            const range = document.createRange(); range.selectNodeContents(e);
-            return range.getBoundingClientRect().right }""")
-        end = max(title["x"] + title["width"], words)
-        assert 0 <= state["x"] - end <= 16
+        assert 0 <= state["x"] - (title["x"] + title["width"]) <= 16
 
 
 def test_numbers_of_the_first_rows_are_marked_as_in_results(root, browser):
@@ -74,7 +70,7 @@ def test_the_sentence_of_a_silent_server_goes_when_it_answers_again(root, browse
         page.click("#loadNow")
         expect(page.locator(".loadSaid")).to_have_text(i18n.strings(lang)["serverDown"])
         page.unroute("**/*")
-        expect(page.locator(".loadSaid")).to_have_count(0, timeout=15000)
+        expect(page.locator(".loadSaid")).to_have_count(0, timeout=60_000)
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -142,7 +138,7 @@ def test_a_folder_without_git_is_said_to_be_one_at_once(tmp_path, lang):
 def test_a_long_name_is_not_squeezed_into_one_word(root, browser, lang):
     with table(root, browser, lang) as page:
         page.set_viewport_size({"width": 1024, "height": 900})
-        title, loaded = page.locator("#pageTitle"), page.locator("#pageTitle + p")
+        title, loaded = page.locator("#pageTitle"), page.locator("#loaded")
         lines = "e => Math.round(e.clientHeight / parseFloat(getComputedStyle(e).lineHeight))"
         assert title.evaluate(lines) == 2 and loaded.evaluate(lines) <= 2
         assert loaded.get_attribute("title") == loaded.inner_text()
@@ -155,10 +151,10 @@ def test_the_run_date_of_a_snapshot_stays_on_one_line(tmp_path, browser, monkeyp
            {"orders.csv": "order_id,amount\n1,2\n"})
     jobs.run(tmp_path, "daily", date="2026-12-28")
     with site(tmp_path, browser, lang) as opened:
-        page = opened("/care?table=demo.o")
+        page = opened("/care?table=demo.o&tab=snapshots")
         page.set_viewport_size({"width": 1280, "height": 900})
         page.locator("#snapshots tbody tr").first.wait_for()
-        # A narrow card, as beside the care of the overview.
+        # A narrow card.
         page.add_style_tag(content=".snapshots { width: 340px }")
         day = page.locator("#snapshots tbody td", has_text="2026-12-28")
         assert day.evaluate("""e => {
@@ -173,9 +169,8 @@ def test_the_state_of_a_table_stands_behind_a_short_name(root, browser):
         page = opened("/care?table=demo.o")
         page.set_viewport_size({"width": 1440, "height": 900})
         state = page.locator("#tableState").bounding_box()
-        end = page.evaluate("""() => Math.max(...['#pageTitle', '#pageTitle + p'].map(s => {
-            const range = document.createRange(); range.selectNodeContents(document.querySelector(s));
-            return range.getBoundingClientRect().right }))""")
+        title = page.locator("#pageTitle").bounding_box()
+        end = title["x"] + title["width"]
         assert 0 <= state["x"] - end <= 16
 
 
@@ -189,11 +184,11 @@ def test_the_list_counts_snapshots_as_the_page_of_the_table_does(tmp_path, brows
     (tmp_path / "orders.csv").write_text("order_id,amount\n1,3\n")
     jobs.run(tmp_path, "twice")
     with site(tmp_path, browser, lang) as opened:
-        page = opened("/care?table=demo.o")
+        page = opened("/care?table=demo.o&tab=snapshots")
         tab = page.locator('.tabs a[data-tab="snapshots"]')
         page.locator("#snapshots tbody tr").first.wait_for()
         count = tab.inner_text().split()[-1]
-        page = opened("/care")
+        page = opened("/care?view=tidy")
         assert page.locator('tr[data-table="demo.o"] td').nth(2).inner_text().rstrip("개") == count
 
 

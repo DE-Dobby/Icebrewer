@@ -2,6 +2,8 @@
 import { condWords, fileNotes, joinedWords, tidyWords, warningText } from "../canvas/words.ts";
 import { frameCheck, ruleLabel } from "../core/checks.ts";
 import { unwired } from "../core/graph.ts";
+import { notConnected } from "../core/loose.ts";
+import { takenTable } from "../core/owners.ts";
 import { fill, t } from "../core/i18n.ts";
 import { numRows } from "../core/outcome.ts";
 import { loadWords } from "../core/session.ts";
@@ -152,6 +154,16 @@ export function alerts(): Alert[] {
   const bad: Alert[] = flow.errors.map((text) => ({ text, tone: "bad" }));
   const caution: Alert[] = [];
   const loose = new Set(unwired(state));
+  // What has to be connected, or finished, before anything is written.
+  for (const [key, n] of Object.entries(state.N)) {
+    if (n.insert) bad.push({ text: fill(t("stepInserting"), { name: n.n }), tone: "bad", step: key });
+    const taken = takenTable(n);
+    if (taken) bad.push({ text: taken, tone: "bad", step: key });
+  }
+  for (const { key, check } of notConnected(state, state.baseline)) {
+    bad.push({ text: fill(t(check ? "checkAside" : "stepAside"), { name: state.N[key].n }), tone: "bad", step: key });
+    loose.delete(key);
+  }
   for (const key of groups().flatMap((group) => group.keys)) {
     const n = state.N[key], step = stepOf(key), name = n.n;
     if (!step) continue;

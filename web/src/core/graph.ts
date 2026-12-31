@@ -1,4 +1,5 @@
 // Changes to the graph which need no page. They change the objects they get.
+import { codeFacts } from "./feed.ts";
 import { bandOf, H, kindText, stepNames, W } from "./kinds.ts";
 import { freeId, order } from "./model.ts";
 import { fill, t } from "./i18n.ts";
@@ -105,8 +106,36 @@ function beside(N: Steps, kind: Kind, x: number, y: number) {
   return places.sort((u, v) => Math.abs(u - x) - Math.abs(v - x))[0];
 }
 
+/** Whether rows of a collect step come to this step. Its table keeps what was
+ * there: code which remembers how far it has read gives only what is new. */
+export const collected = ({ N, E }: Graph, to: string) => Object.keys(N).some((x) => N[x].t === "collect" && reach(E, x, to));
+
+/** How a new table takes what comes to it, where replacing all would lose or be
+ * refused: collected rows are added, and changed rows are matched by a key. */
+export const modeFor = (graph: Graph, to: string) =>
+  Object.keys(graph.N).some((x) => graph.N[x].t === "db" && graph.N[x].incremental !== undefined && reach(graph.E, x, to))
+    ? "upsert"
+    : remembers(graph, to) ? "append" : "overwrite";
+
+/** Whether some collect step above goes on from where it was. Code which takes
+ * no position reads everything each time, so its table is replaced. Code which
+ * was not read yet counts as going on until it is. */
+const remembers = ({ N, E }: Graph, to: string) =>
+  Object.keys(N).some((x) => N[x].t === "collect" && reach(E, x, to) && codeFacts.get(String(N[x].c[0][1]).trim())?.position !== false);
+
+/** The file of a new code step: ``code/<job>_<step>.py``, with a number where
+ * that name is taken, so that nothing of another job is opened or written over. */
+export function codeName(job: string, step: string, taken: string[]) {
+  const stem = job.replace(/\.ya?ml$/i, "").replace(/[^\p{L}\p{N}_]+/gu, "_").replace(/^_+|_+$/g, "");
+  const base = "code/" + (stem ? stem + "_" : "") + step;
+  const used = new Set(taken.map((name) => name.replace(/^\.\//, "").toLowerCase()));
+  let name = base + ".py";
+  for (let i = 2; used.has(name.toLowerCase()); i++) name = base + "_" + i + ".py";
+  return name;
+}
+
 /** A free place and the new step for add(). A dropped step stays where it was let go. */
-export function newStep(graph: Graph, kind: Kind, x: number, y: number, from: string | undefined, B2: number, canvasW: number, dropped?: boolean) {
+export function newStep(graph: Graph, kind: Kind, x: number, y: number, from: string | undefined, B2: number, canvasW: number, dropped?: boolean, files?: { job: string; taken: string[] }) {
   const { N, E } = graph;
   const k = freeId(N, stepNames[kind], null), g = bandOf(kind);
   if (!dropped && from && g === "transform" && bandOf(N[from].t) === g) y = Math.max(y, N[from].y + 120);
@@ -132,10 +161,20 @@ export function newStep(graph: Graph, kind: Kind, x: number, y: number, from: st
     rules: [],
     unreadable: kind === "file" ? "skip" : undefined,
   };
+  // A table which a new step names is one to be made, until the person says otherwise.
+  if (kind === "load") step.tableKind = "new";
   if (kind === "load" && from && Object.keys(N).some((x) => N[x].raw && reach(E, x, from))) step.c[1][1] = "overwrite";
+  else if (kind === "load" && from) step.c[1][1] = step.fitted = modeFor({ N: { ...N, [k]: step }, E: [...E, [from, k]] }, k);
   if (kind == "sql" && from) step.c[0][1] = "SELECT * FROM " + from;
   // A file of its own, in a folder which holds code only.
-  if (kind == "py") step.c[0][1] = "code/" + k + ".py";
+  if (kind == "py" || kind == "collect")
+    step.c[0][1] = codeName(files?.job ?? "", k, [...(files?.taken ?? []), ...Object.values(N).map((n) => n.c?.[0]?.[1] ?? "")]);
+  if (kind == "collect") {
+    step.suggestId = false;
+    step.defaultTitle = true;
+    step.tables = [];
+    step.conns = [];
+  }
   return { k, step };
 }
 
@@ -159,6 +198,19 @@ export const inputsOf = (E: Edge[], key: string) => E.filter((e) => e[1] == key)
 export function checkBefore({ N, E }: Graph, a: string, b: string) {
   const input = inputsOf(E, b)[0];
   return N[b].t === "load" && N[a].t !== "chk" && input !== undefined && N[input].t === "chk" ? input : undefined;
+}
+
+/** The tables of a collect step with several, of which a line takes one. */
+export const outputsOf = (n: { t: string; tables?: string[] } | undefined): string[] => (n?.t === "collect" && (n.tables?.length ?? 0) > 1 ? n.tables! : []);
+
+/** A line, with the table it takes where that is said. */
+export const edge = (from: string, to: string, output?: string): Edge => (output ? [from, to, output] : [from, to]);
+
+/** A new line takes the only table which nothing reads yet. Else the person chooses. */
+export function takeOutput({ N, E }: Graph, from: string, to: string) {
+  const at = E.findIndex((e) => e[0] === from && e[1] === to && !e[2]);
+  const free = outputsOf(N[from]).filter((table) => !E.some((e) => e[0] === from && e[2] === table));
+  if (at >= 0 && free.length === 1) E[at] = [from, to, free[0]];
 }
 
 /** Notes what a line at this place of a join leaves empty. Call before it is taken away. */

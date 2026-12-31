@@ -2,6 +2,7 @@
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { lang, t } from "../core/i18n.ts";
+import { can, useMe } from "../core/can.ts";
 import { rdWeekday } from "../core/runDate.ts";
 import { num } from "../core/values.ts";
 import * as range from "./range.ts";
@@ -121,7 +122,8 @@ function detail(day: Day, first: string) {
 /** In the place of Run while a range runs. */
 export function RangeHeadStop() {
   const { range: found } = range.view.use();
-  if (found?.status !== "running") return null;
+  useMe();
+  if (found?.status !== "running" || !can("range_stop")) return null;
   return (
     <button type="button" className="bt rgHeadStop" id="rgHeadStop" disabled={found.stopping} onClick={range.stop}>
       <i aria-hidden="true" />{t("rgStop")}
@@ -130,7 +132,8 @@ export function RangeHeadStop() {
 }
 
 export function RangeDialog() {
-  const { open, range: found, title, busy, error, hurried } = range.view.use();
+  const { open, range: found, job, title, busy, error, hurried } = range.view.use();
+  useMe();
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current!;
@@ -190,14 +193,14 @@ export function RangeDialog() {
           {error && <p className="rgFailed" role="alert">{error}</p>}
           <div className="rgFoot">
             <span>{running ? t("rgStaysRunning") : ""}</span>
-            {running ? (
+            {running && can("range_stop") ? (
               <button type="button" className="rgButton rgStop" id="rgStop" disabled={found.stopping} onClick={range.stop}>{t("rgStop")}</button>
             ) : null}
-            {waiting ? (
+            {waiting && can("retry_now") ? (
               <button type="button" className="rgButton" id="rgNow" disabled={hurried === range.hurry(waiting)}
                 onClick={() => range.retryNow(waiting)}>{t("rgNow")}</button>
             ) : null}
-            {resume ? (
+            {resume && can("range_start", { job }) ? (
               <button type="button" className="rgButton rgMain" id="rgResume" disabled={busy} onClick={range.resume}>
                 {t("rgResume", { date: range.dayText(resume.date, found.first) })}
               </button>

@@ -42,6 +42,7 @@ export function loadWords(n: any, keys: (n: any) => string[]) {
     const column = n.byGroup ? n.c[3][1] : keys(n).join(", ");
     return (n.byGroup ? t("tbByGroup") : t("tbByKey")) + (column ? " · " + column : "");
   }
+  if (mode === "replace_from") return t("colReplaceMode", { column: n.replaceColumn ?? "" }).trim();
   if (mode === "replace_date") return t("rdReplaceCard") + (n.dateColumn ? " · " + n.dateColumn : "");
   return mode === "append" ? t("tbAppendOnly") : mode === "overwrite" ? t("tbOverwrite") : mode === "create" ? t("tbCreate") : mode;
 }
@@ -54,11 +55,16 @@ export function joinedWords(pairs: [string, string][]) {
 }
 
 // Written out whole: the page is sent only the sentences whose key stands in it.
-const NEW_FILES = ["newFilesJoin", "newFilesTotal", "newFilesUnion", "newFilesDedupe", "newFilesReplaceBy"] as const;
+const NEW_FILES = ["newFilesJoin", "newFilesTotal", "newFilesUnion", "newFilesDedupe", "newFilesReplaceBy", "newFilesSplit", "newFilesKey", "newFilesQuery", "newFilesPython"] as const;
 
 export function warningText(account: any, w: any): string {
   if (w.kind === "rawAppend") return t("rawAppend");
+  if (w.kind === "checkWarned") return t("checkWarned", { table: w.table });
+  if (w.kind === "dayThere") return t("dayThere", { table: w.table, date: w.date, job: w.job, twice: w.twice });
   if (w.kind === "emptied") return t("emptied").replace(/\{(\w+)\}/g, (_, name) => w[name]);
+  // The server's sentence names a command; here the screen has its own.
+  if (w.kind === "collectEdited") return t("collectEditedScreen", { step: w.step, position: w.position });
+  if (w.kind === "collectLacks") return t("collectLacks", { step: w.step, count: num(w.count) });
   if (w.kind === "tableOptionsIgnored") return t("tableOptionsIgnored");
   const newFiles = NEW_FILES.find((key) => key === w.kind);
   if (newFiles) return t(newFiles, { step: w.step });

@@ -62,13 +62,18 @@ def _python_reason(error):
     """The place of an error in the user's code, its kind and what the step was
     given. Its own words may hold a value of a row, and are kept only where
     Python says the same for any data."""
-    found = re.match(r"Python error in (.+?\.py(?: line \d+)?): ", error)
+    found = re.match(
+        r"(?:[\w.-]+: )?Python error in (.+?\.py(?: line \d+)?): ", error
+    )
     if not found:
         return None
     place, rest = found[1], error[found.end() :]
     given = re.search(
         r"\. Inputs: ((?:[\w.-]+ \(\d+ rows, \d+ columns\)(?:, )?)+)$", rest
     )
+    # A collect step has no inputs: its kind, and where the rest is to be read.
+    if not given and (code := re.fullmatch(r"(\w{1,64})(?:: .*)?\. Inputs: none", rest, re.S)):
+        return strings("en")["codeKind"].format(place=place, kind=code[1])
     what = rest[: given.start()] if given else ""
     kind, _, text = what.partition(": ")
     if not given or not kind.isidentifier() or len(kind) > 64:
@@ -76,6 +81,29 @@ def _python_reason(error):
     if text in _PYTHON_TEXTS:
         kind = f"{kind}: {text}"
     return f"Python error in {place}: {kind}. Inputs: {given[1]}"
+
+
+# A quoted text, or a literal as a plan prints it. A quote stays where it is a
+# name which the job holds: everything else may be SQL text, or a value in it.
+_QUOTED = (
+    r"(?P<printed>\b(?:Utf8|LargeUtf8|Utf8View|U?Int(?:8|16|32|64)|Float(?:16|32|64)|"
+    r"Decimal(?:128|256)|Boolean|Date32|Date64|Timestamp\w*)\()(?:\"(?:[^\"\\]|\\.)*\"|[^()]*)\)"
+    r"|'(?P<single>[^']*)'|\"(?P<double>[^\"]*)\""
+)
+# Of an error of planning.
+_REASON = 200
+
+
+def _unquoted(step, text):
+    def shown(found):
+        if found["printed"]:
+            return found["printed"] + "…)"
+        name = found["single"] if found["single"] is not None else found["double"]
+        plain = re.fullmatch(r"[\w.]{1,64}", name) and not re.search(_PRIVATE, name)
+        return found[0] if plain and written(step, name) else "'…'"
+
+    text = " ".join(re.sub(_QUOTED, shown, text).split())
+    return text if len(text) <= _REASON else text[: _REASON - 1] + "…"
 
 
 def _columns_there(step, error):
@@ -181,6 +209,73 @@ def _changed_rows(error):
             return error
 
 
+# The other refusals about collecting and saving: the pattern of each, and the
+# groups which hold a value of a row, which is left out.
+_REFUSALS = (
+    (
+        r"The tables of (.+) do not hold the same run: (.+)\. Roll them back to the same "
+        r"run, give one of them a new table name, or run once with --new-tables from-start",
+        (),
+    ),
+    (r"Since the last run of (.+) these changed: (.+)\. Run once with --new-tables from-start to build its tables anew from the source, or with --new-tables from-now to read on, which leaves rows out for good: each table gets none of those between the position it was read to and now \(table: position, - for a table without rows: (.+)\)\. For a renamed step also write --was NEW=OLD, and it reads on without a gap", ()),
+    (r"(.+) was written by something else since the last collect\. Roll it back, collect into a new table, or run once with --new-tables from-start", ()),
+    (r"(.+): from-start cannot build it, because the source gives several rows for one key and which is the newest is not known here\. Run with --new-tables from-now, or give one row for each key in collect\(\)", ()),
+    (r"(.+): nothing was read from the start, so no table was replaced", ()),
+    (r"(.+): no position of (.+) is saved in its tables", ()),
+    (r"Publication conflict: the tables of (.+) were written while they were read\. Run again", ()),
+    (r"replace_from needs a Python collect step\. Use upsert", ()),
+    (r"(.+): yield ReplaceFrom\(value\) before the rows, as the table uses replace_from", ()),
+    (r"(\d+) rows of (.+) are below ReplaceFrom\((.+)\) or have no (.+)\. Nothing was saved", (3,)),
+    (
+        r"ReplaceFrom\((.+)\) lies further below the newest (.+) of (.+) \((.+)\) than "
+        r"max_back allows\. Nothing was saved\. If this is right, raise max_back",
+        (1, 4),
+    ),
+    (r"ReplaceFrom\((.+)\) does not fit column (.+), which is (.+)\. Nothing was saved", (1,)),
+    (r"replace_from column (.+) does not reach the table", ()),
+    (r"replace_from column (.+) is (.+), not a whole number, date or timestamp\. Nothing was saved", ()),
+    (r"The table has no replace_from column (.+)\. Nothing was saved", ()),
+    (r"A collect step gives a part of the data, so upsert cannot use replace_by or remove_missing here", ()),
+    (r"The answer of the catalog was lost, and the tables do not show the run\. Nothing was seen to be saved\. Run again", ()),
+    (r"The catalog saved only some of the tables which were to be saved together: (.+)\. Roll them back to the same run", ()),
+    (r"The catalog refused to save (\d+) tables together \(403\)\. It asks for more rights than for one table: Polaris also needs TABLE_CREATE", ()),
+    (
+        r"This catalog cannot save (\d+) tables together, so a stop between them would lose or "
+        r"double rows\. Use the local catalog or one which offers transactions/commit, or give "
+        r"each table a collect step of its own",
+        (),
+    ),
+    (r"This run is already saved in some tables of the collect step and not in (.+)\. Nothing was saved\. Run again with a new run ID", ()),
+)
+# The sentences of the translation file which are about collecting.
+_SENTENCES = ("collect", "walk")
+# The key of a step, and the line of the file it stands on.
+_PREFIX = r"(?:(?:(?:transform|collect|serve)\.)?[\w.-]+(?: \(line \d+\))?: )*?"
+
+
+def _refusal(error):
+    """A refusal of Icebrewer's own about collecting: names of the job, the
+    table and its columns stay, anything which reads as a value or a secret is
+    left out."""
+    sentences = raised("en")
+    keys = [k for k in sentences if k.startswith(_SENTENCES)]
+    patterns = [
+        (re.sub(r"\\\{\w+\\\}", lambda _: r"([^\n]{1,200}?)", re.escape(sentences[k])), ())
+        for k in (*keys, "collectedMeanwhile")
+    ]
+    for pattern, values in (*_REFUSALS, *patterns):
+        found = re.fullmatch(f"({_PREFIX}){pattern}", error)
+        if not found:
+            continue
+        said = error
+        for number in range(found.re.groups, 1, -1):
+            text = found[number]
+            if number - 1 in values or re.search(_PRIVATE, text) or diagnostic(text) != text:
+                start, end = found.span(number)
+                said = said[:start] + "…" + said[end:]
+        return said
+
+
 def reason(step, error, checks=(), differ=None):
     """The sentence to keep for ``error``, or None where there is none."""
     # The error is on its way to a person. Whatever goes wrong here must not take
@@ -200,6 +295,8 @@ def _reason(step, error, checks):
     if found := _new_columns(error):
         return found
     if found := _changed_rows(error):
+        return found
+    if found := _refusal(error):
         return found
     if error.startswith("No files match "):
         return say("noMatchesError", path=path) if path else None
@@ -281,6 +378,12 @@ def _reason(step, error, checks):
     if found := re.search(engine.cast, error):
         if written(step, found[1]):
             return say("whyConvert", column=found[1], type=found[2])
+    if found := re.search(engine.planning, error):
+        return say("whySqlReason", reason=_unquoted(step, found[1]))
+    if error.startswith(say("sqlQuoteName", name="").split("\"")[0]):
+        name = re.fullmatch(r'[^"]*"([^"]+)"', error)
+        if name and written(step, name[1]):
+            return error
     if re.match(engine.starts, error):
         return say("whySql")
     return None

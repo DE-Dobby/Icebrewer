@@ -2,6 +2,7 @@
 // removes elements of its own at the end of .app.
 import { flushSync } from "react-dom";
 import { t } from "../core/i18n";
+import { has } from "../core/can";
 import { bandOf, kindText, type Band } from "../core/kinds";
 import { num, sharedSize } from "../core/values";
 import { readData, request } from "../core/server";
@@ -77,10 +78,12 @@ export function popup(opener: HTMLElement, x: number, y: number, groups: [string
         function describe() {
           if (actions || list.classList.contains("inline") || !active) return;
           const box = list.getBoundingClientRect(), row = active.getBoundingClientRect();
-          hint.hidden = row.bottom <= box.top || row.top >= box.bottom;
+          // An item with no help must not stand under the help of another.
+          const help = active.querySelector("small");
+          hint.hidden = !help || row.bottom <= box.top || row.top >= box.bottom;
           if (hint.hidden) return;
           hint.querySelector("b")!.textContent = active.dataset.label!;
-          hint.querySelector("small")!.textContent = active.querySelector("small")!.textContent;
+          hint.querySelector("small")!.textContent = help!.textContent;
           hint.style.maxWidth = space - 18 + "px";
           const right = innerWidth - box.right;
           hint.style.left = (right >= hint.offsetWidth + 18 ? box.right + 10 : box.left - hint.offsetWidth - 10) + "px";
@@ -157,7 +160,7 @@ export function focusNewStep(key: string | null) {
 /** The add-step menu. x and y are client pixels. */
 export function stepMenu(x: number, y: number, bands: Band[], choose: (kind: Kind) => void, opener: HTMLElement, place = "") {
   const groups: Record<Band, [string, string[]][]> = {
-    collect: [[t("collect"), ["file", "db", "ice"]]],
+    collect: [[t("collect"), ["file", "db", "ice", "collect"]]],
     transform: [[t("cleanSteps"), ["cols", "filt", "dd", "chk"]], [t("combineSteps") + " · " + t("summariseSteps"), ["join", "union", "agg"]], [t("customSteps"), ["sql", "py"]], [t("searchSteps"), ["docsearch", "split", "embed"]]],
     serve: [[t("serve"), ["load"]]],
   };
@@ -182,18 +185,23 @@ export function stepMenu(x: number, y: number, bands: Band[], choose: (kind: Kin
 
 export function moreMenu(button: HTMLElement) {
   const r = button.getBoundingClientRect();
-  popup(button, r.right, r.bottom + 6, [[t("stepMore"), [["logs", t("runHistory")], ["tidy", t("tidy")], ["changes", t("histTitle")]]]], (k) => {
-    // Tidying and the change history are shown behind a wide code screen.
-    if (k !== "logs") closeWide();
+  popup(button, r.right, r.bottom + 6, [[t("stepMore"), [["tidy", t("tidy")]]]], (k) => {
+    // Tidying is shown behind a wide code screen. The run history and the
+    // change history have buttons of their own.
+    closeWide();
     commands[k]?.();
   });
 }
 export function gearMenu(button: HTMLElement) {
   const r = button.getBoundingClientRect();
   popup(button, r.right, r.bottom + 6, [
-    [t("settings"), [["connectionsButton", t("connectionsTab") + " · " + t("saveWhere")], ["memoryButton", t("memoryPanel"), null, "…"]]],
+    [t("settings"), [
+      ...(has("jobs.edit") || has("connections.manage") ? [["connectionsButton", t("connectionsTab") + " · " + t("saveWhere")] as Item] : []),
+      // The memory of this computer is set by its administrators.
+      ...(has("admin") ? [["memoryButton", t("memoryPanel"), null, "…"] as Item] : []),
+    ]],
     [t("languageLabel"), [["lang", t("languageLabel"), null, t("currentLanguage")]]],
-  ], (k) => commands[k]?.());
+  ].filter(([, items]) => items.length) as [string, Item[]][], (k) => commands[k]?.());
   const value = document.querySelector("#memoryButton small");
   if (value) request("budget", {}).then((r) => readData(r)).then((d) => {
     value.textContent = d.memory ? t("memEach", { memory: sharedSize(d.memory), jobs: num(d.at_once) }) : "—";

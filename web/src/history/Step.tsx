@@ -2,6 +2,7 @@
 // No rows of an old version are kept, so they are worked out from the data of today.
 import { useState } from "react";
 import { fill, lang, t } from "../core/i18n.ts";
+import { can } from "../core/can.ts";
 import { ask } from "./api.ts";
 import { Sign } from "./Sign.tsx";
 import { kindOf, moment, settingLabel, settingWords, stepLabel } from "./model.ts";
@@ -152,13 +153,13 @@ export function Step({ job, step, names, before, after, when, onBack }: {
         <b title={stepLabel(step)}>{stepLabel(step)}</b>
         <span className="mu">{count ? fill(t("histSettingsChanged"), { count }) : t("histRenamed")}</span>
       </div>
-      <div className="hsRowsBar">
+      {can("changes_rows") && <div className="hsRowsBar">
         <button type="button" className="bt" disabled={!!busy} onClick={() => show("auto")}>
           {busy ? t("histWorking") : found ? t("histRowsAgain") : t("histShowRows")}
         </button>
         {deferred && <button type="button" className="bt" disabled={!!busy} onClick={() => show("head")}>{t("histReadFirst")}</button>}
         <span className="mu">{t("histTodaysData")}</span>
-      </div>
+      </div>}
       {error && <p className="hsError" role="alert">{error}</p>}
       {match && (
         <p className="hsMatch" role="status">

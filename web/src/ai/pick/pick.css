@@ -1,0 +1,23 @@
+#aiPick{width:min(460px,94vw);max-height:92vh;overflow:auto;border:none;border-radius:15px;padding:20px}
+#aiPick h3{margin:0 0 4px}
+#aiPick:not([open]){display:none}
+#aiPick input{accent-color:var(--o)}
+#aiPick fieldset{border:0;margin:0;padding:0;min-width:0}
+#aiPick .choice{display:block;margin:8px 0;padding:10px;border:1px solid var(--ln);border-radius:8px}
+#aiPick .choice:has(>label input:checked){border-color:var(--o);background:var(--o1)}
+#aiPick .choice label{display:flex;gap:8px;cursor:pointer}
+/* The Connections page makes every field as wide as its row. */
+#aiPick .choice label{color:var(--tx);font-size:inherit}
+#aiPick .choice input{width:auto;flex:none;align-self:flex-start;margin:4px 0 0;padding:0}
+#aiPick .choice small{display:block;color:var(--mu)}
+#aiPick .more{display:grid;gap:8px;margin-top:8px}
+#aiPick .more[hidden],#aiPick .more [hidden]{display:none!important}
+#aiPick .more label{display:grid;gap:3px;font-size:12px}
+#aiPick .more label.check{display:flex;gap:6px}
+#aiPick input:not([type=radio],[type=checkbox]),#aiPick select{width:100%;box-sizing:border-box;border:1px solid var(--ln);border-radius:8px;padding:6px 10px;font:inherit}
+#aiPick footer{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}
+#aiPick .bt{border:1px solid var(--ln);border-radius:14px;background:#fff;color:var(--od);padding:6px 12px;font:inherit;cursor:pointer}
+#aiPick .bt.p{background:var(--o);border-color:var(--o);color:#fff}
+#aiPick .bt[hidden]{display:none}
+#aiPick p{margin:8px 0}
+#aiPick h3+p{color:var(--mu)}

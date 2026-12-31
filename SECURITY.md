@@ -13,10 +13,18 @@ upgrade before reporting if you can.
 
 ## Running Icebrewer safely
 
-Use Icebrewer only on a trusted, single-user machine. The editor listens on
-127.0.0.1 by default and checks Host and the JSON POST origin. It has no authentication.
-Local processes can call it. Do not expose it through a proxy, tunnel or
-shared browser. Stop the server after use.
+Run Icebrewer only on a trusted machine. The editor listens on 127.0.0.1 by
+default and checks Host and the JSON POST origin. Started like that it has no
+authentication: local processes can call it, so do not expose it through a
+proxy, tunnel or shared browser, and stop it after use.
+
+To open it to other people, start it with `--url` and HTTPS in front, which
+turns on [sign-in and permissions](docs/sign-in.md). Sign-in covers the editor
+in the browser, not the command line or the files of the project. Its limits
+matter: permissions cover the whole project; an Editor reads all data the server
+reaches; who may write Python has the whole server; the signature of an ID token
+of company sign-in is not checked, only the TLS connection to the provider; and
+disabling a person at the provider does not end a session already open.
 
 Treat projects, job databases, YAML and SQL as executable input. Review
 them before opening, previewing or running them. The round-trip YAML
@@ -83,9 +91,12 @@ Remove saved connections before deleting or moving their project directory.
 ## Publishing the editor
 
 `ui --publish-port PORT` explicitly binds all IPv4 interfaces. It requires
-the browser address `http://127.0.0.1:PORT/`. Host and Origin checks do
-not authenticate clients. Anyone who can connect can supply those headers,
-read accessible data, change jobs and run pipelines with your credentials.
+the browser address `http://127.0.0.1:PORT/` and turns sign-in on. A new
+project then opens with the documented first password, and Host and Origin
+checks authenticate nobody: anyone who can connect can supply those headers,
+sign in with that password before you change it, and then read accessible data,
+change jobs and run pipelines with your credentials. With `--no-sign-in` they
+need no password at all.
 Use Docker's `-p 127.0.0.1:PORT:8765` on a trusted machine and isolate
 the container from untrusted peers. Omitting the IP can expose the editor
 to the network. Never use this option directly on an exposed host.

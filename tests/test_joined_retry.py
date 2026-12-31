@@ -341,8 +341,8 @@ def test_a_run_whose_request_is_cut_in_a_wait_is_found_again(
         if page.locator("#appendConfirm[open]").count():
             page.locator("#appendConfirm button").last.click()
         head = page.locator("#st")
-        expect(head).to_have_text(words["rtState"], timeout=15000)
-        expect(head).to_have_text(words["success"], timeout=30000)
+        expect(head).to_have_text(words["rtState"], timeout=60_000)
+        expect(head).to_have_text(words["success"], timeout=60_000)
         for thread in threads:
             thread.join(30)
     assert asked == [1]

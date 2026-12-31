@@ -1,15 +1,14 @@
 // Which AI writes the answers, and whether an answer is wanted.
-import { t } from "../core/i18n";
-import { readData, request } from "../core/server";
-import { redraw } from "../core/store";
-import { read } from "../core/kept-in-browser.ts";
+import { readData, send } from "../../api/client";
+import { t } from "../../core/i18n";
+import { read } from "../../core/kept-in-browser.ts";
 
 export interface Ai { local: boolean; unencrypted?: boolean; model: string; host: string }
 export const answering = { ai: null as Ai | null, presets: {} as Record<string, string> };
 
 export async function post<T = any>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await request(path.slice(1), body, { signal });
-  const data = await readData(response);
+  const response = await send(path.slice(1), body, signal);
+  const data = await readData<any>(response);
   if (data.error) throw Error(data.error);
   return data;
 }
@@ -24,7 +23,6 @@ export async function loadAi() {
   taken = mine;
   answering.ai = data.ai;
   answering.presets = data.presets;
-  redraw();
 }
 
 /** Where the text goes, when that is not this computer. */

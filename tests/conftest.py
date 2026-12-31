@@ -104,8 +104,20 @@ def pytest_unconfigure(config):
         shutil.rmtree(home, ignore_errors=True)
 
 
+def import_this_checkout():
+    """A child which a test starts elsewhere would else import whichever
+    Icebrewer is installed, which may be that of another checkout."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    found = os.environ.get("PYTHONPATH")
+    os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (root, found)))
+
+
 def pytest_configure(config):
     isolate_profiles()
+    # What a module computes at its import has every tick. The fixture job_ai
+    # decides for the tests themselves.
+    os.environ["ICEBREWER_AI"] = "on"
+    import_this_checkout()
     refuse_downloads()
     for service in SERVICES:
         config.addinivalue_line(
@@ -140,6 +152,18 @@ def keep_part(config, items, chosen, option, part):
 
 
 @pytest.fixture(autouse=True)
+def the_same_job_memory():
+    """A test which chooses job memory for itself does not choose it for the
+    tests which come after it in the same process."""
+    path = os.path.join(os.environ["ICEBREWER_SHARED"], "memory.json")
+    with open(path) as file:
+        before = file.read()
+    yield
+    with open(path, "w") as file:
+        file.write(before)
+
+
+@pytest.fixture(autouse=True)
 def no_downloads():
     before = len(DOWNLOADS)
     yield
@@ -156,6 +180,21 @@ def local_tokenizer(monkeypatch):
     """The browser test's server counts an Embed step's tokens itself, without
     the model's tokenizer file. editor_core.editor reads this."""
     monkeypatch.setenv("ICEBREWER_TEST_TOKENIZER", "1")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def job_ai(request):
+    """The job AI is off unless a module is about it, or says ``JOB_AI = True``.
+    Set before the other fixtures of the module start their servers."""
+    name = request.module.__name__.rpartition(".")[2]
+    with pytest.MonkeyPatch.context() as patch:
+        if name.startswith(("test_ai_", "test_record_ai")) or getattr(
+            request.module, "JOB_AI", False
+        ):
+            patch.setenv("ICEBREWER_AI", "on")
+        else:
+            patch.delenv("ICEBREWER_AI", raising=False)
+        yield
 
 
 @pytest.fixture(autouse=True)

@@ -11,6 +11,7 @@ import contextlib
 import importlib.util
 import inspect as inspect_
 import itertools
+import json
 import os
 import re
 import sys
@@ -31,9 +32,10 @@ from . import (
     python_step,
     python_types,
 )
+from .pipeline import atomic
 from . import run_date as dates
 from .i18n import translate_error
-from .state import keep_as, writable
+from .state import keep_as, state_path, writable
 
 _SHOWN = 100  # rows of a tried result
 _OFFERED = 50
@@ -58,11 +60,13 @@ def jobs_code(root, documents):
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             continue  # Opening the job says what is wrong.
         for step in steps.values():
-            if step["type"] == "python":
-                found.setdefault((path.parent, step["code"]), []).append(path.name)
+            if step["type"] in ("python", "collect"):
+                names = found.setdefault((path.parent, step["code"]), [])
+                if path.name not in names:
+                    names.append(path.name)
     for base, steps in documents:
         for step in steps.values():
-            if step.get("type") == "python" and step.get("code"):
+            if step.get("type") in ("python", "collect") and step.get("code"):
                 found.setdefault((base, step["code"]), [])
     return found
 
@@ -74,11 +78,103 @@ def _registered(root):
         return [v["path"] for v in jobs.definitions(db).values()]
 
 
+def _asked(root, documents):
+    """``{code file: connection names}`` which the collect steps ask for."""
+    found = {}
+    for filename in project_files.discover(root) + _registered(root):
+        path = Path(filename) if os.path.isabs(filename) else root / filename
+        try:
+            doc = pipeline.parse(path.read_text(encoding="utf-8"))
+            steps = pipeline.compile_graph(doc)["steps"]
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            continue
+        _asked_in(found, root, path.parent, steps)
+    for base, steps in documents:
+        _asked_in(found, root, base, steps)
+    return {name: sorted(wanted) for name, wanted in found.items() if wanted}
+
+
+def _asked_in(found, root, base, steps):
+    for step in steps.values():
+        if step.get("type") == "collect" and step.get("code"):
+            with contextlib.suppress(OSError, ValueError):
+                path = python_step.code_file(base, root, step["code"])
+                name = path.relative_to(root).as_posix()
+                found.setdefault(name, set()).update(step.get("connections", ()))
+
+
+def taken(root, base):
+    """The code files which a new step of a job in ``base`` may not take, by
+    their names from that folder: those which are there, and those which a job
+    names although they are not written yet."""
+    home, base = Path(root).resolve(), Path(base).resolve()
+    found = {
+        p.relative_to(base).as_posix()
+        for p in base.glob("code/*.py")
+        if p.is_file()
+    }
+    with contextlib.suppress(Exception):
+        found |= {
+            Path(code).as_posix() for folder, code in jobs_code(home, []) if folder == base
+        }
+    return sorted(found)
+
+
+def new_name(root, base, job, step, on_screen):
+    """``code/<job>_<step>.py`` for a step which is added to ``job``, numbered
+    where another has it: a file which is there, one which a job names, or one
+    which was given to a job and is not written yet."""
+    home, base = Path(root).resolve(), Path(base).resolve()
+    stem = re.sub(r"[\W]+", "_", re.sub(r"(?i)\.ya?ml$", "", job)).strip("_")
+    step = re.sub(r"[\W]+", "_", str(step)) or "step"
+    stem = "code/" + (stem + "_" if stem else "") + step
+    owner = str(base / job)
+    record = state_path(home, "code-names.json")
+    with _saving:
+        try:
+            given = json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            given = {}
+        used = {str(n).removeprefix("./").lower() for n in on_screen}
+        used.update(n.lower() for n in taken(home, base))
+        name, number = stem + ".py", 1
+        while (
+            name.lower() in used
+            or (base / name).exists()
+            or given.get(str(base / name).lower(), owner) != owner
+        ):
+            number += 1
+            name = f"{stem}_{number}.py"
+        given[str(base / name).lower()] = owner
+        record.parent.mkdir(parents=True, exist_ok=True)
+        atomic(record, json.dumps(given, ensure_ascii=False), private=True)
+    return name
+
+
+def shared(root, base, steps):
+    """``{code: [job files]}`` for the code of these steps which jobs name, so
+    that a file which several jobs use can name them."""
+    home = Path(root).resolve()
+    users = {}
+    for (folder, code), jobs in jobs_code(home, []).items():
+        with contextlib.suppress(OSError, ValueError):
+            path = python_step.code_file(folder, home, code)
+            users.setdefault(path, set()).update(jobs)
+    found = {}
+    for step in steps.values():
+        if step.get("type") in ("python", "collect") and step.get("code"):
+            with contextlib.suppress(OSError, ValueError):
+                path = python_step.code_file(base, home, step["code"])
+                found[step["code"]] = sorted(users.get(path, ()))
+    return found
+
+
 def files(root, documents=()):
     """Every file whose code a job of the project can run, as it is now."""
     home = Path(root).resolve()
     consent = python_consent.read(root)
     found, problems = {}, []
+    asked = _asked(home, documents)
     for (base, code), jobs in sorted(jobs_code(home, documents).items(), key=str):
         try:
             path = python_step.code_file(base, home, code)
@@ -104,6 +200,11 @@ def files(root, documents=()):
             # A file which only lies beside the code is not said to be used.
             if name in used:
                 item["jobs"] = sorted({*item["jobs"], *jobs})
+            if wanted := asked.get(name):
+                item["connections"] = wanted
+                item["approved"] = item["approved"] and set(wanted) <= set(
+                    consent["connections"].get(name, ())
+                )
     return [found[name] for name in sorted(found)], sorted(set(problems))
 
 
@@ -177,7 +278,7 @@ def question(root, runs):
     home, wanted = Path(root).resolve(), {}
     for job, base, steps in runs:
         for step in steps.values():
-            if step.get("type") != "python" or not step.get("code"):
+            if step.get("type") not in ("python", "collect") or not step.get("code"):
                 continue
             with contextlib.suppress(OSError, ValueError):
                 path = python_step.code_file(base, home, step["code"])
@@ -249,6 +350,19 @@ def _replace(root, path, code, text, before):
     return dict(code=code, sha256=after)
 
 
+def _fields(settings):
+    return [
+        dict(
+            name=s.name,
+            kind="number" if s.kind == "float" else s.kind,
+            whole=s.kind == "number",
+            default=s.default,
+            **({"choices": list(s.choices)} if s.kind == "choice" else {}),
+        )
+        for s in settings
+    ]
+
+
 def inspect(text, code):
     """What the function in ``text`` takes, for the fields of the screen."""
     try:
@@ -257,16 +371,7 @@ def inspect(text, code):
         return dict(error=str(exc), line=exc.details.get("line"))
     except ValueError as exc:
         return dict(error=str(exc))
-    settings = [
-        dict(
-            name=s.name,
-            kind="number" if s.kind == "float" else s.kind,
-            whole=s.kind == "number",
-            default=s.default,
-            **({"choices": list(s.choices)} if s.kind == "choice" else {}),
-        )
-        for s in function.settings
-    ]
+    settings = _fields(function.settings)
     return dict(
         inputs=list(function.inputs),
         any_inputs=function.any_inputs,
@@ -274,6 +379,101 @@ def inspect(text, code):
         run_date=function.run_date,
         line=function.line,
     )
+
+
+def inspect_collect(text, code, connections):
+    """As ``inspect``, for the function ``collect``."""
+    from . import collect
+
+    try:
+        function = collect.read_function(text.encode("utf-8"), code, connections)
+    except python_step.PythonError as exc:
+        return dict(error=str(exc), line=exc.details.get("line"))
+    except ValueError as exc:
+        return dict(error=str(exc))
+    return dict(
+        settings=_fields(function.settings),
+        connections=list(function.connections),
+        position=function.position,
+        run_date=function.run_date,
+    )
+
+
+def try_collect(root, base, body, lang):
+    """Run the text of the editor once from the stored position, without saving."""
+    from . import collect, preview
+
+    steps, key = body["doc"]["steps"], body["step"]
+    step = steps.get(key) or next(iter(collect.nodes(steps)[key].values()))
+    title, text = step["collect"], body["text"]
+    path = python_step.code_file(base, root, step["code"])
+    home = Path(root).resolve()
+    name = path.relative_to(home).as_posix()
+    # What stands on disk must be allowed. The text was written here.
+    found = {}
+    if path.parent.is_dir():
+        found = python_step.code_files(path, home)
+    if path.exists():
+        found[name] = python_step.digest(python_step.read_code(path, step["code"]))
+    python_step.allow(root, found)
+    if new := python_consent.unasked(root, {name: set(step.get("connections", ()))}):
+        raise python_step.NotAllowedError(
+            f"The code file {name} asks for the connection {', '.join(new[name])}, "
+            "which was not allowed. Read the code, then allow it again in the "
+            f"editor or with: icebrewer python on{python_step._SERVER}",
+            files=sorted(new),
+        )
+    stop = threading.Event()
+    token = str(body.get("id") or "")
+    _stops[token] = stop
+
+    def stopped():
+        if stop.is_set():
+            raise memory.Stopped
+
+    try:
+        with (
+            connections.project(root),
+            memory.monitor(root, job=True),
+            memory.until(stopped),
+            dates.ensure(body["doc"].get("run_date")) as day,
+        ):
+            result = collect.try_step(
+                steps,
+                preview.readonly(root),
+                title,
+                text,
+                base=base,
+                project=root,
+                run_date=day and day.date.isoformat(),
+                shown=_SHOWN,
+            )
+            return result
+    except memory.Stopped:
+        return dict(stopped=True)
+    finally:
+        _stops.pop(token, None)
+
+
+def positions(root, base, body):
+    """Where each collect step of the job has read to."""
+    from . import collect, jobs, preview
+    from . import resume as recovery
+
+    with jobs.database(root) as db:
+        known = jobs.definitions(db)
+    job = body.get("job")
+    found = known.get(job) if isinstance(job, str) else None
+    # A run knows a job by its file, and so does what it stored.
+    job = found and recovery.job_file(root, Path(found["path"]))
+    steps = body["doc"]["steps"]
+    with connections.project(root):
+        cat = preview.readonly(root)
+        return dict(
+            steps=collect.overview(steps, cat, base=base, project=root, job=job),
+            new_tables=collect.screen_questions(steps, cat),
+            gaps=collect.gaps(steps, cat),
+        )
 
 
 def _inputs(root, base, steps, key, sample):
@@ -596,14 +796,14 @@ def request(root, base, body, lang="en"):
     try:
         if op == "state":
             steps = (body.get("doc") or {}).get("steps") or {}
-            return state(root, [(base, steps)])
+            return dict(state(root, [(base, steps)]), users=shared(root, base, steps))
         if op == "enable":
             allowed = body["files"]
             if not isinstance(allowed, dict) or not all(
                 isinstance(v, str) for v in allowed.values()
             ):
                 raise ValueError("python: expected the files and their digests")
-            python_consent.enable(root, allowed)
+            python_consent.enable(root, allowed, body.get("connections"))
             return {}
         if op == "disable":
             python_consent.disable(root)
@@ -611,6 +811,12 @@ def request(root, base, body, lang="en"):
         if op == "interpreter":
             python_consent.choose(root, body["interpreter"])
             return {}
+        if op == "name":
+            return dict(
+                code=new_name(
+                    root, base, body["filename"], body["step"], body.get("taken") or []
+                )
+            )
         if op == "read":
             warm(root)  # a code file is opened: completion comes next
             return read_file(root, base, body["code"])
@@ -618,8 +824,18 @@ def request(root, base, body, lang="en"):
             return save_file(
                 root, base, body["code"], body["text"], body.get("sha256")
             )
+        if op == "positions":
+            return positions(root, base, body)
+        if op == "inspect" and body.get("collect"):
+            return inspect_collect(
+                body["text"],
+                body.get("code") or "code.py",
+                body.get("connections") or (),
+            )
         if op == "inspect":
             return inspect(body["text"], body.get("code") or "code.py")
+        if op == "try" and body.get("collect"):
+            return try_collect(root, base, body, lang)
         if op == "try":
             return try_code(root, base, body, lang)
         if op == "stop":

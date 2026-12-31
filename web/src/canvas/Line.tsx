@@ -6,6 +6,8 @@ export interface LineHandlers {
   over: (index: number | null, e?: PointerEvent) => void;
   insert: (index: number, x: number, y: number, opener: Element) => void;
   cut: (index: number) => void;
+  /** Go to the choice of the table which this line takes. */
+  take: (index: number) => void;
   busy: () => boolean;
 }
 
@@ -88,7 +90,7 @@ export const LineTools = memo(function LineTools(p: ToolProps) {
       <g
         {...shared(12)}
         className={`px ${p.on ? "on" : ""}`}
-        tabIndex={p.add ? -1 : 0}
+        tabIndex={0}
         aria-label={p.cutLabel}
         onClick={() => !handlers.busy() && handlers.cut(p.index)}
         onKeyDown={pressed(() => handlers.cut(p.index))}
@@ -97,6 +99,31 @@ export const LineTools = memo(function LineTools(p: ToolProps) {
         <circle r="10" />
         <path d="M-3.5-3.5L3.5 3.5M3.5-3.5L-3.5 3.5" />
       </g>
+    </g>
+  );
+});
+
+/** Which table of a step with several this line takes, or that none is chosen yet. */
+export const LineTable = memo(function LineTable(p: { index: number; x: number; y: number; table: string; handlers: LineHandlers }) {
+  const text = p.table || t("colChooseShort");
+  const width = Math.max(48, [...text].reduce((sum, c) => sum + (c.charCodeAt(0) > 0x2e80 ? 12 : 7), 16));
+  return (
+    <g
+      className={"tools takes" + (p.table ? "" : " none")}
+      data-p={p.index}
+      role="button"
+      tabIndex={0}
+      aria-label={p.table ? t("colTakes") + ": " + p.table : text}
+      transform={`translate(${p.x} ${p.y})`}
+      onClick={() => !p.handlers.busy() && p.handlers.take(p.index)}
+      onKeyDown={(e) => {
+        if (p.handlers.busy() || !["Enter", " "].includes(e.key)) return;
+        e.preventDefault();
+        p.handlers.take(p.index);
+      }}
+    >
+      <rect x={-width / 2} y={-10} width={width} height={20} rx={10} />
+      <text textAnchor="middle" dominantBaseline="central">{text}</text>
     </g>
   );
 });

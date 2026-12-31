@@ -24,7 +24,6 @@
 @import "./run-date.css";
 @import "./parts.css";
 @import "./file-header.css";
-@import "./flow.css";
 @import "./work.css";
 
 /* In place of a code panel which has not come yet. */
@@ -35,3 +34,32 @@
 #openSlow{position:fixed;z-index:20;top:40%;left:50%;transform:translate(-50%,-50%);display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;padding:16px 20px;background:#fff;border:1px solid var(--ln2);border-radius:14px;box-shadow:0 18px 50px #4a2a1433}
 #openSlow p{flex-basis:100%;margin:0;text-align:center}
 #openSlow a{display:inline-flex;align-items:center}
+
+#railSchedule.scOn { background: var(--o1); border-color: var(--o3); color: var(--od); }
+/* The English header has no room for both words beside the schedule: the history keeps its mark. */
+@media (max-width: 1359px) { :lang(en) #railChanges .word { display: none; } }
+/* One row from 1000px on: the words of the check go before the bar wraps, and it keeps its name. */
+@media (min-width: 1000px) and (max-width: 1199px) {
+  .top { flex-wrap: nowrap; gap: 6px; padding-inline: 10px; }
+  .app .top .bt { padding-inline: 9px; }
+  #verify .word { display: none; }
+  .top:has(> #goResume:not([hidden])) #railSchedule .word { display: none; }
+  .app .top .wf { max-width: 140px; }
+  .app .top:has(> #goResume:not([hidden])) .wf { max-width: 96px; }
+}
+/* In one row, a name which is too long ends in an ellipsis; a button is never cut. */
+@media (min-width: 1000px) {
+  .top > .bt, .top > .scAt, .top > #goResume { flex-shrink: 0; }
+  .top .wf, .top #st { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+/* A run which can be resumed adds a button: the words give way so that Run stays on the screen. */
+@media (min-width: 1000px) and (max-width: 1439px) {
+  .top:has(> #goResume:not([hidden])) { gap: 6px; padding-inline: 10px; }
+  .top:has(> #goResume:not([hidden])) :is(#verify, #railChanges) .word { display: none; }
+  .app .top:has(> #goResume:not([hidden])) .bt { padding-inline: 9px; }
+}
+.scAt{position:relative;display:inline-flex}
+.scStill{position:absolute;top:calc(100% + 64px);right:56px;z-index:5;display:inline-flex;gap:10px;align-items:center;padding:6px 12px;border:1px solid var(--o3);border-radius:10px;background:var(--o1);font-size:12.5px;white-space:nowrap}
+
+/* The search of a step stays clear of the buttons at the right of a narrow canvas. */
+@media (max-width: 1179px) { .topLeft > #finder { width: 180px; } }

@@ -9,8 +9,10 @@ import threading
 import time
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar, copy_context
+from pathlib import Path
 from urllib.parse import urlsplit
 
+from . import hold as holding
 from .i18n import language
 from .i18n import strings as translations
 from .i18n import translate_error
@@ -102,10 +104,16 @@ def payload(host, summary):
             "Job failed",
         ):
             fields["reason"] = translate_error(reason, language(_selected.get()))
+        if summary["result"] == "held":
+            fields["reason"] = translate_error(summary["reason"], language(_selected.get()))
         text = strings["notifySummary"].format(**fields)
         if "run_date" in fields:
             text += " · " + strings["notifyRunDate"].format(date=fields["run_date"])
-        for key, said in (("failed", "notifyFailedJobs"), ("not_run", "notifyNotRun")):
+        for key, said in (
+            ("failed", "notifyFailedJobs"),
+            ("held_jobs", "notifyHeldJobs"),
+            ("not_run", "notifyNotRun"),
+        ):
             if summary.get(key):
                 text += "\n" + strings[said].format(jobs=", ".join(summary[key]))
         for gone in summary.get("emptied", ()):
@@ -189,6 +197,11 @@ def deliver(name, summary):
     url = os.environ.get(key, "").strip()
     if not url:
         return "notifyUnset", {"variable": key}
+    return deliver_to(url, summary, key)
+
+
+def deliver_to(url, summary, key="webhook"):
+    """``deliver`` to an address. ``key`` says where it came from."""
     target = endpoint(url)
     if not target:
         return "notifyAddress", {"variable": key}
@@ -207,6 +220,16 @@ def deliver(name, summary):
     with lock:
         state["expired"] = True
         return state["reason"]
+
+
+def deliver_project(root, summary):
+    """``deliver`` to the webhook of the project, where one is set."""
+    from . import project_notify
+
+    url = project_notify.address(root)
+    if not url:
+        return "notifyKeptUnread", {}
+    return deliver_to(url, summary, project_notify.VARIABLE)
 
 
 def describe(reason, strings):
@@ -235,28 +258,60 @@ class Chain:
         self.config = None
         self.jobs = []
         self.current = None
+        self.on_date = None
         self.published = []
         self.emptied = []  # Tables which this chain left without rows.
         self.gained = []  # Columns which tables of this chain took from a source.
         self.troubled = False  # A warning other than that.
+        self.on_hold = {}  # Jobs whose run was held, with what held it.
+        # A person chose the date, in this run or in the one it goes on with.
+        self.chose = False
         self.dates = {}
         # What each job passes to those which wait for it, with a rule or not.
         self.handed = {}
         self.days = {}  # The dates which a run of all jobs decided at its start.
         self.night = False  # A run of all jobs.
+        # What a schedule or a caller outside adds to a run.
+        self.scheduled = None  # The due time, of a run which nobody watches.
+        self.leave_out = frozenset()  # Jobs which do not follow.
+        self.only = False  # A run of one job alone.
+        self.hold = None  # Whether to keep a message to itself.
         self.failed = []  # Jobs which failed, the first first.
         self.held = {}  # Jobs held back, with the failed job at the root.
         self.listeners = {}  # The hooks of a night, with what each wants.
+        self.root = None  # The project, whose own webhook is then told too.
+        self.own = set()  # Jobs which name a hook of their own.
+        self.stopped = False  # A person stopped it: no news for the project.
+        # A run of all which leaves a job without success is no success to tell.
+        self.short = False
+
+    def called(self, job):
+        """The name of a job as a person is told it."""
+        from . import jobs
+
+        root = getattr(self, "root", None)
+        with suppress(Exception):
+            return jobs.called(Path(root), job)
+        return job
+
+    def cover(self, name, config):
+        """A hook of its own stands for that of the project only where it asks
+        for failures."""
+        if "failure" in config["on"]:
+            self.own.add(name)
 
     def listen(self, doc, name):
         """A night tells every hook which one of its jobs names."""
         if config := doc.get("notify"):
+            self.cover(name, config)
             self.listeners.setdefault(config["to"], set()).update(config["on"])
             self.config = self.config or config
 
     def record(self, name, doc, steps, date=None):
         if date:
             self.dates[name] = date
+        if config := doc.get("notify"):
+            self.cover(name, config)
         self.config = self.config or doc.get("notify")
         failed = next(
             (k for k, step in steps.items() if step["status"] == "failed"), None
@@ -297,22 +352,59 @@ class Chain:
             warning = re.sub(r" \(line \d+\)", "", written)
         self.jobs.append((name, location, steps.get(failed, {}).get("error"), warning))
 
+    def hold_back(self, name, held):
+        """The run of ``name`` was held: ``table``, ``step``, ``rows``,
+        ``usual`` and ``rule``, as the run history keeps them. It is told where
+        a failure is told."""
+        self.on_hold[name] = held
+
     def finish(self, success):
-        if not self.config:
+        if self.stopped:
+            return  # Whoever stopped it knows: nobody is told.
+        project = False
+        with suppress(Exception):  # Never replace a completed run result.
+            if self.root:
+                from . import project_notify
+
+                project = project_notify.state(self.root)["set"]
+        if not self.config and not project:
             return
         with suppress(Exception):  # Never replace a completed run result.
             warning = next((job for job in self.jobs if job[3]), None)
             event = "failure" if not success else "warning" if warning else "success"
+            # A held run is told where a failure is, and by its own name.
+            wanted, held = event, None
+            if not success:
+                bad = set(self.failed or [self.current])
+                if self.on_hold and bad <= set(self.on_hold):
+                    event = "held"
+                    held = next(iter(self.on_hold))
+            if event == "success" and self.short:
+                return  # Nor a failure: those jobs have had their say.
             listeners = (
                 self.listeners
                 if self.night
                 else {self.config["to"]: self.config["on"]}
+                if self.config
+                else {}
             )
-            listeners = [to for to, on in listeners.items() if event in on]
-            if not listeners:
+            listeners = [to for to, on in listeners.items() if wanted in on]
+            names = [job[0] for job in self.jobs]
+            failed = self.failed or ([] if success else [self.current])
+            # The project's webhook hears of the failures of the jobs which
+            # have none of their own.
+            project = project and not success and any(
+                k not in self.own for k in [*failed, *self.on_hold]
+            )
+            if not listeners and not project:
+                return
+            if self.hold and self.hold(event, failed, names):
                 return
             if not success and self.failed:
-                first = self.failed[0]
+                # One which broke is named before one which is held.
+                first = next(
+                    (k for k in self.failed if k not in self.on_hold), self.failed[0]
+                )
                 name, failed, reason, step = next(
                     (job for job in self.jobs if job[0] == first),
                     (first, None, None, None),
@@ -327,7 +419,7 @@ class Chain:
                 # A downstream lock can fail before its history row exists.
                 name, failed, reason = self.current, None, None
             summary = {
-                "job": label(name),
+                "job": label(self.called(name)),
                 "result": event,
                 "step": label((step if success else failed) or ""),
                 "reason": ("Integrity warning" if warning else "")
@@ -352,6 +444,15 @@ class Chain:
                     summary["reason"] = " ".join(
                         gained_text(said, gained) for gained in self.gained
                     )
+            if held:
+                found = self.on_hold[held]
+                summary.update(
+                    job=label(self.called(held)),
+                    step=label(found.get("step") or ""),
+                    reason=holding.message(found),
+                    held={k: found[k] for k in ("table", "step", "rows", "usual", "rule")},
+                )
+                name = held
             if date := self.dates.get(name):
                 summary["run_date"] = date
             if not self.night and self.jobs:
@@ -360,12 +461,16 @@ class Chain:
             # One message for all of it. A single failure which holds nothing
             # back is said as before.
             if not success and (self.night or self.held or len(self.failed) > 1):
-                summary["failed"] = [label(k) for k in self.failed]
+                summary["failed"] = [
+                    label(k) for k in self.failed if k not in self.on_hold
+                ]
+                if self.on_hold:
+                    summary["held_jobs"] = [label(k) for k in self.on_hold]
                 summary["not_run"] = [label(k) for k in self.held]
-            for to in listeners:
-                reason = deliver(to, summary)
-                if not reason:
-                    continue
+            reasons = [deliver(to, summary) for to in listeners]
+            if project:
+                reasons.append(deliver_project(self.root, summary))
+            for reason in filter(None, reasons):
                 with suppress(Exception):  # A broken log handler must not mask the run.
                     logging.getLogger(__name__).warning(
                         "%s %s",

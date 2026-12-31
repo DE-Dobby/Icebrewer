@@ -44,7 +44,7 @@ def both_edit(tmp_path, page, other):
     expect(value(other)).to_have_value("111")
     type_in(page, 112)
     value(other).fill("222")
-    expect(other.locator("#draftMessage.error")).to_be_visible(timeout=10000)
+    expect(other.locator("#draftMessage.error")).to_be_visible(timeout=60_000)
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
@@ -62,7 +62,7 @@ def test_saved_by_the_first_while_the_second_edits(tmp_path, browser, lang, choi
         assert '"amount" > 112' in file(tmp_path)
         # Learns without pressing anything, by whom, and keeps the own edit.
         banner = other.locator("#changedElsewhere")
-        expect(banner).to_contain_text(t["byTab"], timeout=10000)
+        expect(banner).to_contain_text(t["byTab"], timeout=60_000)
         expect(value(other)).to_have_value("222")
         # A reload keeps it, too.
         other.on("dialog", lambda d: d.accept())
@@ -79,7 +79,7 @@ def test_saved_by_the_first_while_the_second_edits(tmp_path, browser, lang, choi
             until(other, lambda: '"amount" > 222' in file(tmp_path))
             expect(other.locator("#draftNotice")).to_be_hidden()
             # And the first is told in turn.
-            expect(page.locator("#changedElsewhere")).to_be_visible(timeout=10000)
+            expect(page.locator("#changedElsewhere")).to_be_visible(timeout=60_000)
         elif choice == "loadFile":
             other.click("#loadFile")
             expect(value(other)).to_have_value("112")
@@ -123,7 +123,7 @@ def test_save_while_the_other_has_not_saved(tmp_path, browser, lang, choice):  #
             assert len(drafts(tmp_path)) == 1 and "112" in drafts(tmp_path)[0]
             expect(value(page)).to_have_value("112")
             expect(page.locator("#changedElsewhere")).to_contain_text(
-                t["byBrowser"], timeout=10000
+                t["byBrowser"], timeout=60_000
             )
         else:
             other.click("#loadFile")
@@ -143,7 +143,7 @@ def test_the_file_is_changed_outside(tmp_path, browser, lang):  # noqa: F811
         path = tmp_path / "orders.yaml"
         path.write_text(path.read_text().replace("100", "300"))
         banner = page.locator("#changedElsewhere")
-        expect(banner).to_contain_text(t["byOutside"], timeout=10000)
+        expect(banner).to_contain_text(t["byOutside"], timeout=60_000)
         page.click("#compareChanged")
         expect(value(page)).to_have_value("300")
         expect(banner).to_be_hidden()
@@ -182,7 +182,7 @@ def taken(page, lang):
     from playwright.sync_api import expect
 
     said = i18n.strings(lang)["sameSaved"]
-    expect(page.locator("#notice")).to_contain_text(said, timeout=15000)
+    expect(page.locator("#notice")).to_contain_text(said, timeout=60_000)
     expect(page.locator("#conflict[open]")).to_have_count(0)
     expect(page.locator("#changedElsewhere")).to_be_hidden()
     expect(page.locator("#draftNotice")).to_be_hidden()

@@ -16,7 +16,7 @@ from pyiceberg.table.snapshots import Operation
 
 from . import database, run_date
 from .database import SourceError
-from .files import ancestors
+from .files import adding, ancestors
 
 PREFIX = "icebrewer.incremental."
 FIELDS = ("source", "column", "type", "value")
@@ -201,6 +201,11 @@ def check(steps):
             )
             taken[target] = source
             _check_path(steps, source, target)
+    found = collecting(steps)
+    # What carries new rows only, of any of these steps.
+    new = set().union(*(_carrying(steps, nodes) for nodes in found.values()), set())
+    for source, nodes in found.items():
+        _check_collect(steps, source, nodes, taken, new)
 
 
 def _check_source(key, step):
@@ -343,24 +348,52 @@ def new_files_warnings(steps):
     """What a table loses or counts wrong because a run reads the new files only,
     as ``step -> [warning]``. The walk is that of ``_check_path``, but nothing is
     refused: such a job ran before this was said, and goes on to run."""
+    found = {}
+    for step, _, kind in _new_files_risks(steps):
+        _note(found, step, kind)
+    return found
+
+
+def schedule_refusals(steps):
+    """The ``(step, table)`` for which a job with only_new is left out of a
+    schedule, where no person looks at the warnings of its runs."""
+    found = []
+    for step, target, kind in _new_files_risks(steps):
+        # What Python code does with its rows is unknown: said, not refused.
+        if kind == "newFilesPython":
+            continue
+        if (entry := (step, steps[target]["table"])) not in found:
+            found.append(entry)
+    return found
+
+
+def _new_files_risks(steps):
+    """``(step, load step, warning)`` of every risk."""
     new = [
         k
         for k, s in steps.items()
         if s.get("only_new") and not s.get("save_raw")
     ]
-    found = {}
     for source in new:
         for target in loads(steps, source):
             load = steps[target]
             if load["mode"] not in MODES:
                 continue
             if "replace_by" in load:
-                _note(found, target, "newFilesReplaceBy")
-            carries = {k for k in steps if k in new or set(new) & ancestors(steps, k)}
-            for k in path(steps, source, target):
-                if kind := _new_files_risk(steps[k], load["mode"], carries):
-                    _note(found, k, kind)
-    return found
+                yield target, target, "newFilesReplaceBy"
+            carries = _carrying(steps, new)
+            between = path(steps, source, target)
+            for at, k in enumerate(between):
+                if kind := _new_files_risk(
+                    steps[k], load["mode"], carries
+                ) or _keyed_risk(steps, k, load, carries, between[at + 1 : -1]):
+                    yield k, target, kind
+
+
+def _carrying(steps, sources):
+    """The steps which hold the rows of ``sources`` or of what follows them."""
+    sources = set(sources)
+    return {k for k in steps if k in sources or sources & ancestors(steps, k)}
 
 
 def _note(found, step, kind):
@@ -377,11 +410,7 @@ def _new_files_risk(step, mode, carries):
     if kind == "aggregate":
         return "newFilesTotal"
     if kind == "join":
-        how = step.get("how", "inner")
-        # One side of new files, and it is the side whose rows the join keeps.
-        ok = sides == [True, False] and how != "right" and how != "full"
-        ok = ok or sides == [False, True] and how in ("inner", "right")
-        return None if ok else "newFilesJoin"
+        return None if _keeps_new_side(step, sides) else "newFilesJoin"
     if kind == "union":
         return "newFilesUnion" if mode == "append" and not all(sides) else None
     if kind == "dedupe":
@@ -390,7 +419,217 @@ def _new_files_risk(step, mode, carries):
         if sum(sides) > 1:
             return "newFilesJoin"
         return _query_risk(step["query"], mode)
+    if kind == "python":
+        return "newFilesPython"
     return None
+
+
+def _keeps_new_side(step, sides):
+    """One side of new rows, and it is the side whose rows the join keeps."""
+    how = step.get("how", "inner")
+    return (
+        sides == [True, False]
+        and how not in ("right", "full")
+        or sides == [False, True]
+        and how in ("inner", "right")
+    )
+
+
+def _keyed_risk(steps, k, load, carries, rest):
+    """What depends on the keys of the table: old pieces of a split text stay
+    under upsert, a row is kept by another key than the table's, and a query of
+    two inputs cannot be checked."""
+    step = steps[k]
+    if step["type"] == "split" and load["mode"] == "upsert":
+        return "newFilesSplit"
+    if step["type"] == "sql" and len(step["inputs"]) > 1:
+        return "newFilesQuery"
+    if step["type"] == "dedupe" and load["mode"] == "upsert":
+        if not _keeps_by_table_key(steps, k, load, rest):
+            return "newFilesKey"
+    return None
+
+
+def _keeps_by_table_key(steps, dedupe, load, rest):
+    from . import step_keys, table_step, upsert
+
+    renamed = table_step.renames(load)
+    found = set()
+    for key in step_keys.keys(steps[dedupe]):
+        name = _trace(steps, dedupe, rest, key)
+        found.add(renamed.get(name, name))
+    return found == set(upsert.keys(load))
+
+
+def check_followers(cat, steps):
+    """A table which a collect step writes can lose rows again, and every read of
+    it is a full one: a load which keeps what it had is refused."""
+    for target, load in steps.items():
+        if load["type"] != "load" or load["mode"] not in MODES:
+            continue
+        if load["mode"] == "upsert" and load.get("remove_missing"):
+            continue
+        for k in sorted(adding(steps, target)):
+            if steps[k]["type"] != "iceberg" or cat is None:
+                continue
+            written = _written_by(cat, steps[k]["table"])
+            if written == "replace_from" or (
+                load["mode"] == "append" and written.startswith("collect_")
+            ):
+                require(
+                    False,
+                    f"{steps[k]['table']} is collected and loses rows again, so "
+                    f"{load['mode']} would keep or repeat them. Use overwrite, or "
+                    "upsert with remove_missing",
+                    load["table"],
+                )
+
+
+def _written_by(cat, table):
+    """How the rows of a table were last saved, behind any merges of its files."""
+    if not cat.table_exists(table):
+        return ""
+    found = cat.load_table(table)
+    current = found.current_snapshot()
+    while current and current.summary:
+        mode = current.summary.get("load-mode")
+        merged = current.summary.operation == Operation.REPLACE or mode == "compact"
+        if not merged:
+            return mode or ""
+        current = (
+            found.snapshot_by_id(current.parent_snapshot_id)
+            if current.parent_snapshot_id
+            else None
+        )
+    return ""
+
+
+def collecting(steps):
+    """The collect steps which read on from a position, as name -> its nodes."""
+    found = {}
+    for k, step in steps.items():
+        if step["type"] == "collect" and step.get("position"):
+            found.setdefault(step.get("collect", k), []).append(k)
+    return found
+
+
+def _check_collect(steps, source, nodes, taken, new):
+    """The walk for a collect step: refused on every run, as incremental is."""
+    carries = _carrying(steps, nodes)
+    for node in nodes:
+        for target in loads(steps, node):
+            # Several collect steps may fill one table, each with a position
+            # of its own. A changed-rows source keeps its mark in it alone.
+            require(
+                target not in taken,
+                f"One table takes the new rows of one source only. Give {source} "
+                "a table of its own",
+                target,
+            )
+            load = steps[target]
+            require(
+                "replace_by" not in load,
+                "replace_by would drop the rows of a group which "
+                f"{source} did not collect again. Remove replace_by or position",
+                target,
+            )
+            require(
+                not load.get("remove_missing"),
+                "remove_missing would remove every row which "
+                f"{source} did not collect again. Remove remove_missing or position",
+                target,
+            )
+            require(
+                load["mode"] != "replace_date",
+                "replace_date would replace a day with the newest rows of "
+                f"{source} only. Use append or upsert, or remove position",
+                target,
+            )
+            between = path(steps, node, target)
+            for at, k in enumerate(between):
+                _check_collected(
+                    steps, source, k, load, carries, between[at + 1 : -1], new
+                )
+
+
+def _check_collected(steps, source, k, load, carries, rest, new):
+    step = steps[k]
+    kind = step["type"]
+    mode = load["mode"]
+    sides = [d in carries for d in step.get("inputs", [])]
+    total = (
+        f"An aggregate would count only the new rows which {source} collects. "
+        "Remove this step or position"
+    )
+    if kind == "aggregate":
+        require(False, total, k)
+    elif kind == "join":
+        # An inner join too would lose a row whose partner is not there yet.
+        how = step.get("how", "inner")
+        require(
+            how == "left"
+            and sides == [True, False]
+            or how == "right"
+            and sides == [False, True],
+            "This join would lose rows or empty columns, since only the new rows "
+            f"of {source} are read. Keep them all with a left join which has them "
+            "first, or remove position",
+            k,
+        )
+    elif kind == "union":
+        require(
+            mode != "append" or all(d in new for d in step["inputs"]),
+            "append would add the rows of the other input again on every run which "
+            f"{source} collects. Use upsert, or remove the union",
+            k,
+        )
+    elif kind in ("sql", "python") and len(step["inputs"]) > 1:
+        require(
+            False,
+            f"A step with two inputs cannot be checked while {source} collects "
+            "only new rows. Use a left join step, or remove position",
+            k,
+        )
+    elif kind in ("sql", "filter", "tidy"):
+        for query in _queries(step):
+            trees = parsed(query, ("postgres",))
+            what = "SQL" if not trees or None in trees else None
+            what = what or next(filter(None, map(unsafe, trees)), None)
+            require(
+                not what,
+                f"This SQL is not row by row ({what}), and only the new rows of "
+                f"{source} are read. Keep to plain columns, conditions and "
+                "functions of one row, or remove position",
+                k,
+            )
+    elif kind == "dedupe":
+        require(
+            mode == "upsert" and _keeps_by_table_key(steps, k, load, rest),
+            f"Keeping one row sees only the new rows of {source}. Load with upsert "
+            "by the key of this step, or remove this step",
+            k,
+        )
+    elif kind == "split":
+        require(
+            False,
+            "A text which became shorter would leave its old pieces in the table "
+            f"of {source}. Remove this step or position",
+            k,
+        )
+
+
+def _queries(step):
+    """What a step which is not an aggregate says in SQL."""
+    if step["type"] == "sql":
+        return [step["query"]]
+    if step["type"] == "filter":
+        name = '"' + step["inputs"][0] + '"'
+        return [f"SELECT * FROM {name} WHERE ({step['condition']})"]
+    return [
+        f"SELECT {spec['sql']} FROM t"
+        for spec in step["columns"].values()
+        if "sql" in spec
+    ]
 
 
 def _query_risk(query, mode):

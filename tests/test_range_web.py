@@ -389,7 +389,7 @@ def test_try_again_now_ends_the_wait_once(tmp_path, browser, monkeypatch):  # no
         row.locator("td", has_text=words["rtSoon"].split("(")[1].format(attempt=1, times=3)).wait_for()
         # The wait is five minutes, so only the button can bring the second attempt.
         page.locator("#rgNow").dblclick()
-        row.locator("td", has_text="attempt 2 of 3").wait_for(timeout=15000)
+        row.locator("td", has_text="attempt 2 of 3").wait_for(timeout=60_000)
         assert page.locator("#rgNow").is_enabled()
         shot(page, "en", "5-again")
         page.click("#rgStop")

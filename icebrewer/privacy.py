@@ -96,6 +96,23 @@ def basic_header(value):
     return set()
 
 
+def connection_secrets(value):
+    """The secret parts of a connection of the kind api: the whole value, and of
+    an address each path segment and query value of 8 characters or more and
+    the password. A service repeats any of these in its errors."""
+    found = {value}
+    if "://" in value:
+        found |= address_secrets(value)
+        with suppress(ValueError):
+            url = urlsplit(value)
+            parts = [*url.path.split("/"), *url.fragment.split("/")]
+            parts += [pair.partition("=")[2] for pair in url.query.split("&")]
+            for part in parts:
+                if len(part) >= 8:
+                    found.update((part, unquote(part)))
+    return {part for part in found if part}
+
+
 def with_secret_part(value):
     # OAuth servers can echo the full credential or just client_secret.
     return {value, value.partition(":")[2] or value}
@@ -121,6 +138,8 @@ def environment_secrets():
                 yield value
             yield from address_secrets(value)
             yield from basic_header(value)
+            if value.lstrip().lower().startswith(("http:", "https:", "ws:", "wss:")):
+                yield from connection_secrets(value)
         elif key.endswith("_CREDENTIAL"):
             yield from with_secret_part(value)
         elif key.endswith(ENVIRONMENT):

@@ -10,12 +10,12 @@ import { addLabel, BAND_NAMES } from "./Overview.tsx";
 import { Station } from "./Station.tsx";
 import type { View } from "./view.ts";
 
-const SOURCES = ["file", "db"], TRANSFORMS = ["cols", "filt", "join", "agg", "dd", "union", "chk", "sql", "py"];
+const SOURCES = ["file", "db", "collect"], TRANSFORMS = ["cols", "filt", "join", "agg", "dd", "union", "chk", "sql", "py"];
 
 /** The steps which give up their place where the flow is narrow, the first
  * first. Each stays behind its band's three dots. What people look for, SQL and
  * Python among it, stays as long as it can, and a table is always to be seen. */
-const LEAVE = ["dd", "union", "chk", "db", "file", "py", "sql", "agg", "join", "filt", "cols"];
+const LEAVE = ["dd", "union", "chk", "db", "file", "collect", "py", "sql", "agg", "join", "filt", "cols"];
 
 /** Fit the bar into the flow: closer together first, then fewer buttons. */
 function fit(bar: HTMLElement) {

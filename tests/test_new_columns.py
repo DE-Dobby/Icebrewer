@@ -619,7 +619,7 @@ def test_history_and_json(tmp_path):
     "lang,said",
     [
         ("en", "New column coupon (Text); 2 earlier rows are empty"),
-        ("ko", "새 열을 추가해요: coupon(글자); 전에 담은 2행은 비어 있어요"),
+        ("ko", "새 열을 추가해요: coupon(글자); 전에 적재한 2행은 비어 있어요"),
     ],
 )
 def test_words(tmp_path, lang, said):

@@ -74,12 +74,15 @@ def read(project):
     found = found if isinstance(found, dict) else {}
     approved = found.get("approved")
     earlier = found.get("earlier")
+    connections = found.get("connections")
     interpreter = found.get("interpreter")
     return dict(
         enabled=found.get("enabled") is True,
         interpreter=interpreter if interpreter in INTERPRETERS else INTERPRETERS[0],
         approved=approved if isinstance(approved, dict) else {},
         earlier=earlier if isinstance(earlier, dict) else {},
+        # The connections whose value each code file may receive.
+        connections=connections if isinstance(connections, dict) else {},
     )
 
 
@@ -130,18 +133,33 @@ def _changing(project):
         ) from exc
 
 
-def enable(project, files):
+def enable(project, files, connections=None):
     """Allow the code files as they were shown: ``files`` maps a name inside the
     project to the digest of what the owner saw."""
     with _changing(project) as entry:
         entry["enabled"] = True
         for name, digest in files.items():
             _allow(entry, name, digest)
+        for name, wanted in (connections or {}).items():
+            held = set(entry["connections"].get(name, ()))
+            entry["connections"][name] = sorted(held | set(wanted))
+
+
+def unasked(project, asked):
+    """Of ``asked``, ``{code file: connection names}``, what was not allowed."""
+    if trusted(project):
+        return {}
+    held = read(project)["connections"]
+    found = {
+        name: sorted(set(wanted) - set(held.get(name, ())))
+        for name, wanted in asked.items()
+    }
+    return {name: new for name, new in found.items() if new}
 
 
 def disable(project):
     with _changing(project) as entry:
-        entry.update(enabled=False, approved={}, earlier={})
+        entry.update(enabled=False, approved={}, earlier={}, connections={})
 
 
 def choose(project, interpreter):

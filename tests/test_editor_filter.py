@@ -124,6 +124,9 @@ def test_new_filter_from_keyboard_to_saved_yaml(tmp_path, browser, lang):  # noq
         page.click('[data-f="match:all"]')
         counted(page, lang, 2, 5)
 
+        # A step which no table uses holds back the save until it is connected.
+        page.click("#ins [data-place]")
+        page.locator("#notConnected").wait_for(state="detached")
         page.click("#save")
         page.locator("#save:disabled").wait_for()
         page.locator("#ins:not([inert])").wait_for()

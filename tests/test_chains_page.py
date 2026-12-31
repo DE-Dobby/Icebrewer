@@ -246,7 +246,7 @@ def test_a_lost_answer_is_followed(tmp_path, browser):  # noqa: F811
         assert tables(tmp_path) == FULL
 
 
-def test_a_refused_resume_says_why(tmp_path, browser):  # noqa: F811
+def test_nothing_left_to_resume_says_what_to_do_instead(tmp_path, browser):  # noqa: F811
     night(tmp_path)
     with pytest.raises(ValueError):
         jobs.run(tmp_path, "orders")  # Fails again, by hand.
@@ -254,10 +254,11 @@ def test_a_refused_resume_says_why(tmp_path, browser):  # noqa: F811
     t = i18n.strings("ko")
     with editor(tmp_path, browser, "ko") as page, watched(page):
         open_run(page, "orders", -2)
-        page.locator("#resumeNight").click()
-        said = page.locator("#error, .notice[role=alert]").filter(has_text=t["cannotResume"])
+        said = page.locator("#leftOut")
         said.wait_for()
-        assert f"{t['cannotResume']} {t['resumeNewer']}" in said.inner_text()
+        assert t["allLeftRunAfter"].format(job="주문 가져오기") in said.inner_text()
+        assert t["nightNothingLeft"] in said.inner_text()
+        assert page.locator("#resumeNight").count() == 0
         assert table(tmp_path, "orders") is None and table(tmp_path, "sales") is None
 
 

@@ -98,11 +98,15 @@ def chain_of(root, target, only=False):
     ]
 
 
-def span(chain, first, last, now=None):
+def span(chain, first, last, now=None, root=None):
     """The days asked for, or why this range may not run."""
     rule = chain[0][2]["run_date"]
     jobs.require(rule, "This job uses no run date, so it cannot be run over several days")
-    for _, _, doc in chain:
+    for _, path, doc in chain:
+        if root and any(s["type"] == "collect" for s in doc["steps"].values()):
+            from . import collect
+
+            collect.refuse_range(doc["steps"], Path(path).parent, root)
         # It reads what changed since the last run, whichever day is asked for.
         if found := incremental.sources(doc["steps"]):
             raise ValueError(
@@ -201,7 +205,7 @@ def lock(root, name):
 def plan(root, target, first, last, *, again=False, only=False):
     """What a range would do now, as [{date, status}] with skipped and waiting."""
     chain = chain_of(root, target, only)
-    days = span(chain, first, last)
+    days = span(chain, first, last, root=root)
     done = set() if again else done_days(root, chain)
     return [dict(date=day, status="skipped" if day in done else "waiting") for day in days]
 
@@ -244,7 +248,7 @@ def run(
     every run.
     """
     chain = chain_of(root, target, only)
-    span(chain, first, last)
+    span(chain, first, last, root=root)
     name = chain[0][0]
     with lock(root, name), turns.span():
         days = plan(root, target, first, last, again=again, only=only)
@@ -263,7 +267,7 @@ def run(
                 break
             try:
                 # The files may have changed while earlier days ran.
-                span(chain_of(root, target, only), first, last)
+                span(chain_of(root, target, only), first, last, root=root)
                 if _revision(root, target) != revision:
                     raise ValueError(
                         "The job changed while the range was running. Run the range again"

@@ -120,7 +120,9 @@ export function createView() {
     fitBox() {
       const el = view.elements;
       if (!el || !view.spots.length || !el.vw.clientWidth) return;
-      return fitBox(view.spots, el.vw.clientWidth, el.vw.clientHeight);
+      // The whole box, with what scroll bars take of it: a zoom which follows the
+      // bars calls them up and away again, and the canvas never stands still.
+      return fitBox(view.spots, el.vw.offsetWidth, el.vw.offsetHeight);
     },
     fit() {
       view.autoFit = true;

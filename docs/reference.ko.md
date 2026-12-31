@@ -40,7 +40,7 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
 명령 앞에 `icebrewer`를 붙여요. 대괄호는 선택 인수예요.
 `icebrewer --version`은 버전을, 명령 뒤의 `--help`는 도움말을 보여 줘요.
 `--root DIR`로 프로젝트 폴더를 정하고(기본값은 현재 폴더), `--lang en`이나 `--lang ko`로
-언어를 정하고, 데이터를 돌려주는 명령에는 `--json`을 써요. `run --json`에는 건수만 담고 샘플 행과 예시 값은 담지 않아서 로그에 남겨도 돼요. 다만 오류 문장에는 값이 나올 수 있어요. `verify --json`에는 샘플 행이 있어요. UI는 로컬 HTTP 서버를 띄워요.
+언어를 정하고, 데이터를 돌려주는 명령에는 `--json`을 써요. `run --json`, `logs --json`, `list --json`에는 건수만 담고 샘플 행, 예시 값, 겹친 키, Python 코드가 출력한 내용은 담지 않아서 로그에 남겨도 돼요. 다만 오류 문장에는 값이 나올 수 있어요. `verify --json`에는 샘플 행이 있어요. UI는 로컬 HTTP 서버를 띄워요.
 
 `list`, `logs`, `history`, `export`, `delete`, `rollback`과 `connections test`,
 `remove`는 프로젝트가 없는 폴더에서는 오류로 끝나고, 아무것도 만들지 않아요.
@@ -59,15 +59,16 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
 | `init [--elt] [DIRECTORY]` | 가게 매출 예제를 만들어요. |
 | `lineage TARGET [COLUMN]` | 실행하지 않고 열의 출처를 추적해요. |
 | `notify test NAME` | 테스트 알림을 보내요. |
-| `run [--memory MEMORY] [TARGET] [--all] [--stop-on-failure] [--date DATE] [--transform-only] [--resume] [--from-start] [--parallel PARALLEL] [--run-id RUN_ID] [--only] [--retry RETRY] [--from FIRST] [--to LAST] [--again] [--wait WAIT] [--skip-if-waiting]` | 파일이나 등록한 작업을 실행해요. |
+| `run [--memory MEMORY] [TARGET] [--all] [--stop-on-failure] [--date DATE] [--transform-only] [--resume] [--accept] [--from-start] [--same-source] [--new-tables {from-start,from-now}] [--was WAS] [--shown SHOWN] [--parallel PARALLEL] [--run-id RUN_ID] [--at AT] [--only] [--retry RETRY] [--from FIRST] [--to LAST] [--again] [--wait WAIT] [--skip-if-waiting]` | 파일이나 등록한 작업을 실행해요. |
 | `verify [--memory MEMORY] TARGET [--date DATE] [--against AGAINST] [--key KEY] [--tolerance TOLERANCE] [--sample SAMPLE]` | 적재하지 않고 작업이나 파일을 미리 확인해요. |
 | `search TABLE QUERY [--limit LIMIT] [--snapshot SNAPSHOT]` | Iceberg 벡터 테이블을 검색해요. |
+| `ask TABLE QUESTION [--limit LIMIT]` | 벡터 테이블에서 질문에 답하고 출처를 보여 줘요. |
 | `eval TABLE QUESTIONS [--top TOP] [--snapshot SNAPSHOT] [--against AGAINST]` | 검색이 맞는 문서를 찾는지 재요. |
 | `reembed [--memory MEMORY] TABLE [--model {accurate,fast}] [--yes]` | 테이블의 벡터를 다른 모델로 다시 만들어요. `--yes`가 없으면 조각 수만 알려 줘요. |
 | `mcp TABLES` | AI 도구에 표준 입출력으로 문서 검색을 제공해요. |
 | `connections {list,add,test,remove} [NAME] [--stdin] [--yes]` | 연결을 조회, 추가, 테스트, 삭제해요. |
 | `test-connection NAME` | 이름을 지정한 데이터베이스 연결을 확인해요. |
-| `ui [--memory MEMORY] [FILE] [--publish-port PUBLISH_PORT] [--port PORT]` | 작업 목록을 열거나 YAML 파일을 편집해요. |
+| `ui [--memory MEMORY] [FILE] [--publish-port PUBLISH_PORT] [--url URL] [--host HOST] [--no-sign-in] [--auth-config AUTH_CONFIG] [--trusted-proxy TRUSTED_PROXY] [--insecure-http] [--port PORT]` | 작업 목록을 열거나 YAML 파일을 편집해요. |
 | `memory [CHOICE] [--jobs JOBS]` | 모든 작업이 함께 쓸 메모리를 보거나 골라요. |
 | `python [{status,on,off}] [--interpreter {icebrewer,venv}]` | 이 프로젝트의 Python 코드를 이 컴퓨터에서 실행할지 보거나 정해요. |
 | `apply [--memory MEMORY] FILE [--name NAME] [--date DATE]` | YAML 파일을 등록하거나 적용한 버전을 갱신해요. |
@@ -76,13 +77,22 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
 | `delete JOB` | 테이블은 남기고 작업 등록을 해제해요. |
 | `history TABLE` | 게시한 스냅샷을 보여 줘요. |
 | `export [--memory MEMORY] TABLE FILE [--snapshot SNAPSHOT] [--overwrite] [--excel]` | 테이블 스냅샷을 파일로 내보내요. |
-| `rollback TABLE SNAPSHOT` | 게시한 스냅샷으로 되돌려요. |
+| `rollback TABLE SNAPSHOT [--dry-run] [--yes]` | 선택한 스냅샷으로 되돌려요. |
+| `position TARGET` | 수집 단계마다 어디까지 읽었는지 보여 줘요. |
 | `maintain [TABLE] [--all] [--yes] [--expire] [--compact] [--orphans] [--keep-days KEEP_DAYS] [--keep KEEP]` | 테이블 정리를 미리 보거나 해요: 오래된 스냅샷, 작은 파일, 쓰이지 않는 파일. |
 | `changes {status,list,show,compare,restore,record,mode,remote,check,send,receive} VALUES [--title TITLE] [--yes] [--choose CHOOSE]` | 작업의 변경 기록을 보고, 비교하고, 되돌리고, Git으로 나눠요. |
+| `schedule [{status,on,off,pause,resume,runs-on,run,tick}] [NAME] [--env-file ENV_FILE] [--print] [--one ONE] [--every]` | 이 컴퓨터에서 작업을 예약 실행해요. |
+| `airflow [--job JOB] [--worker-root WORKER_ROOT] [--executable EXECUTABLE] [--queue QUEUE]` | 작업의 Airflow DAG 파일을 출력해요. |
+| `users {list,reset-password,sign-out}` | 계정 목록, 비밀번호 새로 정하기, 로그아웃시키기. |
+| `auth {show,password,off}` | 로그인 방식을 보거나 바꿔요. |
+| `audit list` | 누가 무엇을 했는지 기록을 읽어요. |
+
+`users`, `auth`, `audit list`의 옵션은 [로그인](sign-in.ko.md)에 있어요.
 
 - [연결](connections.ko.md)은 `list`를 뺀 모든 동작에 이름이 필요해요. 비밀 값은
   `add NAME --stdin`으로 넣고, 자동화에서 삭제할 때는 `remove NAME --yes`로 확인해요.
 - 컨테이너에서는 `ui --publish-port PORT`를 쓰기 전에 [편집기 공개](docker.ko.md)를 보세요. 기본 수신 주소는 loopback뿐이에요.
+- `users`, `auth`, `audit`은 비밀번호를 묻지 않고 `--root` 프로젝트의 계정을 다뤄요. [서버에서 쓰는 명령](sign-in.ko.md#서버에서-쓰는-명령)을 보세요.
 - [테이블 내보내기](export.ko.md)는 로컬 `.parquet`, `.csv`, `.csv.gz`, `.jsonl` 파일을 만들어요.
   이전 버전은 `history`의 스냅샷 ID로 내보내요. `--overwrite`는 있는 파일을 바꾸고
   `--excel`은 CSV에 UTF-8 BOM을 붙여요.
@@ -121,6 +131,17 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
   제한해요. `--against`에는 기준 파일이나 등록한 ID를 적어요. `--key`는 쉼표로 구분한
   이름을 받아요. `--tolerance`는 [비교](guide.ko.md#적재-전-변경-사항-비교)의 float 절대 허용
   오차예요.
+- `run --from-start`는 처음부터 다시 읽고, `--same-source`는 수집 대상이 바뀐 것을 한 번
+  받아들여요. `--at`은 `2026-12-29T03:00:00+00:00`처럼 실행이 적재할 날짜를 정하는
+  시각이에요. [수집](collect.ko.md#처음부터-다시-읽기)을 보세요.
+- `run JOB --accept`는 보류한 실행의 데이터를 보류한 그대로 한 번 적재해요.
+  실행을 언제 보류할지는 작업의 `hold:`로 정해요. [가이드](guide.ko.md#보류한-실행)를 보세요.
+- `rollback`: 마지막으로 함께 저장한 테이블도 같이 되돌려요(지금 작업 파일 내용과 상관없어요). 그 뒤로 이 테이블 없이 저장한 테이블은 그대로 두고, 그중 하나가 추가되기 전 시점은 거절해요. 무엇이 빠지고 남는지, 다른 작업의 어떤 적재가 빠지는지 먼저 알려 주고 터미널에서는 물어봐요. `--dry-run`은 바꾸지 않고, `--yes`는 묻지 않아요.
+- `position`은 파일이나 등록한 작업을 받아요.
+- `schedule`은 예약을 보여 줘요. `pause`와 `resume`은 작업, `all` 항목을 뜻하는 `all`, 모든 항목인 `--every`를
+  받아요. `on`은
+  `--env-file`과 `--print`, `tick`은 `--one`을 받아요. [예약 실행](schedule.ko.md)을 보세요.
+- `airflow`는 DAG 파일을 출력해요. [Airflow](airflow.ko.md)를 보세요.
 - 설정과 선택 의존성은 [데이터베이스 원본](database.ko.md), [알림](notify.ko.md),
   [벡터 검색](vectors.ko.md)을 보세요.
 
@@ -128,11 +149,11 @@ GiB 정수 부분, 4 중 가장 작은 값이며 최소 1이에요. 모든 단�
 
 [Python 단계](python.ko.md): `python: code/x.py`, `from`, `settings`, `time_limit`, `icebrewer python [status|on|off]`.
 
-- 구역 `collect`, `transform`, `serve`, `version`, `name`, `after`, `notify`, `run_date`, `retry`.
+- 구역 `collect`, `transform`, `serve`, `version`, `name`, `after`, `notify`, `run_date`, `retry`, `hold`.
 - CSV 옵션 `delimiter`, `encoding`, `header`, `types`.
 - `header`에는 `true`, `false` 또는 [열 이름 목록](formats.ko.md#머리글-위에-제목이-있는-파일)을 써요.
-- 변환 `dedupe`, `embed`, `filter`, `group_by`, `join`, `split`, `sql`, `union`.
-- 적재 방식 `append`, `create`, `overwrite`, `upsert`, `replace_date`.
+- 변환 `dedupe`, `embed`, `filter`, `group_by`, `join`, `python`, `split`, `sql`, `union`.
+- 적재 방식 `append`, `create`, `overwrite`, `upsert`, `replace_date`, `replace_from`.
 - 검사 `unique`, `min_rows`, `not_null`, `values`, `range`, `exists_in`, `search`.
 - `search: {questions: questions.csv, top: 3, min: 3}`는 질문 목록 중 `min`개 이상이
   `top`위 안에서 맞는 문서를 찾지 못하면 적재를 멈춰요. [검색 재기](vectors.ko.md#검색-재기)를
@@ -164,6 +185,25 @@ serve:
 [보안 안내](../SECURITY.md)를 보세요.
 
 ### Collect
+
+`python`이 있는 단계는 `collect` 함수에서 행을 받아요. [Python으로 수집하기](collect.ko.md)를
+보세요. 키는 `python`(프로젝트 안의 `.py` 파일), `tables`(돌려주는 테이블 이름. 그러면
+`from: step.table`), `connections`(받을 비밀값의 이름), `settings`(나머지 매개변수의 값),
+`time_limit`(초, 1~86400, 안 적으면 600), `title`이에요.
+
+```yaml
+collect:
+  chain:
+    python: code/bitcoin.py
+    tables: [blocks, txs]
+    connections: [bitcoin_node]
+    settings: {per_run: 10}
+serve:
+  btc.blocks: {from: chain.blocks, mode: replace_from, column: height}
+  btc.txs: {from: chain.txs, mode: replace_from, column: height}
+```
+
+비밀값은 `ICEBREWER_CONNECTION_<NAME>`에서, 없으면 종류가 `api`인 저장한 연결에서 와요.
 
 YAML 파일 기준의 상대 경로를 적거나, `path`, CSV 옵션, 선택 항목
 [`only_new`](only-new.ko.md)를 담은 매핑을 적어요. [형식](formats.ko.md)을 보세요.
@@ -258,6 +298,11 @@ DataFusion은 `date_trunc`를 1677년부터 2262년까지만 다루는 나노초
 `check` 아래에 적어요. 준비한 결과가 통과해야 게시해요. 어느 행에도 값이 없는 열은 어떤
 타입으로 들어오든 테이블 열의 타입을 따라요. `required`와 키 검사는 그대로 해요. 새
 테이블은 그 타입을 알 수 없으니 `types`나 `columns`를 지정하거나 그 열을 빼 주세요.
+
+`replace_from`은 Python 수집 단계 뒤에서만 써요. `column`(정수, 날짜, 시각 열)을 받아
+`ReplaceFrom` 값부터의 행을 지워요. `max_back`은 가장 새 값보다 너무 아래인 값을
+거절해요. 정수이거나 `7d`, `12h` 같은 시간이고, 안 적으면 1000 또는 `7d`예요.
+[체인이 바뀔 때](collect.ko.md#체인이-바뀔-때)를 보세요.
 
 ### 새 열
 
@@ -400,6 +445,22 @@ serve:
 `replace_date`는 그날의 행을 한 번의 커밋으로 교체해요. 들어온 행이 없거나, 다른 날짜나
 날짜가 없는 행이 있거나, 열이 없거나 날짜·시각 타입이 아니면 거절해요.
 [사용 안내](guide.ko.md#기준일자)를 참고하세요.
+
+## 예약 파일
+
+`icebrewer-schedule.yaml`은 작업 파일 옆에 둬요. [예약 실행](schedule.ko.md)을 보세요.
+
+- `timezone`: IANA 이름. `every`가 아닌 시각에는 필요해요.
+- `all`: 등록한 모든 작업의 시각.
+- `jobs`: 작업 이름마다 시각.
+- `maintain`: 테이블 정리의 시각. `keep_days`(1 이상, 안 적으면 30)를 더할 수 있어요.
+- `runs_on`: [Airflow](airflow.ko.md)가 실행하면 `airflow`. 이 컴퓨터가 실행하면
+  적지 않아요.
+- 시각은 `every`(`1m`~`24h`), `daily`(`"HH:MM"`), `weekdays`(`"HH:MM"`), `cron`(다섯 칸)
+  중 정확히 하나예요.
+
+컴퓨터가 따로 두는 것은 파일 밖에 있어요. 스위치는 `~/.config/icebrewer/schedule.json`,
+상태와 로그는 `.icebrewer/`에 있어요.
 
 ## 로컬 SQL과 프로젝트 경로
 

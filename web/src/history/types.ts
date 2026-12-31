@@ -65,7 +65,13 @@ export interface Item {
   changed: Changed[];
   job_settings: Setting[];
 }
-export interface Listing { records: Item[]; total: number; unrecorded: boolean }
+export interface Listing {
+  records: Item[];
+  total: number;
+  unrecorded: boolean;
+  /** Where a list from a linked record starts. */
+  start?: number;
+}
 export interface Version {
   record: string;
   path: string;

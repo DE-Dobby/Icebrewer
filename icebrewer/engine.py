@@ -18,20 +18,24 @@ from .arrow_values import readable
 from . import (
     care_lock,
     chosen,
+    collect,
     database,
     files,
     formats,
+    hold as holding,
     incremental,
     integrity,
     memory,
     new_columns,
     raw,
+    replace_from,
     resume,
     retry as retries,
     run_date,
     snapshots,
     storage,
     table_step,
+    together,
     turns,
     unread,
     vector_store,
@@ -50,14 +54,21 @@ def order(steps):
     graph = {}
     targets = set()
     for key, s in steps.items():
-        if not isinstance(key, str) or not re.fullmatch("[a-z_][a-z_0-9]*", key):
+        if not isinstance(key, str) or not (
+            re.fullmatch("[a-z_][a-z_0-9]*", key)
+            # A table of a collect step is named after it.
+            or isinstance(s, dict)
+            and s.get("type") == "collect"
+            and key == f"{s.get('collect')}.{s.get('output')}"
+        ):
             raise ValueError(f"Invalid step id: {key}")
         if not isinstance(s, dict) or not isinstance(s.get("type"), str):
             raise ValueError(f"{key}: expected a step mapping with a type")
     for key, s in steps.items():
         deps = s.get("inputs", [])
         kind = s["type"]
-        count = {"database": 0, "file": 0, "iceberg": 0, "join": 2}.get(kind, 1)
+        count = {"database": 0, "file": 0, "iceberg": 0, "collect": 0, "join": 2}
+        count = count.get(kind, 1)
         if kind == "union":
             if not isinstance(deps, list) or len(deps) < 2:
                 raise ValueError(f"{key}: Union requires at least two inputs")
@@ -87,6 +98,7 @@ def order(steps):
     try:
         ordered = list(TopologicalSorter(graph).static_order())
         files.validate(steps)
+        collect.check_graph(steps)
         incremental.check(steps)
         return ordered
     except CycleError as e:
@@ -140,6 +152,8 @@ def left_out(steps, k):
 
 
 def verify(s, data, validate, refs=None):
+    if s.get("warn_only"):
+        return  # Its table says what was broken, and is loaded all the same.
     # The search rule reads the table as it is loaded, so its step runs it.
     if "search" in s:
         s = {k: v for k, v in s.items() if k != "search"}
@@ -225,10 +239,194 @@ def execute(doc, *args, **kwargs):
         raise ValueError("Expected a pipeline with steps")
     with run_date.ensure(doc.get("run_date")) as day, _writing(doc, *args, **kwargs):
         run_date.require_rule(doc["steps"])
-        result = _execute(doc, *args, **kwargs)
+        result = _rounds(doc, *args, **kwargs)
     if day:
         result["run_date"] = day.date.isoformat()
     return result
+
+
+def _rounds(doc, root=None, run_id=None, validate=False, results=None, **kwargs):
+    """One run, and where a collect step says that there is more, further rounds
+    of it and of what comes of it, within a fixed bound. Each round is a commit
+    of its own, with its checks."""
+    if results is None:
+        results = {}
+    started = time.monotonic()
+    try:
+        result = _execute(doc, root, run_id, validate, results, **kwargs)
+    finally:
+        # Also where a check ended the run: the history says which round.
+        if any(v.get("rounds") for v in results.values()):
+            collect.end_rounds(doc["steps"], results, results)
+    found = result.pop("collect", None)
+    if found is None:
+        return result
+    run_id = result["run_id"]
+    rounds = 1
+    more = {title for title, info in found.items() if info["more"]}
+    moved = {title for title, info in found.items() if info["moved"]}
+    later = dict(
+        kwargs,
+        journal=None,
+        retry=False,
+        progress=None,
+        from_start=False,
+        new_tables=None,
+        was=None,
+        shown=None,
+        gate=None,
+    )
+    gate = kwargs.get("gate")
+    while (
+        more & moved
+        and not (gate and gate.replay)
+        and rounds < collect.ROUNDS
+        and time.monotonic() - started < collect.CATCH_UP
+        and not _others_wait()
+    ):
+        from .jobs import check_stop
+
+        # Every table of the last round is written, and more are to be.
+        turns.more()
+        turns.heed()
+        check_stop()
+        steps = _since(collect.part(doc["steps"], more & moved), results)
+        said = {}
+        if progress := kwargs.get("progress"):
+            # The later round reports nothing of its own while it runs.
+            for keys in collect.nodes(steps).values():
+                last = results[next(iter(keys))]["rounds"][-1]["round"]
+                collect.begin_round(results, keys, last + 1)
+                for k in keys:
+                    progress(k, doc["steps"], list(results))
+        try:
+            after = _execute(
+                dict(doc, steps=steps), root, run_id, validate, said, **later
+            )
+        finally:
+            _joined_rounds(results, said)
+            collect.end_rounds(steps, results, said)
+            _summed(results, said)
+        rounds += 1
+        found = after.pop("collect")
+        more = (more - found.keys()) | {t for t, i in found.items() if i["more"]}
+        moved = {t for t, i in found.items() if i["moved"]}
+    if rounds > 1:
+        for k, value in results.items():
+            if "lineage" in value:
+                value["lineage"] = integrity.lineage(doc["steps"], results, k)
+    result.update(
+        rounds=rounds,
+        more=bool(more),
+        nothing_new=all(
+            value.get("outcome") in ("nothing_new", "already_loaded", "unchanged")
+            for k, value in results.items()
+            if doc["steps"][k]["type"] == "load"
+        ),
+        steps=results,
+    )
+    return result
+
+
+def _others_wait():
+    """Whether another job stands in the line, which a long catch-up would hold."""
+    if turns.active.get() is None:
+        return False
+    with turns.book() as entries:
+        return bool(turns.waiting(entries))
+
+
+def _since(steps, results):
+    """Tell each replace_from load of a further round the highest value which
+    its table had before the run."""
+    for k, step in steps.items():
+        highest = results.get(k, {}).get("replaced", {}).get("highest_before")
+        if step.get("mode") == "replace_from" and highest is not None:
+            steps[k] = dict(step, _highest_before=highest)
+    return steps
+
+
+def _joined_rounds(results, said):
+    """The rounds of a step so far, those of this round included."""
+    for k, value in said.items():
+        new = value.get("rounds")
+        if new is None:
+            continue
+        numbers = {entry["round"] for entry in new}
+        before = [
+            entry
+            for entry in results.get(k, {}).get("rounds", ())
+            if entry["round"] not in numbers
+        ]
+        results.setdefault(k, {})["rounds"] = value["rounds"] = [*before, *new]
+
+
+def _summed(results, said):
+    """Add what a further round did to what the run says of each step."""
+    # Whether this round saved rows: else its counts are of rows which are not there.
+    wrote = any("table" in v and v.get("committed") is not None for v in said.values())
+    for k, value in said.items():
+        before = results.get(k, {})
+        # A round which a Stop ended before this step was done.
+        if value.get("status") in ("waiting", "running") and before.get("status") == "done":
+            value["status"] = "done"
+        if before and (not wrote or value.get("committed") is None and before.get("committed") is not None):
+            # A round which was stopped or failed saved nothing: what it did
+            # before it ended is in no total. The status and error stay.
+            if value.get("outcome") != "nothing_new":
+                for field in SAVED:
+                    if field in before:
+                        value[field] = before[field]
+                    else:
+                        value.pop(field, None)
+                if "table" in before:
+                    value["table"] = before["table"]
+                results[k] = value
+            continue
+        if "account" in before:
+            value["account"] = _added(before["account"], value.get("account", {}))
+        # Each round tells the rows it wrote. committed is what the table holds.
+        for field in ("added", "updated", "deleted", "rows"):
+            if value.get(field) is not None or before.get(field) is not None:
+                value[field] = (before.get(field) or 0) + (value.get(field) or 0)
+        old, new = before.get("replaced"), value.get("replaced")
+        if old and new:
+            total = value["replaced"] = replace_from.joined(old, new)
+            # The load says what the run did to the table, as the account does.
+            for field in ("rows", "added"):
+                if value.get(field) is not None:
+                    value[field] = total["added"]
+            if value.get("deleted") is not None:
+                value["deleted"] = total["removed"]
+        elif old:
+            value["replaced"] = old
+        results[k] = value
+
+
+# What a record says of the rows which were saved.
+SAVED = (
+    "rows", "committed", "added", "updated", "deleted", "replaced",
+    "table_rows", "account", "lineage", "snapshot",
+)
+
+
+def _added(before, after):
+    """The counts of two rounds of a load as one."""
+    total = dict(before, **after)
+    for name, count in before.items():
+        if isinstance(count, int) and isinstance(after.get(name), int):
+            total[name] = count + after[name]
+        elif name == "inputs":
+            found = after.get(name, {})
+            total[name] = {k: n + found.get(k, 0) for k, n in count.items()}
+    return total
+
+
+def _named(name, exc):
+    """The error with the step which it comes from, named once: what a collect
+    step refuses names itself already."""
+    said = str(exc)
+    return said if said.startswith(f"{name}: ") else f"{name}: {said}"
 
 
 def _writing(doc, root=None, run_id=None, validate=False, results=None, **kwargs):
@@ -268,8 +466,25 @@ def _execute(
     on_repeat=None,
     job=None,
     from_start=False,
+    same_source=False,
+    new_tables=None,
+    was=None,
+    shown=None,
+    date_guard=None,
+    gate=None,
 ):
-    if from_start and not incremental.sources(doc["steps"]):
+    collecting = collect.nodes(
+        {k: s for k, s in doc["steps"].items() if isinstance(s, dict) and "type" in s}
+    )
+    if collecting:
+        # Whether a function takes the position, which decides what may follow it.
+        home = catalog_root or root or Path.cwd()
+        collect.annotate(doc["steps"], root or Path.cwd(), home)
+        collect.check_modes(doc["steps"], root or Path.cwd(), home)
+    if from_start and not (
+        incremental.sources(doc["steps"])
+        or any(s.get("position") for s in doc["steps"].values() if s.get("type") == "collect")
+    ):
         raise ValueError("--from-start needs a source with incremental. Run without it")
     # A step which is none is refused below, with its own words.
     coded = [
@@ -282,6 +497,10 @@ def _execute(
 
         # Before any source is read or table touched.
         python_step.allow_steps(coded, root, catalog_root or root or Path.cwd())
+    if not validate and collecting:
+        collect.allow(
+            doc["steps"], root or Path.cwd(), catalog_root or root or Path.cwd()
+        )
     if run_id is not None and (not isinstance(run_id, str) or not run_id.strip()):
         raise ValueError("Expected a nonempty run id")
     from .source_schema import observe
@@ -311,6 +530,13 @@ def _execute(
     made = {}  # By Embed step, the model and the hashes of its texts.
     published = set()
     data = {}
+    staged = {}  # By target, the commit which waits for its group.
+    later = {}  # By target, the commit which waits until no table is held.
+    replay = gate and not validate and gate.replay
+    if replay:
+        holding.refuse(cat, replay, run_id)
+    # A run which may be held commits nothing before all its tables are known.
+    deferring = bool(gate and not validate and gate.armed())
     unlisted = {}  # By file step, the columns which its header setting lacks.
     sources = {}
     refs = integrity.References(cat, steps, sources)
@@ -321,6 +547,13 @@ def _execute(
     hints = files.reading_hints(steps, cat)
     if journal and retry:
         steps = journal.remaining
+        if collecting:
+            # A collect step goes on from the position its tables hold, also where
+            # an earlier attempt loaded them.
+            again = collect.part(doc["steps"], set(collecting))
+            for k in again:
+                results.get(k, {}).pop("outcome", None)
+            steps = {**steps, **again}
         keys = order(steps) if steps else []
     steps = new_columns.mark(doc["steps"], steps)
     memory.call_steps(
@@ -368,6 +601,7 @@ def _execute(
                 key, resume.fingerprint(root, original[key], inventory.hashes)
             )
     # Before any source is read, since a table may refuse what is to come.
+    incremental.check_followers(cat, steps)
     steps = incremental.bind(cat, steps, from_start=from_start, lenient=validate)
     if not validate:
         steps = {k: dict(s) for k, s in steps.items()}
@@ -392,7 +626,7 @@ def _execute(
             value.update(status="failed")
     keys = order(steps) if steps else []
 
-    def shown(sample):
+    def sampled(sample):
         # Python datetime cannot represent sub-microsecond values.
         for i, f in enumerate(sample.schema):
             if pa.types.is_timestamp(f.type) and f.type.unit == "ns":
@@ -405,7 +639,7 @@ def _execute(
         results.setdefault(k, {}).update(
             rows=len(value),
             columns=value.num_columns,
-            preview=shown(value.slice(0, 10)),
+            preview=sampled(value.slice(0, 10)),
         )
 
     execution_order = keys
@@ -443,7 +677,7 @@ def _execute(
         # Saving a job runs no code of the project: a Python step is read as
         # text, and it and what comes of it stay unchecked.
         if validate and (
-            s["type"] == "python"
+            s["type"] in ("python", "collect")
             or any(results[d].get("status") == "unchecked" for d in deps)
         ):
             if s["type"] == "python":
@@ -458,7 +692,12 @@ def _execute(
             update(k)
             return
         started = time.monotonic()
-        out.update(status="running", started=datetime.now(timezone.utc).isoformat())
+        out["status"] = "running"
+        if s["type"] == "collect" and "started" in out:
+            # It started when its rows were asked for, long before this.
+            started -= gathered.seconds.get(k, 0)
+        else:
+            out["started"] = datetime.now(timezone.utc).isoformat()
         update(k)
         entry = journal.replay.get(k, {}) if journal else {}
         fields = []
@@ -494,12 +733,15 @@ def _execute(
                             cat, s, results.setdefault(k, {}), k, root
                         )
                     else:
+                        # A copy which a held run saved is not taken again:
+                        # the source may have been repaired since.
+                        again = journal and journal.state.get("again")
                         value = raw.collect(
                             k,
                             s,
                             cat,
                             root,
-                            run_id,
+                            f"{run_id}~{again}" if run_id and again else run_id,
                             results.setdefault(k, {}),
                             read_file,
                             journal=journal,
@@ -529,6 +771,12 @@ def _execute(
                                 uuid=str(saved.metadata.table_uuid),
                                 schema=snapshots.schema(saved, sources[k]).schema_id,
                             )
+                case "collect":
+                    if error := s.get("_error"):
+                        raise error
+                    value = s["_rows"]
+                    if s["_printed"]:
+                        stats["_output"] = s["_printed"]
                 case "embed":
                     from .vectors import MODELS
 
@@ -549,11 +797,18 @@ def _execute(
                     if journal and "checksum" not in entry and stats.get("embedded"):
                         journal.keep(k, value)
                 case "database":
-                    if plan := s.get("_incremental"):
+                    plan = s.get("_incremental")
+                    if plan:
                         plan.ready()
-                    value = journal.database(k, s) if journal else database.read(s)
-                    if plan := s.get("_incremental"):
+                    if replay and k in replay["marks"]:
+                        value = holding.kept(journal, holding.READ + k)
+                        plan.kind, plan.value, plan.since = replay["marks"][k]
+                    else:
+                        value = journal.database(k, s) if journal else database.read(s)
+                    if plan:
                         plan.rows = len(value)
+                        if deferring:
+                            gate.marks[k] = value, [plan.kind, plan.value, plan.since]
                 case "file":
                     s["_skipped"] = found = []
                     value = files.read(s, root, read_file)
@@ -661,6 +916,7 @@ def _execute(
                                     data[parent],
                                     refs,
                                     planning,
+                                    load.get("_stays"),
                                 )
                                 results[parent]["checks"] = checks
                                 results.setdefault(k, {})["checks"] = checks
@@ -671,10 +927,26 @@ def _execute(
                                         (r for i, r in refs.failed if i is item), None
                                     )
                                     if found is not None:
-                                        results[parent]["preview_failed"] = shown(found)
+                                        results[parent]["preview_failed"] = sampled(found)
                                         break
-                                integrity.enforce(checks)
+                                if steps[parent].get("warn_only"):
+                                    if not all(c["ok"] for c in checks):
+                                        stats.setdefault("warnings", []).append(
+                                            dict(
+                                                kind="checkWarned",
+                                                table=load["table"],
+                                            )
+                                        )
+                                else:
+                                    integrity.enforce(checks)
                             except ValueError as e:
+                                if load.get("_collect"):
+                                    for item in results[parent].get("checks", ()):
+                                        if found := item.get("repeated"):
+                                            results[k]["repeated"] = dict(
+                                                columns=item["columns"], keys=found
+                                            )
+                                            break
                                 # Beside other steps: as it is, and nothing noted, so
                                 # that the table is tried again alone.
                                 if isinstance(e, memory.LimitExceeded) and memory.speculative():
@@ -692,16 +964,35 @@ def _execute(
                         }
                         s["_on_repeat"] = on_repeat
                     s["_job"] = job
+                    s["_date_guard"] = date_guard
+                    # The tables which a run of this job appends a date to.
+                    s["_appends"] = [
+                        other["table"]
+                        for other in steps.values()
+                        if other["type"] == "load"
+                        and other.get("mode") == "append"
+                        and not other.get("_selection")
+                        and not other.get("_incremental")
+                        and not other.get("_collect")
+                    ]
+                    # Targets of one collect step are saved in one commit.
+                    s["_together"] = bool(s.get("_group")) and 1 < sum(
+                        other["type"] == "load"
+                        and other.get("_group") == s["_group"]
+                        for other in steps.values()
+                    )
                     s["_unreadable"] = unread.above(steps, k, results)
                     s["_left_out"] = left_out(steps, k)
                     s["_new_columns"] = files.new_above(steps, k, unlisted)
                     if plan := s.get("_incremental"):
                         results.setdefault(k, {})["incremental"] = plan.report()
+                    if gate and not validate:
+                        hold_or_pass(k, s, parent)
                     value = storage.load(
                         cat,
                         s,
                         data[parent],
-                        run_id,
+                        s.get("_run_id", run_id),
                         {
                             key: val
                             for key, val in sources.copy().items()
@@ -713,7 +1004,7 @@ def _execute(
                         report=results.setdefault(k, {}),
                     )
                     if journal and results[k].get("status") == "already_loaded":
-                        journal.already_loaded(cat, k, run_id)
+                        journal.already_loaded(cat, k, s.get("_run_id", run_id))
                 case _:
                     value = calculate(
                         k, s, steps, data, stats, root, cat,
@@ -746,15 +1037,19 @@ def _execute(
                 results[k]["checks"] = results[deps[0]]["checks"]
             if s["type"] == "load":
                 results[k]["lineage"] = integrity.lineage(steps, results, k)
-                if k in pending:
+                if k in pending and s.get("_together"):
+                    # Saved with the others of its group, after all passed.
+                    staged[k] = pending.pop(k)
+                elif k in pending and deferring:
+                    later[k] = pending.pop(k), out["status"]
+                elif k in pending:
                     # A run killed right after the commit keeps what is known.
                     update(k)
                     publish(k, pending.pop(k))
-            if out["status"] != "running":
-                out["outcome"] = out["status"]
-            out["status"] = (
-                "skipped" if out.get("outcome") == "already_loaded" else "done"
-            )
+            if k in staged or k in later:
+                out["status"] = "waiting"
+            else:
+                ended(out)
         except Exception as exc:
             if (
                 isinstance(exc, memory.LimitExceeded)
@@ -765,21 +1060,14 @@ def _execute(
                 # Drop private staging before a serial retry. Receipts guard raw writes.
                 data.pop(k, None)
                 pending.pop(k, None)
+                if gate:
+                    gate.forget(k)
                 memory.unstage(s.get("table"))
                 out.clear()
                 out.update(status="waiting", rows=None)
                 return False
-            if s["type"] == "load" and "committed" not in out and "account" in out:
-                # Nothing was published, so nothing lost its rows.
-                out["account"]["warnings"] = [
-                    w
-                    for w in out["account"].get("warnings", ())
-                    if w["kind"]
-                    not in ("emptied", "newColumns", "addedColumns", "widenedColumns", "emptyColumns")
-                ]
             if s["type"] == "load" and "committed" not in out:
-                out.pop("added_columns", None)
-                out.pop("widened_columns", None)
+                unpublished(out)
             if s["type"] == "load" and results[deps[0]].get("error"):
                 results[deps[0]]["status"] = "failed"
                 out.update(status="blocked", blocked_by=deps[0])
@@ -789,16 +1077,14 @@ def _execute(
                 )
                 if "unreadable_ignored" in stats:
                     out["account"] = {"unreadable_ignored": True}
-                if differ := getattr(exc, "columns_differ", None):
-                    out["columns_differ"] = differ
-                if missing := getattr(exc, "missing", None):
-                    out["missing"] = missing
-                if details := getattr(exc, "details", None):
-                    out["python"] = details
+                said_of(out, exc)
             if validate:
                 raise ValueError(f"{k}: {exc}") from exc
-            check_errors.append(f"{k}: {exc}")
-            stopped.append(exc)
+            # The nodes of one collect step fail as one.
+            said = _named(s.get("collect", k), exc)
+            if said not in check_errors:
+                check_errors.append(said)
+                stopped.append(exc)
         finally:
             formats.wrapped.reset(noting)
             # The converted rows are only for this target's check.
@@ -807,6 +1093,67 @@ def _execute(
                 duration=time.monotonic() - started,
                 finished=datetime.now(timezone.utc).isoformat(),
             )
+            update(k)
+
+    def ended(out):
+        """The last word on a step which did its work."""
+        if out["status"] != "running":
+            out["outcome"] = out["status"]
+        out["status"] = (
+            "skipped" if out.get("outcome") == "already_loaded" else "done"
+        )
+
+    def unpublished(out):
+        """Nothing was published, so nothing lost its rows or gained any."""
+        if "account" in out:
+            out["account"]["warnings"] = [
+                w
+                for w in out["account"].get("warnings", ())
+                if w["kind"]
+                not in ("checkWarned", "emptied", "newColumns", "addedColumns", "widenedColumns", "emptyColumns")
+            ]
+        out.pop("added_columns", None)
+        out.pop("widened_columns", None)
+
+    def said_of(out, exc):
+        if differ := getattr(exc, "columns_differ", None):
+            out["columns_differ"] = differ
+        if missing := getattr(exc, "missing", None):
+            out["missing"] = missing
+        if details := getattr(exc, "details", None):
+            out["python"] = details
+
+    def hold_or_pass(k, s, parent):
+        """Compare what a table would get with what it usually gets, and put
+        back the rows of a held run which a person has said to load."""
+        if replay and k in replay["tables"]:
+            data[parent] = holding.kept(journal, holding.KEPT + k)
+        exists = cat.table_exists(s["table"])
+        gate.look(k, len(data[parent]), first=not exists)
+        if deferring:
+            gate.rows[k] = data[parent]
+        if said := gate.seen.get(k):
+            results[k]["gets"] = said
+
+    def release():
+        """Commit what waited until no table of the run was held."""
+        for k in [k for k in execution_order if k in later]:
+            commit, out = later[k][0], results[k]
+            out["status"] = later[k][1]
+            try:
+                publish(k, commit)
+                ended(out)
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                if "committed" not in out:
+                    unpublished(out)
+                out.update(
+                    status="failed", error=str(exc), failure_code=failure_code(exc)
+                )
+                said_of(out, exc)
+                check_errors.append(_named(steps[k]["table"], exc))
+                stopped.append(exc)
             update(k)
 
     def forget_made(k):
@@ -840,14 +1187,14 @@ def _execute(
 
         with turns.writing():
             memory.publish(steps[k]["table"], checked_commit)
-            out["committed"] = out["rows"]
+            out["committed"] = out.get("table_rows", out["rows"])
             forget_made(k)
             if journal:
                 # The table is loaded even where the receipt cannot be written.
                 # The journal keeps it in memory for the run's last record, and
                 # a resume asks the catalog.
                 with suppress(sqlite3.Error, StoreError):
-                    journal.loaded(k, out["rows"])
+                    journal.loaded(k, out["committed"])
             del out["publishing"]
             if all(
                 other in published
@@ -855,19 +1202,42 @@ def _execute(
                 if step["type"] == "load"
             ):
                 turns.complete()
+        seen(k)
+
+    def seen(k):
+        """Count in the table what a commit of it left."""
         # Reading the table back is a read, which a Stop ends.
         if results[k].get("status") == "unchanged":
             results[k].update(
-                added=0, updated=0, deleted=0, committed=results[k]["rows"]
+                added=0,
+                updated=0,
+                deleted=0,
+                committed=results[k].get("table_rows", results[k]["rows"]),
             )
             return
         if published_rows is not None:
             if steps[k]["mode"] == "upsert":
                 published_rows.append(results[k]["inserted"] + results[k]["updated"])
             else:
-                published_rows.append(len(data[steps[k]["inputs"][0]]))
+                # The rows of a group are given back before it is published.
+                source = steps[k]["inputs"][0]
+                published_rows.append(
+                    len(data[source]) if source in data else results[k]["rows"]
+                )
         table = cat.load_table(steps[k]["table"])
-        committed = files.run_snapshot(table, run_id, job)
+        committed = files.run_snapshot(table, steps[k].get("_run_id", run_id), job)
+        if "table_rows" in results[k]:
+            # A collect target: rows are those of the round, and nothing reads
+            # the whole table.
+            results[k].update(storage.changes(committed.summary))
+            results[k]["committed"] = results[k]["table_rows"]
+            found = storage.stored_rows(committed)
+            if found != results[k]["table_rows"]:
+                raise ValueError(
+                    f"Committed snapshot {committed.snapshot_id} has {found} rows, "
+                    f"expected {results[k]['table_rows']}"
+                )
+            return
         actual = table.scan(snapshot_id=committed.snapshot_id).count()
         results[k].update(storage.changes(committed.summary), committed=actual)
         if actual != results[k]["rows"]:
@@ -875,15 +1245,181 @@ def _execute(
                 f"Committed snapshot {committed.snapshot_id} has {actual} rows, expected {results[k]['rows']}"
             )
 
+    def publish_together(keys, commits):
+        """Publish the targets of one group in one commit, or none of them."""
+        from .jobs import check_stop
+
+        for k in keys:
+            results[k]["publishing"] = True
+        with turns.writing():
+            turns.heed()
+            check_stop()
+            for k in keys:
+                for key in files.ancestors(steps, k):
+                    for watch in steps[key].get("_watches", ()):
+                        watch.check()
+            turns.wrote()
+            memory.publish_many(
+                [steps[k]["table"] for k in keys],
+                partial(together.commit, cat, commits),
+            )
+            for k in keys:
+                out = results[k]
+                out["committed"] = out.get("table_rows", out["rows"])
+                forget_made(k)
+                if journal:
+                    with suppress(sqlite3.Error, StoreError):
+                        journal.loaded(k, out["committed"])
+                del out["publishing"]
+            if all(
+                other in published
+                for other, step in steps.items()
+                if step["type"] == "load"
+            ):
+                turns.complete()
+        for k in keys:
+            seen(k)
+
+    def save_groups():
+        # From the job, not from what ran: a target whose step never ran is a
+        # member as well.
+        groups = {}
+        for k, s in steps.items():
+            if s["type"] == "load" and s.get("_group"):
+                groups.setdefault(s["_group"], []).append(k)
+        for keys in groups.values():
+            waiting = [k for k in keys if k in staged]
+            if len(keys) < 2 or not waiting:
+                continue
+            others = [results[k] for k in keys if k not in staged]
+            if any(o.get("status") != "skipped" for o in others):
+                for k in waiting:
+                    results[k].update(status="blocked", blocked_by=keys[0])
+                    update(k)
+                continue
+            if others and not all(results[k].get("idle") for k in waiting):
+                # The tables were read one after another. Where each holds the
+                # run by now, another computer saved the group in between.
+                if all(
+                    cat.table_exists(name := steps[k]["table"])
+                    and files.run_snapshot(
+                        cat.load_table(name), steps[k].get("_run_id", run_id), job
+                    )
+                    is not None
+                    for k in keys
+                ):
+                    said = (
+                        f"Publication conflict: {steps[waiting[0]]['table']} was "
+                        "changed while its rows were collected"
+                    )
+                    for k in waiting:
+                        results[k].update(status="failed", error=said)
+                        update(k)
+                    check_errors.append(said)
+                    conflict = ValueError(said)
+                    conflict.transient = True
+                    stopped.append(conflict)
+                    continue
+                # One commit saves all of a group, so something else removed
+                # what some of them held. Saving the rest would not be the group.
+                said = storage.PARTLY.format(
+                    tables=", ".join(steps[k]["table"] for k in waiting)
+                )
+                for k in waiting:
+                    results[k].update(status="failed", error=said)
+                    update(k)
+                check_errors.append(said)
+                stopped.append(ValueError(said))
+                continue
+            try:
+                # Where no table of the group has anything to save, none does.
+                if all(results[k].get("idle") for k in waiting):
+                    for k in waiting:
+                        results[k].update(
+                            status="done",
+                            outcome="unchanged",
+                            added=0,
+                            updated=0,
+                            deleted=0,
+                        )
+                else:
+                    publish_together(waiting, [staged[k] for k in waiting])
+                    for k in waiting:
+                        results[k]["status"] = "done"
+            except InterruptedError:
+                raise  # Somebody stopped the run: nothing of this group failed.
+            except Exception as exc:
+                for k in waiting:
+                    results[k].pop("publishing", None)
+                    results[k].update(
+                        status="failed",
+                        error=str(exc),
+                        failure_code=failure_code(exc),
+                    )
+                check_errors.append(_named(steps[waiting[0]]["_group"], exc))
+                stopped.append(exc)
+            for k in waiting:
+                update(k)
+
+    gathered = None
+    if not validate and collecting:
+        day = run_date.current()
+        gathered = collect.gather(
+            steps,
+            cat,
+            base=root,
+            project=catalog_root or root,
+            run_id=run_id,
+            job=job,
+            results=results,
+            run_date=day and day.date.isoformat(),
+            from_start=from_start,
+            same_source=same_source,
+            new_tables=new_tables,
+            was=was,
+            shown=shown,
+            progress=update,
+            given=holding.calls(journal, replay) if replay else None,
+        )
+        if deferring:
+            gate.collected = gathered.calls
+        for title, keys in collect.nodes(steps).items():
+            printed_ = gathered.info.get(title, {}).get("output")
+            for s in keys.values():
+                s["_printed"] = printed_
+        steps = {k: s for k, s in steps.items() if k not in gathered.drop}
+
     limit = (
         1
         if validate
         else memory.parallel(catalog_root or root, value=parallel)["limit"]
     )
     schedule(steps, data, run_step, limit)
+    if gate and gate.found:
+        # Nothing of a run is committed where one of its tables is held.
+        for k in [*staged, *later, *(k for k in gate.found if k in results)]:
+            if results[k].get("status") == "failed":
+                continue
+            unpublished(results[k])
+            if check_errors:
+                results[k].update(status="blocked", blocked_by=next(iter(gate.found)))
+            else:
+                results[k]["status"] = "held"
+            update(k)
+        if not check_errors:
+            if journal:
+                gate.kept = holding.keep(gate, journal, cat)
+            raise holding.Held(gate.held(results))
+    else:
+        release()
+        save_groups()
     if check_errors:
         # What stopped on a chosen part is kept, for the screen to name it.
         cause = next((e for e in stopped if chosen.missing_parts(e)), None)
+        # And what only a person can put right, or the mark of it is lost.
+        cause = cause or next(
+            (e for e in stopped if getattr(e, "needs_person", False)), None
+        )
         failure = (
             Several(joined(original, check_errors))
             if len(check_errors) > 1
@@ -894,8 +1430,25 @@ def _execute(
         failure.transient = len(causes) == len(check_errors) and all(
             map(retries.transient, causes)
         )
+        # What a schedule does not count towards a pause.
+        failure.passes = len(causes) == len(check_errors) and all(
+            retries.transient(e) or retries.passes(e) for e in causes
+        )
+        failure.no_resume = any(getattr(e, "no_resume", False) for e in stopped)
+        if collecting:
+            # A scheduler stops at once at what only a person can put right.
+            failure.needs_person = any(
+                getattr(e, "needs_person", False) or "max_back" in str(e)
+                for e in stopped
+            )
+            # The next attempt reads the position again, so a conflict passes.
+            if all("Publication conflict" in said for said in check_errors):
+                failure.transient = True
         raise failure from cause
-    return {"run_id": run_id, "sources": sources, "steps": results}
+    result = {"run_id": run_id, "sources": sources, "steps": results}
+    if gathered is not None:
+        result["collect"] = gathered.info
+    return result
 
 
 @contextmanager

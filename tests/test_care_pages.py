@@ -50,9 +50,9 @@ def site(root, browser, lang="en"):  # noqa: F811
     context = browser.new_context(viewport={"width": 1280, "height": 800})
     errors = []
 
-    def opened(path="/care?table=" + NAME):
+    def opened(path="/care?table=" + NAME + "&tab=care"):
         page = context.new_page()
-        page.set_default_timeout(30000)
+        page.set_default_timeout(60_000)
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(url + path)
         return page
@@ -97,7 +97,7 @@ def sent(page):
 def test_a_double_click_tidies_once(root, browser, lang):  # noqa: F811
     before = rows(root)
     with site(root, browser, lang) as (opened, url, _):
-        page = opened("/care")
+        page = opened("/care?view=tidy")
         page.locator(f"tr[data-table='{NAME}'] a.primary").click()
         starts = sent(page)
         page.locator("#allAtOnce").dblclick()
@@ -262,7 +262,7 @@ def test_each_name_of_the_list_opens_its_own_table(root, browser, width):  # noq
         page = opened("/care")
         page.set_viewport_size({"width": width, "height": 800})
         for name in names:
-            page.locator(f"#items tr[data-table='{name}'] th a").click(timeout=10000)
+            page.locator(f"#items tr[data-table='{name}'] th a").click(timeout=60_000)
             page.wait_for_url("**/care?table=" + name)
             page.go_back()
             page.locator("#items tr[data-table]").nth(2).wait_for()
@@ -280,6 +280,6 @@ def test_the_server_is_no_longer_called_silent_once_it_answers(root, browser, pa
         page.goto(page.url.split("/care")[0] + path)
         page.get_by_text(said).first.wait_for()
         page.unroute(lost)
-        page.get_by_text(said).first.wait_for(state="hidden", timeout=15000)
+        page.get_by_text(said).first.wait_for(state="hidden", timeout=60_000)
         if lost == "**/table_tree":
             page.locator(".tree li a").first.wait_for()

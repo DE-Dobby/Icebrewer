@@ -1,6 +1,7 @@
 // The question before a run or a preview where Python is off, or code changed.
 // The server asks it in place of an answer. The dialog is a part of its own
 // (pages/python-ask.ts), fetched when it is first needed.
+import { can, permissionName } from "./can.ts";
 import { addStrings, t } from "./i18n.ts";
 import { partAsked, partOf, partUpdated } from "./part.ts";
 
@@ -27,6 +28,9 @@ function part() {
 }
 
 export async function askPython(asked: Asked) {
+  // Nobody is asked to switch on what they may not: the caller says why nothing started.
+  if (!can("python", { op: "enable" }))
+    throw Error(t("pyOffTitle") + " · " + t("needsPermission", { permission: permissionName("python.write") }));
   const on = await (await part())(asked, t);
   // What a page has kept about the switch is old now.
   if (on) window.dispatchEvent(new Event("icebrewer-python"));

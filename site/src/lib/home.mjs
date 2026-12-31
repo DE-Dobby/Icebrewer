@@ -60,12 +60,12 @@ transform:
     },
     fit: {
       title: 'Is it for you?', yes: 'It fits', no: 'It does not fit',
-      fits: ['You work alone, on one computer.', 'Your data fits in that computer’s memory.', 'You want Iceberg tables without running a cluster.'],
+      fits: ['You work on one computer, alone or with a few people.', 'Your data fits in that computer’s memory.', 'You want Iceberg tables without running a cluster.'],
       memory: ['How much memory a job uses', 'docs/guide/#memory-limit'],
       not: [
         ['Several tables must change all at once.', 'docs/guide/#publication-and-recovery'],
-        ['You need a built-in scheduler.', 'docs/operations/'],
-        ['Several people need to use one editor.', 'docs/operations/#the-editor-on-a-server'],
+        ['Jobs must run while your computer is off.', 'docs/schedule/'],
+        ['People need separate projects, or rights per table.', 'docs/sign-in/#what-the-roles-do-not-protect'],
         ['You work on Windows.', 'docs/install/'],
         ['You want to run projects you do not trust.', 'https://github.com/DE-Dobby/Icebrewer/blob/main/SECURITY.md'],
         ['Other tools roll back tables in your REST catalog while you load.', 'docs/catalog/#concurrent-writes'],
@@ -131,12 +131,12 @@ transform:
     },
     fit: {
       title: '나에게 맞을까요?', yes: '이럴 때 맞아요', no: '이럴 땐 맞지 않아요',
-      fits: ['컴퓨터 한 대에서 혼자 작업해요.', '데이터가 그 컴퓨터의 메모리에 들어가요.', '클러스터 없이 Iceberg 테이블을 만들고 싶어요.'],
+      fits: ['컴퓨터 한 대에서 혼자 또는 몇 사람이 작업해요.', '데이터가 그 컴퓨터의 메모리에 들어가요.', '클러스터 없이 Iceberg 테이블을 만들고 싶어요.'],
       memory: ['작업이 메모리를 얼마나 쓰는지 보기', 'docs/guide/#메모리-한도'],
       not: [
         ['여러 테이블이 한 번에 바뀌어야 해요.', 'docs/guide/#적재와-복구'],
-        ['내장된 예약 실행이 필요해요.', 'docs/operations/'],
-        ['여러 사람이 편집기 하나를 함께 써야 해요.', 'docs/operations/#서버의-편집기'],
+        ['컴퓨터가 꺼져 있어도 작업이 돌아야 해요.', 'docs/schedule/'],
+        ['사람마다 프로젝트를 나누거나 테이블별 권한이 필요해요.', 'docs/sign-in/#역할이-막아-주지-않는-것'],
         ['Windows에서 작업해요.', 'docs/install/'],
         ['신뢰할 수 없는 프로젝트를 실행하려 해요.', 'https://github.com/DE-Dobby/Icebrewer/blob/main/SECURITY.md'],
         ['적재하는 동안 다른 도구가 REST 카탈로그의 테이블을 되돌려요.', 'docs/catalog/#동시-쓰기'],

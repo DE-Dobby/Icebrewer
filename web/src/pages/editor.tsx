@@ -5,10 +5,14 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { jobFromAddress, save, openConnections, startEditor, startSession, switchLanguage } from "../core/session";
 import { composing } from "../core/values";
+import { has } from "../core/can";
 import { endTyping, remove, selectLine, state, tidy, undoEdit } from "../core/store";
-import { askMemory } from "../dialogs/memory/Memory";
+import { askMemory } from "../editor/dialogs";
 import { App } from "../editor/App";
 import { goHome } from "../editor/Messages";
+import { typedCode } from "../core/code-files";
+import { loadCode } from "../editor/later";
+import { redraw } from "../core/store";
 import { Part } from "../ui/Part";
 import { guardRunDate } from "../editor/RunDate";
 import { finishInsert } from "../core/insert";
@@ -83,6 +87,8 @@ document.getElementById("rail")?.addEventListener("click", (e) => {
 });
 commands.tidy = () => tidy();
 commands.connectionsButton = () => openConnections("back");
+// The language choice of one's account keeps the draft first, as this page does.
+(window as { icebrewerSwitchLanguage?: typeof switchLanguage }).icebrewerSwitchLanguage = switchLanguage;
 commands.lang = () => switchLanguage(document.documentElement.lang === "ko" ? "en" : "ko");
 startSession();
 insertion.finish = finishInsert;
@@ -91,5 +97,9 @@ watchWideTables();
 guardRunDate();
 state.job = jobFromAddress();
 // Over the job which is there, so that it is read behind the question.
-const ask = () => { state.baseline ? askMemory() : setTimeout(ask, 500); };
-startEditor().then(ask);
+// Only who may set the memory of this computer is asked about it.
+const ask = () => { if (has("admin")) state.baseline ? askMemory() : setTimeout(ask, 500); };
+startEditor().then(() => {
+  ask();
+  if (Object.keys(typedCode(state.job)).length) void loadCode().then(redraw, () => {});
+});

@@ -1,7 +1,7 @@
 // The server's replies, by action. The server builds them by hand (server.py);
 // only what a React page reads is listed.
 
-export type RunStatus = "success" | "failed" | "partial" | "running" | "interrupted" | "waiting" | "not_run";
+export type RunStatus = "success" | "failed" | "partial" | "running" | "interrupted" | "waiting" | "not_run" | "held";
 
 /** The rule of a dated job, as a row of the list carries it. */
 export interface RunDateRule {
@@ -18,17 +18,24 @@ export interface PreviousRun {
 }
 
 export interface LastRun {
+  /** It wrote no table because there was nothing to write. */
+  nothing_new?: boolean;
   /** Somebody pressed Stop; the tables which it had loaded before. */
   stopped?: boolean;
   stopped_loaded?: string[];
+  /** Of "held": what made the run stop before anything was loaded. */
+  held?: { table: string; step: string; rows: [number, number]; usual: number; rule: string };
+  /** Whether this run can be resumed. */
+  resume?: { available: boolean; reason?: string | null };
   run_id: string;
   status: RunStatus;
   started: string;
   duration?: number | null;
   /** A date, in a Log and in history. */
   run_date?: string | null;
-  /** Of "not_run": the failed job which held this one back. */
-  blocked_by?: { job: string; name: string };
+  /** Of "not_run": the failed job which held this one back, or with ``held``
+   * the one whose held run it waits for. */
+  blocked_by?: { job: string; name: string; held?: boolean };
   steps?: Record<string, ProgressStep>;
   current?: string;
   completed?: number | null;
@@ -48,6 +55,7 @@ export interface ProgressStep {
 }
 
 export interface Target {
+  replaced?: { again: number; new: number; removed: number } | null;
   table: string;
   rows?: number | null;
   added?: number | string | null;
@@ -55,6 +63,8 @@ export interface Target {
   deleted?: number | string | null;
   run_id?: string;
   started?: string;
+  /** It lacks rows since an answer left them out, until it is built anew. */
+  gap?: import("../steps/collect/gap.ts").Gap;
 }
 
 export interface HistoryMark {
@@ -63,6 +73,8 @@ export interface HistoryMark {
   started: string;
   duration?: number | null;
   run_date?: string | null;
+  /** A person stopped it: nothing failed. */
+  stopped?: boolean;
 }
 
 /** A job which is registered, or one project file of "files". */
@@ -81,11 +93,31 @@ export interface JobRow {
   last?: LastRun | null;
   history?: HistoryMark[];
   targets?: Target[];
-  draft?: { saved_at: string } | null;
+  draft?: { saved_at: string; by?: DraftBy } | null;
   failure_reason?: string | null;
   /** The range of dates which the server runs or last ran for this job. */
   range?: { first: string; last: string; status: string } | null;
   draft_only?: false;
+  /** The jobs which this one follows. */
+  after?: string[];
+}
+
+/** The newest run of all jobs which ended before every job had its turn. */
+export interface Cut {
+  run_id: string;
+  started: string;
+  /** A job of it which has a record there. */
+  job: string | null;
+  total: number;
+  ok: number;
+  left: number;
+  failed: number;
+  stopped: number;
+  held?: number;
+  /** Neither done nor run by a resume. */
+  apart: number;
+  /** The jobs which never started, with their last success. */
+  never: Record<string, string | null>;
 }
 
 /** A draft of a file which was never saved. */
@@ -96,7 +128,11 @@ export interface DraftRow {
   name?: string | null;
   saved_at: string;
   tables?: string[];
+  by?: DraftBy;
 }
+
+/** Whose a draft is, where somebody signed in wrote it. */
+export interface DraftBy { name: string; other: boolean }
 
 export type ListRow = JobRow | DraftRow;
 
@@ -162,6 +198,7 @@ export interface Ended {
 }
 
 export interface JobsReply {
+  cut?: Cut | null;
   /** A run of all jobs goes on, whoever began it. */
   all_going?: boolean;
   error?: string;
@@ -192,6 +229,8 @@ export interface AppendRisk {
   repeated_appends: string[];
   repeated_files: Record<string, string[]>;
   input_revision: string;
+  /** Tables which this run would replace otherwise than their last load did. */
+  replaces?: string[];
 }
 
 export interface SuggestReply {
@@ -204,7 +243,7 @@ export interface ExampleReply {
   file: string;
 }
 
-export type ConnectionKind = "postgres" | "mysql" | "s3" | "catalog" | "ai";
+export type ConnectionKind = "postgres" | "mysql" | "s3" | "catalog" | "ai" | "api";
 
 export interface Connection {
   name: string;
@@ -220,6 +259,8 @@ export interface Connection {
   endpoint?: string;
   warehouse?: string;
   tls?: boolean;
+  /** The jobs which read through it: registered ones and files which are not. */
+  uses?: { jobs?: string[]; files?: string[]; jobCount?: number; fileCount?: number };
 }
 
 export interface ConnectionsReply {
@@ -231,7 +272,8 @@ export interface ConnectionsReply {
   /** A connection test which did not get through. */
   failure?: string;
   /** Of "remove": the jobs which use the connection. */
-  confirm?: string[];
+  /** The jobs which use a connection, or their number for who may not see jobs. */
+  confirm?: string[] | number;
 }
 
 export interface ParallelReply {

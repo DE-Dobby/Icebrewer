@@ -1,7 +1,5 @@
     html { scrollbar-gutter: stable; }
     [hidden] { display: none !important; }
-    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden;
-      clip-path: inset(50%); white-space: nowrap; }
     #error { color: var(--od); white-space: pre-line; }
     #error:empty { display: none; }
   

@@ -1,11 +1,31 @@
 import { useEffect, useRef } from "react";
 import type { Connection } from "../api/types.ts";
-import { t } from "../core/i18n.ts";
+import { can, permissionName, useMe } from "../core/can.ts";
+import { fill, t } from "../core/i18n.ts";
+import { num } from "../core/values.ts";
 import { openMemory } from "../dialogs/memory/Memory.tsx";
+import { LanguageChoice } from "../access/Language.tsx";
 import { Part } from "../ui/Part.tsx";
-import { database } from "./model.ts";
+import { database, masked } from "./model.ts";
 import type { FieldKey } from "./model.ts";
 import * as page from "./state.ts";
+
+/** The jobs which read through a connection: registered ones apart from files. */
+function Uses({ uses }: { uses: NonNullable<Connection["uses"]> }) {
+  const parts = [
+    { names: uses.jobs ?? [], n: uses.jobCount ?? uses.jobs?.length ?? 0, text: "connUsedJobs" as const },
+    { names: uses.files ?? [], n: uses.fileCount ?? uses.files?.length ?? 0, text: "connUsedFiles" as const },
+  ].filter((part) => part.n);
+  const said = parts.map((part) => fill(t(part.text), { n: num(part.n) })).join(" · ");
+  // Who may not see the jobs has the numbers alone.
+  if (!uses.jobs) return <p className="connUses">{said}</p>;
+  return (
+    <details className="connUses">
+      <summary>{said}</summary>
+      {parts.map((part) => <p key={part.text}>{parts.length > 1 && <b>{fill(t(part.text), { n: num(part.n) })}: </b>}{part.names.join(", ")}</p>)}
+    </details>
+  );
+}
 
 function Row({ item, catalog }: { item: Connection; catalog: string }) {
   const state = page.store.use();
@@ -17,13 +37,14 @@ function Row({ item, catalog }: { item: Connection; catalog: string }) {
     s3: t("kindS3"),
     catalog: t("connCatalog"),
     ai: "AI",
+    api: t("kindApi"),
   };
   const address = database(kind)
     ? item.host + ":" + item.port + "/" + item.database
     : kind === "s3"
       ? "s3://" + item.bucket
-      : item.endpoint;
-  const info = origin === "local" ? t("localLocation") : kinds[kind] + " · " + (origins[origin] || address);
+      : masked(item.endpoint ?? "");
+  const info = origin === "local" ? t("localLocation") : [kinds[kind], origins[origin] || (kind === "api" ? "" : address)].filter(Boolean).join(" · ");
   const label = origin === "local" ? t("connLocal") : name;
   const key = page.connectionId(item);
   const said = state.said[key];
@@ -43,23 +64,27 @@ function Row({ item, catalog }: { item: Connection; catalog: string }) {
       <span className={said.cls}>{said.text}</span>
       <div className="actions">
         {kind === "catalog" &&
-          (name === catalog ? <strong>{t("connCurrent")}</strong> : button("use", t("connUse"), page.use))}
+          (name === catalog ? <strong>{t("connCurrent")}</strong> : page.manages() && button("use", t("connUse"), page.use))}
         {/* An AI is changed where its answers are asked for. */}
-        {origin === "saved" && kind !== "ai" && button("edit", t("connEdit"), page.edit)}
-        {origin !== "local" && button("try", t("connTry"), page.tryIt)}
-        {origin === "saved" && button("remove", t("connRemove"), page.remove)}
+        {origin === "saved" && kind !== "ai" && page.manages() && button("edit", t("connEdit"), page.edit)}
+        {origin !== "local" && kind !== "api" && can("connections", { action: "test" }) && button("try", t("connTry"), page.tryIt)}
+        {origin === "saved" && page.manages() && button("remove", t("connRemove"), page.remove)}
       </div>
+      {item.uses && <Uses uses={item.uses} />}
     </section>
   );
 }
 
 const local: Connection = { name: "local", kind: "catalog", origin: "local" };
 
-function Rows({ catalogs }: { catalogs: boolean }) {
+type Group = "data" | "catalog" | "api" | "ai";
+const groupOf = (kind: string): Group => (kind === "catalog" || kind === "api" || kind === "ai" ? kind : "data");
+
+function Rows({ group }: { group: Group }) {
   const { data, listing } = page.store.use();
   const items = data ? [local, ...data.items] : [];
   return items
-    .filter(item => (item.kind === "catalog") === catalogs)
+    .filter(item => groupOf(item.kind) === group)
     // A new list is drawn anew, as the page in HTML does it.
     .map(item => (
       <Part key={listing + page.connectionId(item)} resetKey={item}>
@@ -99,12 +124,12 @@ function Form() {
   }, []);
   const kind = layout?.kind;
   const secretLabel =
-    kind === "s3" ? t("connKey") : kind && !database(kind) ? t("connToken") : t("connPassword");
+    kind === "s3" ? t("connKey") : kind === "api" ? t("connApiSecret") : kind && !database(kind) ? t("connToken") : t("connPassword");
   return (
     <form
       id="form"
       autoComplete="off"
-      hidden={!state.open}
+      hidden={!state.open || !page.manages()}
       onInputCapture={page.resetError}
       onSubmit={e => {
         e.preventDefault();
@@ -132,6 +157,12 @@ function Form() {
           }}
         />
       </label>
+      <div id="choices" role="group" aria-label={t("connWhatIs")} hidden={!state.choosing}>
+        <b>{t("connWhatIs")}</b>
+        <button type="button" data-choice="api" onClick={() => page.choose("api")}>{t("kindApi")}</button>
+        <button type="button" data-choice="catalog" onClick={() => page.choose("catalog")}>{t("connCatalog")}</button>
+        <button type="button" data-choice="ai" onClick={() => page.choose("ai")}>AI</button>
+      </div>
       <div className="grid" id="fields">
         <label hidden={layout ? !layout.manual : undefined}>
           {t("connKind")}
@@ -140,6 +171,8 @@ function Form() {
             <option value="mysql">{t("kindMySQL")}</option>
             <option value="s3">{t("kindS3")}</option>
             <option value="catalog">{t("connCatalog")}</option>
+            <option value="api">{t("kindApi")}</option>
+            <option value="ai">AI</option>
           </select>
         </label>
         <Field name="host" label={t("fieldhost")} />
@@ -150,6 +183,7 @@ function Form() {
         <Field name="region" label={t("fieldregion")} />
         <Field name="endpoint" label={t("fieldendpoint")} />
         <Field name="warehouse" label={t("fieldwarehouse")} />
+        <Field name="model" label={t("fieldmodel")} />
       </div>
       <div className="submit">
         <label>
@@ -165,7 +199,7 @@ function Form() {
             placeholder={editing?.protected ? t("connKeep") : ""}
           />
         </label>
-        <button className="primary" id="save" disabled={state.saving}>{t("connTest")}</button>
+        <button className="primary" id="save" disabled={state.saving}>{t(kind === "api" ? "save" : "connTest")}</button>
       </div>
       <small id="detected">{layout?.detected}</small>{" "}
       <button type="button" className="link" id="manual" hidden={layout?.manual} onClick={page.enterFields}>
@@ -178,6 +212,14 @@ function Form() {
       </label>{" "}
       <small id="warning" className="error" hidden={!state.warning}>{t("connTLSOff")}</small>
       <p id="feedback" className="error" role="alert">{state.feedback}</p>
+      {state.moved && (
+        <div id="moved" role="alert">
+          <p className="error">{t("connMoved")}</p>
+          <p>{t("connMovedHolds", { address: database(state.moved.kind) ? state.moved.host + ":" + state.moved.port + "/" + state.moved.database : state.moved.kind === "s3" ? "s3://" + state.moved.bucket : masked(state.moved.endpoint ?? "") || "-" })}</p>
+          <button type="button" data-moved="file" onClick={page.useFile}>{t("connUseFile")}</button>{" "}
+          <button type="button" data-moved="mine" onClick={page.useMine}>{t("connUseMine")}</button>
+        </div>
+      )}
       <button type="button" id="anyway" hidden={!state.anyway} onClick={() => page.save(true)}>
         {t("connAnyway")}
       </button>{" "}
@@ -221,27 +263,46 @@ function setMemory() {
 export function Page() {
   const state = page.store.use();
   const memory = page.memoryLabel.use();
+  useMe();
   return (
     <>
       <div id="notice" role="status">{state.notice}</div>
       <h1 className="outside">{t("connectionsTab")}</h1>
-      <div id="items"><Part><Rows catalogs={false} /></Part></div>
-      <button className="primary" id="open" hidden={state.open} onClick={() => page.openForm()}>
+      <div id="items"><Part><Rows group="data" /></Part></div>
+      <button className="primary" id="open" hidden={state.open || !page.manages()} onClick={() => page.openForm()}>
         {"+ " + t("connAdd")}
       </button>
       <Part><Form /></Part>
-      <section className="outside">
-        <b>{t("saveWhere")}</b>
-        <div id="locations"><Part><Rows catalogs /></Part></div>
+      <section className="outside" hidden={!state.data?.items.some((x) => x.kind === "api")}>
+        <b>{t("kindApi")}</b>
+        <div id="apis"><Part><Rows group="api" /></Part></div>
       </section>
       <section className="outside">
+        <b>AI</b>
+        <div id="ais">
+          <Part><Rows group="ai" /></Part>
+          {!can("ai_models") && state.data && !state.data.items.some((x) => x.kind === "ai") && (
+            <p className="detail" id="askAi">{t("acAskAi", { permission: permissionName("connections.manage") })}</p>
+          )}
+          {can("ai_models") && can("ai") && (
+            <button type="button" className="link" id="pickAi" onClick={() => page.pickAi()}>
+              {state.data?.items.some((x) => x.kind === "ai") ? t("ansChange") : t("aiConnect")}
+            </button>
+          )}
+        </div>
+      </section>
+      <section className="outside">
+        <b>{t("saveWhere")}</b>
+        <div id="locations"><Part><Rows group="catalog" /></Part></div>
+      </section>
+      <section className="outside" hidden={!page.setsMemory()}>
         <b>{t("memoryPanel")}</b>
         <button id="setMemory" onClick={setMemory}>{memory.text}</button>
       </section>
-      <Part><Parallel /></Part>
+      {page.setsParallel() && <Part><Parallel /></Part>}
       <section className="outside">
         <b>{t("languageLabel")}</b>
-        <button id="language" onClick={page.changeLanguage}>{t("currentLanguage") + " → " + t("otherLang")}</button>
+        <LanguageChoice id="language" />
       </section>
       <button id="back" hidden={!page.draft()} onClick={page.finish}>{t("connBack")}</button>
     </>

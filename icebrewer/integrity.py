@@ -13,7 +13,7 @@ from zoneinfo import available_timezones
 import pyarrow as pa
 import pyarrow.compute as pc
 
-from . import combine, evaluation, memory, run_date, snapshots
+from . import combine, evaluation, memory, privacy, run_date, snapshots
 
 RULES = (
     "unique",
@@ -474,7 +474,14 @@ def bad_mask(kind, col, arg, refs, column=""):
     return pc.fill_null(pc.and_(col.is_valid(), mask), False)
 
 
-def violations(kind, cols, arg, full, new, refs):
+def violations(kind, cols, arg, full, new, refs, stays=None):
+    if kind == "unique" and stays:
+        # A collect step hands on the rows of one round. The rows which stay in
+        # the table are read for these columns alone.
+        held = stays(cols)
+        if held is not None:
+            incoming = full.select(cols)
+            full = pa.concat_tables([incoming, held.cast(incoming.schema)])
     if kind != "unique":
         col = full[cols[0]]
         mask = bad_mask(kind, col, arg, refs, cols[0])
@@ -535,6 +542,32 @@ def violations(kind, cols, arg, full, new, refs):
     )
 
 
+def repeated(fresh, found):
+    """Three of the keys which stand in more than one row, those of the new
+    rows first, each with how many rows hold it."""
+    counts = Counter(map(repr, found))
+    keys = {}
+    for value in (*fresh, *found):
+        keys.setdefault(repr(value), value)
+        if len(keys) == 3:
+            break
+
+    def shown(value):
+        if value is None or isinstance(value, (bool, int, float)):
+            return value
+        return privacy.diagnostic(str(value))[:80]
+
+    return [
+        dict(
+            values=[
+                shown(v) for v in (value if isinstance(value, (list, tuple)) else [value])
+            ],
+            rows=counts[token],
+        )
+        for token, value in keys.items()
+    ]
+
+
 def breaking(cols, values, full):
     """The rows which hold the values a rule found, equal ones together."""
     if len(cols) == 1:
@@ -548,8 +581,9 @@ def breaking(cols, values, full):
     return full.filter(mask).sort_by([(c, "ascending") for c in cols])
 
 
-def evaluate(rule, full, new, refs, planning=False):
-    extra = rule.keys() - {"type", "inputs", "name", "x", "y", *RULES}
+def evaluate(rule, full, new, refs, planning=False, stays=None):
+    known = {"type", "inputs", "name", "x", "y", "warn_only", *RULES}
+    extra = rule.keys() - known
     if extra:
         raise ValueError(f"Unknown check option: {next(iter(extra))}")
     results = []
@@ -578,7 +612,7 @@ def evaluate(rule, full, new, refs, planning=False):
                     raise ValueError(f"Unknown column {c}")
             if planning:
                 return
-            all_bad, fresh, reason = violations(kind, cols, arg, full, new, refs)
+            all_bad, fresh, reason = violations(kind, cols, arg, full, new, refs, stays)
             if all_bad:
                 # Staged file order is arbitrary. Subtract incoming violations
                 # as a multiset, never by assuming a row offset.
@@ -596,6 +630,8 @@ def evaluate(rule, full, new, refs, planning=False):
                     new_examples=fresh[:3],
                     existing_examples=examples,
                 )
+                if kind == "unique" and reason == "Duplicate key":
+                    item["repeated"] = repeated(fresh, all_bad)
                 if getattr(refs, "shown", 0):
                     with suppress(Exception):  # The rule itself says what is wrong.
                         rows = breaking(cols, all_bad, full)

@@ -1,9 +1,14 @@
 // The rows of the jobs list and the words in them.
-import type { DraftRow, FileInfo, FilesReply, HistoryMark, LastRun, Line, LineEntry, ListRow, RunStatus, Target } from "../api/types.ts";
+import { took } from "../core/took.ts";
+import type { Cut, DraftRow, FileInfo, FilesReply, HistoryMark, LastRun, Line, LineEntry, ListRow, RunStatus, Target } from "../api/types.ts";
+import type { List } from "../schedule/api.ts";
 import { num } from "../core/values.ts";
 import { lang, t } from "../core/i18n.ts";
 
-export type State = RunStatus | "notrun" | "notsaved" | "differs";
+export type State = RunStatus | "notrun" | "notsaved" | "differs"
+  /** Stopped by a person, a time of the schedule which passed, a job which a
+   * run of all jobs did not come to, and a schedule which stopped by itself. */
+  | "stopped" | "overdue" | "left" | "halted";
 /** "line": a job of another project, or a second run which waits. */
 export type Kind = "draft" | "job" | "file" | "update" | "line";
 export type Section = "running" | "waiting" | "rest";
@@ -32,10 +37,42 @@ export interface Model {
   pressed?: boolean;
   /** The part of the list in which it stays for a moment after a press. */
   part?: Section;
+  /** Why the schedule of the job stopped by itself, until it is restarted. */
+  halt?: { code: string; reason?: string | null };
+  /** The time of the schedule which no run followed. */
+  due?: { due: string; reason: string | null; zone?: string | null };
+  /** The state of its last run, where the schedule or a run of all says more. */
+  was?: State;
+  /** Of "left": the last success. */
+  good?: string | null;
+}
+
+/** What the list learns from the schedule and from the last run of all jobs. */
+export interface Facts { cut?: Cut | null; plan?: List | null }
+
+const failedRun = ["failed", "partial", "interrupted"];
+
+/** Say of one registered job what its own last run does not. */
+function told(m: Model, { cut, plan }: Facts) {
+  if (m.last?.stopped && failedRun.includes(m.state)) m.state = "stopped";
+  const pause = plan?.paused?.[m.id];
+  if (pause && pause.code !== "schedulePausedByYou") m.halt = { code: pause.code, reason: pause.reason };
+  if (m.state === "running" || m.state === "waiting") return;
+  const was = m.state;
+  if (cut && Object.hasOwn(cut.never, m.id)) {
+    Object.assign(m, { was, state: "left" });
+    m.good = cut.never[m.id];
+    return;
+  }
+  if (m.state !== "success" && m.state !== "notrun") return;
+  const late = plan?.entries.find((e) => e.overdue?.jobs.includes(m.id))?.overdue;
+  if (late) {
+    Object.assign(m, { was, state: "overdue", due: late });
+  } else if (m.halt) Object.assign(m, { was, state: "halted" });
 }
 
 /** One row per job, draft or project file. */
-export function models(latestJobs: ListRow[], listing: FilesReply, line?: Line | null, pressed?: ReadonlySet<string>) {
+export function models(latestJobs: ListRow[], listing: FilesReply, line?: Line | null, pressed?: ReadonlySet<string>, facts: Facts = {}) {
   const result: Model[] = [];
   const known = new Set<string>();
   for (const j of latestJobs) {
@@ -71,6 +108,7 @@ export function models(latestJobs: ListRow[], listing: FilesReply, line?: Line |
       revision: j.revision,
       href: "/?job=" + encodeURIComponent(j.id),
     });
+    told(result.at(-1)!, facts);
   }
   for (const file of listing.files) {
     const info = listing.fileInfo[file];
@@ -92,6 +130,15 @@ export function models(latestJobs: ListRow[], listing: FilesReply, line?: Line |
       info,
       href: update ? null : "/?file=" + encodeURIComponent(file),
     });
+  }
+  // A file which was never applied has its row from the listing of files, and its
+  // draft comes apart. It is one job, so the file's row says that it has a draft.
+  for (const own of result.filter(m => m.kind === "file")) {
+    const at = result.findIndex(m => m.kind === "draft" && (m.draft as DraftRow).path === own.file);
+    if (at < 0) continue;
+    // It opens as the draft, which can be done even where the file has moved.
+    const found = result.splice(at, 1)[0];
+    Object.assign(own, { draft: found.draft, href: found.href });
   }
   const drafts = result.filter(m => m.kind === "draft");
   for (const m of drafts) m.twin = drafts.some(other => other !== m && other.name === m.name);
@@ -122,7 +169,8 @@ export const section = (m: Model): Section => (m.state === "running" || m.state 
 export const part = (m: Model) => m.part ?? section(m);
 const sections: Section[] = ["running", "waiting", "rest"];
 
-export const needsAttention = (state: State) => ["failed", "partial", "interrupted", "not_run"].includes(state);
+export const needsAttention = (state: State) =>
+  ["failed", "partial", "interrupted", "not_run", "held", "left", "overdue", "halted"].includes(state);
 
 export const groups = {
   attention: (m: Model) => needsAttention(m.state),
@@ -133,7 +181,7 @@ export type Filter = "all" | keyof typeof groups;
 
 // What a failure held back follows the failures, in the order it would have run.
 const rank = (m: Model) =>
-  sections.indexOf(section(m)) * 3 + (m.state === "not_run" ? 1 : needsAttention(m.state) ? 0 : 2);
+  sections.indexOf(section(m)) * 3 + (m.state === "not_run" || m.state === "left" ? 1 : needsAttention(m.state) ? 0 : 2);
 // Failures and running jobs are newest first; the rest stay findable by name.
 const newest = (m: Model) =>
   (needsAttention(m.state) || m.state === "running") && m.last
@@ -184,7 +232,7 @@ export function day(date: Date, now = new Date()) {
   return date.toLocaleDateString(lang(), { month: "short", day: "numeric" });
 }
 
-export const length = (seconds: number | null | undefined) => num(seconds, { maximumFractionDigits: 2 }) + t("sec");
+export const length = (seconds: number | null | undefined) => took(seconds);
 export const elapsed = (r: LastRun) => Math.max(0, Math.floor((Date.now() - new Date(r.started).getTime()) / 1000));
 
 export const stepCount = (r: LastRun) =>
@@ -215,7 +263,11 @@ export function draftTime(draft: { saved_at: string }) {
 export const rowsText = (n: number) => t(n === 1 ? "rowsCountOne" : "rowsCount", { count: num(n) });
 
 export function changeText(target: Target) {
-  const { added, updated, deleted } = target;
+  const { added, updated, deleted, replaced } = target;
+  // A replace from a value on says it as the page of the run does.
+  if (replaced?.again || replaced?.removed)
+    return [replaced.again ? t("colAgain") + " " + num(replaced.again) : "", replaced.new ? t("colNew") + " " + num(replaced.new) : ""]
+      .filter(Boolean).join(" · ") || t("rowsRemoved", { count: rowsText(replaced.removed) });
   if (added == null && updated == null && deleted == null) return "";
   const net = Number(added || 0) - Number(deleted || 0);
   if (net) return t(net > 0 ? "rowsAdded" : "rowsRemoved", { count: rowsText(Math.abs(net)) });
@@ -243,6 +295,29 @@ export function holding(rows: Model[]) {
     if (count > (found?.count ?? 0) && m.kind === "job" && m.last && needsAttention(m.state) && m.state !== "not_run") found = { m, count };
   }
   return found;
+}
+
+/** What a resume of a run of all would run, said so that it adds up with the
+ * line beside it: ``left`` of them, of which ``failed`` have failed. */
+export function resumeRest(left: number, failed: number) {
+  const rest = left - failed;
+  return !failed
+    ? t("resumeLeft", { left: num(left) })
+    : rest ? t("resumeFailedLeft", { failed: num(failed), left: num(rest) }) : t("resumeFailed", { failed: num(failed) });
+}
+
+/** The line of a run of all which was cut. Its counts add up to the total:
+ * succeeded, failed, stopped, not yet run, and left out of a resume. */
+export function cutSaid(cut: { total: number; ok: number; left: number; failed: number; stopped: number; held?: number; apart: number }) {
+  const rest = cut.left - cut.failed - cut.stopped - (cut.held ?? 0);
+  return [
+    t("cutOk", { total: num(cut.total), ok: num(cut.ok) }),
+    cut.failed ? t("cutFailed", { failed: num(cut.failed) }) : "",
+    cut.stopped ? t("cutStopped", { stopped: num(cut.stopped) }) : "",
+    cut.held ? t("cutHeld", { held: num(cut.held) }) : "",
+    rest ? t("cutLeft", { left: num(rest) }) : "",
+    cut.apart ? t("cutApart", { count: num(cut.apart) }) : "",
+  ].filter(Boolean).join(" · ");
 }
 
 /** The page of one run in the history. */

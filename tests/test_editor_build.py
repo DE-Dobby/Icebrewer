@@ -110,7 +110,8 @@ def test_only_a_table_follows_a_check(tmp_path, browser, lang):  # noqa: F811
         assert card(page, check).count()
         card(page, "other").click()
         page.click("#save")
-        page.locator("#alert").filter(has_text=t["badLink"]).wait_for()
+        said = t["checkAside"].format(name=page.inner_text(f".n[data-k='{check}'] b"))
+        page.locator("#alert").filter(has_text=said).wait_for()
         assert "serve." not in page.inner_text("#alert")
         assert chosen(page) == check
 
@@ -177,9 +178,9 @@ def test_unfinished_table_step(tmp_path, browser):  # noqa: F811
     with editor(tmp_path, browser, "ko") as page:
         key = add_step(page, "load", "users")
         page.click("#stepFinish")
-        field = page.locator('#tableStep [data-c="0"]')
+        field = page.locator("#tableStep #newSchema")
         box = field.bounding_box()
-        mark = page.locator("#tableStep label .req").bounding_box()
+        mark = page.locator("#tableStep label:has(#newSchema) .req").bounding_box()
         hint = page.locator("#tableStep .fieldError:not(:empty)").bounding_box()
         # The mark is beside the label, the message under the whole row.
         assert mark["y"] + mark["height"] <= box["y"] + 2

@@ -23,12 +23,12 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from . import memory, python_consent
+from . import memory, own_files, python_consent
+from .python_error import PythonError, _Output
 
 TIME_LIMIT = 600
 _LONGEST = 86400
 _FILES = 500
-_OUTPUT = 32_000  # bytes kept from the start and from the end of what is printed
 _CODE_SIZE = 1 << 20
 _IMPORTABLE = (".py", ".pyc", ".so", ".pyd")
 _CHILD = str(Path(__file__).with_name("python_child.py"))
@@ -44,17 +44,10 @@ _PACKAGES = {
 }
 
 
-class PythonError(ValueError):
-    """``details`` holds what only the screen is shown: the output, the line, the
-    values of simple local variables and what the step was given."""
-
-    def __init__(self, message, **details):
-        super().__init__(message)
-        self.details = details
-
-
 class NotAllowedError(PythonError):
     """The code was not run, as the owner has not allowed it."""
+
+    needs_person = True
 
 
 @dataclass(frozen=True)
@@ -269,6 +262,7 @@ def code_file(base, project, code):
         part /= name
         if part.is_symlink():
             raise ValueError(f"python: {code} goes through a symbolic link")
+    own_files.refuse(path, home)
     return path
 
 
@@ -463,10 +457,15 @@ def allow_steps(steps, base, project):
 def switched_off(steps, base, project):
     """Whether these steps hold code which would not run here now."""
     for step in steps.values():
-        if step.get("type") != "python":
+        if step.get("type") not in ("python", "collect"):
             continue
         try:
             allow(project, _files_of(step, base, project))
+            if step["type"] == "collect":
+                path = code_file(base, project, step["code"])
+                name = path.relative_to(Path(project).resolve()).as_posix()
+                if python_consent.unasked(project, {name: step["connections"]}):
+                    return True
         except NotAllowedError:
             return True
         except (OSError, ValueError):
@@ -475,30 +474,6 @@ def switched_off(steps, base, project):
 
 
 # Running
-
-
-class _Output:
-    """The start and the end of what is printed."""
-
-    def __init__(self):
-        self.head, self.tail, self.left_out = bytearray(), bytearray(), 0
-
-    def add(self, data):
-        if room := _OUTPUT - len(self.head):
-            self.head += data[:room]
-            data = data[room:]
-        self.tail += data
-        if (extra := len(self.tail) - _OUTPUT) > 0:
-            self.left_out += extra
-            del self.tail[:extra]
-
-    def text(self):
-        middle = f"\n… {self.left_out} bytes left out …\n" if self.left_out else ""
-        return (
-            self.head.decode(errors="replace")
-            + middle
-            + self.tail.decode(errors="replace")
-        )
 
 
 def _marked(mark):
@@ -611,6 +586,54 @@ def run(step, tables, *, base, project, run_date=None, notes=None):
     )
 
 
+def spawn(python, folder, limit, project, mark, output, data=None):
+    """Run the child on the request of ``folder`` until it has answered, it
+    ends or ``limit`` seconds have passed. ``data`` is what it reads on its
+    standard input, which holds secrets and so is in no file, no argument and
+    no variable. Returns whether it ran too long and its exit status."""
+    environment = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("ICEBREWER_")
+        and k not in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP")
+    }
+    environment.update(
+        {
+            _MARK: mark,
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONPYCACHEPREFIX": str(folder / "pycache"),
+            "PYTHONUNBUFFERED": "1",
+            "PYTHONIOENCODING": "utf-8",
+        }
+    )
+    # -P: nothing is imported from the folder of the runner itself.
+    child = subprocess.Popen(
+        [python, "-P", _CHILD, str(folder / "request.json")],
+        stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        cwd=Path(project).resolve(),
+        env=environment,
+        start_new_session=True,
+        bufsize=0,
+    )
+    try:
+        if data is not None:
+            # The child reads all of it before any code of the project runs.
+            with contextlib.suppress(BrokenPipeError), child.stdin as pipe:
+                view = memoryview(data)
+                while view:
+                    view = view[pipe.write(view) :]
+        late = _watch(child, limit, mark, output, folder / "reply.json")
+    except BaseException:
+        if child.poll() is None:
+            _end(child, {}, mark)
+        raise
+    finally:
+        child.stdout.close()
+    return late, child.returncode
+
+
 def call(
     content, path, name, tables, settings, *, project, limit, run_date=None, notes=None
 ):
@@ -659,37 +682,8 @@ def call(
             request["inputs"].append(dict(file=str(file)))
             memory.check()
         (folder / "request.json").write_text(json.dumps(request), encoding="utf-8")
-        environment = {
-            k: v
-            for k, v in os.environ.items()
-            if not k.startswith("ICEBREWER_")
-            and k not in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP")
-        }
-        environment.update(
-            {
-                _MARK: mark,
-                "PYTHONDONTWRITEBYTECODE": "1",
-                "PYTHONPYCACHEPREFIX": str(folder / "pycache"),
-                "PYTHONUNBUFFERED": "1",
-                "PYTHONIOENCODING": "utf-8",
-            }
-        )
         output = _Output()
-        # -P: nothing is imported from the folder of the runner itself.
-        child = subprocess.Popen(
-            [python, "-P", _CHILD, str(folder / "request.json")],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            cwd=Path(project).resolve(),
-            env=environment,
-            start_new_session=True,
-            bufsize=0,
-        )
-        try:
-            late = _watch(child, limit, mark, output, folder / "reply.json")
-        finally:
-            child.stdout.close()
+        late, status = spawn(python, folder, limit, project, mark, output)
 
         shown = dict(output=output.text(), inputs=given, file=name)
         seen = ", ".join(
@@ -705,7 +699,7 @@ def call(
         except (OSError, ValueError):
             raise PythonError(
                 f"Python code in {name} ended the process without a result "
-                f"(exit status {child.returncode})",
+                f"(exit status {status})",
                 **shown,
             ) from None
         if "refused" in reply:

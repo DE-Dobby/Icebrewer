@@ -17,6 +17,9 @@ class Errors:
     position: str = _NEVER  # Groups: the line and the column in the SQL.
     missing_table: str = _NEVER  # Group: the table which is no input.
     cast: str = _NEVER  # Groups: the column and the type it did not take.
+    # Group: the words of an error of planning, which is made from names and
+    # types before any row is read.
+    planning: str = _NEVER
     # Plain texts.
     schema: str = "\0"  # Before no_field.
     no_field: str = "\0"  # Followed by the name of a column which is not there.

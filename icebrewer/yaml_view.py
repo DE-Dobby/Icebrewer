@@ -4,6 +4,7 @@ names each step, and nothing in it which opens a door."""
 import json
 import re
 
+from .drafts import plain_names
 from .pipeline import BANDS, codec
 from .privacy import HIDDEN, diagnostic
 from .secret_forms import (
@@ -161,6 +162,13 @@ def shown(text):
             if inner[:1] == ("check",):
                 inner = inner[1:]
             users = named or bool(inner) and inner[0] in NAMES
+            # The connections of a step are their names, which are no secrets
+            # and without which a copy of the file does not run.
+            users = users or (
+                name.value == "connections"
+                and value.id == "sequence"
+                and plain_names([item.value for item in value.value])
+            )
             secretly = (
                 secret
                 or (not users and private(name.value, "headers" in path))

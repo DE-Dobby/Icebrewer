@@ -105,7 +105,7 @@ export function more() {
 }
 
 /** Go on with a failed run, or with what a run of all jobs has left. */
-export async function resume(what: "resume_run" | "resume_all", body: object) {
+export async function resume(what: "resume_run" | "resume_all" | "accept_run" | "start", body: object, then?: () => void) {
   if (store.get().busy) return;
   store.set({ busy: true, error: "", refusal: "" });
   try {
@@ -115,6 +115,7 @@ export async function resume(what: "resume_run" | "resume_all", body: object) {
     // Python was off: asked first, and left off nothing is resumed.
     if (said.python_ask) said = (await askPython(said.python_ask)) ? await ask<Said>(what, body) : {};
     store.set({ refusal: Object.entries(said.refused ?? {}).map(([job, why]) => job + ": " + why).join(" ") });
+    if (!store.get().refusal) then?.();
   } catch (e) {
     // An answer which was lost is told by what the run does now.
     if (!(e instanceof TypeError)) store.set({ refusal: (e as Error).message });

@@ -23,7 +23,7 @@ def test_receive_without_an_answer(browser, one, two, lang):  # noqa: F811
         page.get_by_role("complementary").get_by_role("button", name=t["histSettings"]).click()
         page.get_by_role("button", name=t["histCheck"], exact=True).click()
         receive = page.get_by_role("button", name=t["histReceive"].format(count=1))
-        expect(receive).to_be_visible(timeout=20000)
+        expect(receive).to_be_visible(timeout=60_000)
 
         def lose(route):
             route.fetch()  # received, and the page is not told
@@ -31,7 +31,7 @@ def test_receive_without_an_answer(browser, one, two, lang):  # noqa: F811
 
         page.route("**/changes_receive", lose)
         receive.click()
-        expect(page.get_by_text(t["histLost"])).to_be_visible(timeout=20000)
+        expect(page.get_by_text(t["histLost"])).to_be_visible(timeout=60_000)
         assert (two / "daily.yaml").read_text() == changed(JOB)
         # What was received is not offered again.
         expect(receive).to_have_count(0)

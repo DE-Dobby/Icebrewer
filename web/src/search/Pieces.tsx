@@ -1,5 +1,6 @@
 // The pieces of a Split, as cards, under its settings or its result.
 import { useEffect, useLayoutEffect, useReducer, useRef } from "react";
+import { can, useMe } from "../core/can";
 import { reach } from "../core/graph";
 import { fill, t } from "../core/i18n";
 import { editorRead, onStale } from "../core/server";
@@ -41,6 +42,9 @@ function Next({ step }: { step: string }) {
 
 export function Pieces({ step: key, n }: PanelProps) {
   useEditor();
+  useMe();
+  // Pieces are read as a preview, which an editor makes.
+  const reads = can("step");
   const [, again] = useReducer((x: number) => x + 1, 0);
   const connected = state.E.some((e) => e[1] === key);
   if (!views.has(key)) views.set(key, { document: null, show: 50, table: false });
@@ -98,7 +102,7 @@ export function Pieces({ step: key, n }: PanelProps) {
   const chosen = useRef<string | null>(null);
   const section = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (!connected || (asked.current === signature && askedAt.current === stale)) return;
+    if (!reads || !connected || (asked.current === signature && askedAt.current === stale)) return;
     askedAt.current = stale;
     // Only typing is waited for.
     if (asked.current === signature) return ask();
@@ -112,7 +116,7 @@ export function Pieces({ step: key, n }: PanelProps) {
       ask();
     }, 600);
     return () => clearTimeout(timer);
-  }, [signature, stale]);
+  }, [signature, stale, reads]);
 
   const entry = answers.get(signature) ?? shown.current;
   const data = entry?.data;
@@ -188,5 +192,5 @@ export function Pieces({ step: key, n }: PanelProps) {
         )}
       </>
     );
-  return <section ref={section} className="pieces" id="pieces" aria-label={t("pcTitle")}>{body}</section>;
+  return reads && <section ref={section} className="pieces" id="pieces" aria-label={t("pcTitle")}>{body}</section>;
 }

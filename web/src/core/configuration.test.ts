@@ -26,6 +26,7 @@ const kinds: Record<keyof typeof schema, [Record<string, unknown>, Record<string
   dd: [{ type: "dedupe", key: "id" }, { key: "no", keep: "last" }],
   sql: [{ type: "sql", query: "SELECT 1" }, { query: "SELECT 2" }],
   py: [{ type: "python", code: "a.py", settings: { keep: 10 } }, { code: "b.py", settings: { keep: 3 }, time_limit: 60 }],
+  collect: [{ type: "collect", collect: "step", code: "a.py" }, { code: "b.py", tables: ["a"], connections: ["n"], settings: { per_run: 2 }, time_limit: 60 }],
   chk: [{ type: "check", min_rows: 1 }, { unique: "id", min_rows: 2, not_null: ["a"], range: { a: [1, 2] },
     values: { a: ["x"] }, exists_in: { a: "t.id" }, search: { question: "q" } }],
   load: [{ type: "load", table: "a.b", mode: "append" }, { table: "a.c", mode: "overwrite", key: "id", replace_by: "day",

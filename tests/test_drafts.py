@@ -587,3 +587,13 @@ def test_temporary_read_failure(tmp_path, monkeypatch, failure):
     assert p.read_bytes() == before
     assert api(tmp_path, "get", id=ref["id"])["draft"] == {**ref, **draft()}
     assert api(tmp_path, "put", **draft())["error"] == "draft_changed"
+
+
+def test_connection_names_of_a_collect_step(tmp_path):
+    data = draft()
+    data["state"]["steps"]["unfinished"]["connections"] = ["bitcoin_node"]
+    saved = api(tmp_path, "put", **data)
+    assert saved.get("error") is None
+    for value in (["http://me:sensitive@node"], "sensitive", {"a": "b"}):
+        data["state"]["steps"]["unfinished"]["connections"] = value
+        assert api(tmp_path, "put", **data, **saved)["error"] == "draft_secret"

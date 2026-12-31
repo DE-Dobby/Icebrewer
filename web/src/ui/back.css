@@ -1,0 +1,31 @@
+/* The question before going back. What it says scrolls, its buttons stay. */
+dialog.back { width: min(620px, calc(100vw - 48px)); max-height: calc(100vh - 48px); padding: 22px 24px; flex-direction: column; }
+dialog.back[open] { display: flex; }
+.backBody { overflow: auto; min-height: 0; }
+dialog.back h2 { font-size: 18px; margin-top: 0; }
+.backBody > p { margin: 8px 0 12px; }
+dialog.back .quiet { color: var(--mu); }
+dialog.back .warn { color: var(--od); }
+dialog.back .warn p { margin: 6px 0; }
+dialog.back .down { color: var(--red); font-weight: 600; }
+dialog.back .sp { flex: 1; }
+dialog.back .moves { width: 100%; margin: 0; border: 1px solid var(--ln); border-radius: 10px; border-collapse: separate; border-spacing: 0; table-layout: auto; }
+dialog.back .moves :is(th, td) { padding: 9px 14px; height: auto; border: 0; border-bottom: 1px solid var(--ln); background: none; font-size: 14px; font-variant-numeric: tabular-nums; }
+dialog.back .moves tr:last-child :is(th, td) { border-bottom: 0; }
+dialog.back .moves th { text-align: left; color: inherit; overflow-wrap: anywhere; }
+dialog.back .moves td { text-align: right; }
+.others ul { margin: 4px 0 0; padding-left: 18px; }
+.others p { margin: 12px 0 0; }
+.next { margin: 14px 0 0; padding: 10px 14px; border-radius: 10px; background: var(--bg); }
+.next p { margin: 2px 0; }
+.dropped h3 { font-size: 13.5px; margin: 12px 0 4px; display: flex; gap: 10px; flex-wrap: wrap; }
+.dropped h3 span { font-weight: 400; }
+.dropped .scroll { max-height: 150px; overflow: auto; border: 1px solid var(--ln); border-radius: 8px; }
+dialog.back .dropped table { width: max-content; min-width: 100%; font-size: 12.5px; table-layout: auto; border-collapse: collapse; }
+dialog.back .dropped :is(th, td) { padding: 2px 8px; height: auto; border: 0; border-bottom: 1px solid var(--ln); background: white; white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.dropped thead th { position: static; }
+dialog.back .said { margin: 10px 0 0; }
+dialog.back .tick { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-weight: 600; }
+dialog.back .foot { display: flex; align-items: center; gap: 8px; margin-top: 16px; flex: none; }
+dialog.back .foot .link { border: 0; background: none; padding: 0; font-weight: 600; color: var(--mu); }
+dialog.back .foot .link:hover { color: var(--od); text-decoration: underline; }

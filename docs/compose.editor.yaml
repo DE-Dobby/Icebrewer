@@ -2,13 +2,29 @@ services:
   editor:
     image: ${ICEBREWER_IMAGE:-icebrewer:local}
     pull_policy: never
-    user: "${RUN_AS:?Set RUN_AS to uid:gid}"
-    working_dir: ${PROJECT:?Set PROJECT to an absolute path}
-    volumes:
+    user: &user "${RUN_AS:?Set RUN_AS to uid:gid}"
+    working_dir: &project ${PROJECT:?Set PROJECT to an absolute path}
+    volumes: &volumes
       - "${PROJECT}:${PROJECT}"
+      # The line of runs: the editor sees and stops a scheduled one.
+      - line:/tmp
     mem_limit: 3g
-    environment:
+    environment: &settings
       - ICEBREWER_MEMORY
+      - XDG_CONFIG_HOME=${PROJECT}/.icebrewer/config
     ports:
       - "127.0.0.1:18990:8765"
     command: ["ui", "--publish-port", "18990"]
+  # Starts the saved schedules.
+  scheduler:
+    image: ${ICEBREWER_IMAGE:-icebrewer:local}
+    pull_policy: never
+    user: *user
+    working_dir: *project
+    volumes: *volumes
+    mem_limit: 3g
+    environment: *settings
+    command: ["schedule", "run"]
+    restart: unless-stopped
+volumes:
+  line:

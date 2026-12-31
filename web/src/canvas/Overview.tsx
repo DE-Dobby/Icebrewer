@@ -1,5 +1,6 @@
 // The icon view and the search of a large job (studio.html).
 import type { KeyboardEvent } from "react";
+import { has } from "../core/can.ts";
 import { fill, t, type Key } from "../core/i18n.ts";
 import { otherActive, type overview } from "./overview.ts";
 import type { Band } from "./cards.ts";
@@ -74,9 +75,11 @@ export function Strips({
             <br />
             <span>{data ? `${s.done}/${s.total}` : ""}</span>
             <br />
-            <button className="lbAdd" title={addLabel(s.band)} aria-label={addLabel(s.band)} onClick={() => onAdd(s.band)}>
-              +
-            </button>
+            {has("jobs.edit") && (
+              <button className="lbAdd" title={addLabel(s.band)} aria-label={addLabel(s.band)} onClick={() => onAdd(s.band)}>
+                +
+              </button>
+            )}
           </strong>
           <div className="stripContent">
             <div className="cells">

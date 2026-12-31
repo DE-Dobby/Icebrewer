@@ -123,7 +123,7 @@ def test_every_step_waits_from_the_press_of_run(tmp_path, browser, lang):
     with editor(tmp_path, browser, lang) as page:
         page.click("#go")
         done = page.locator("#cv .n.ok")
-        expect(done).to_have_count(2, timeout=20000)  # a run of the server
+        expect(done).to_have_count(2, timeout=60_000)  # a run of the server
         page.wait_for_load_state("networkidle")
         held = []
         page.route("**/run", lambda route: held.append(route))
@@ -132,5 +132,5 @@ def test_every_step_waits_from_the_press_of_run(tmp_path, browser, lang):
         expect(page.locator("#cv .n.waiting")).to_have_count(2)
         expect(done).to_have_count(0)
         held[0].continue_()
-        expect(done).to_have_count(2, timeout=20000)  # a run of the server
+        expect(done).to_have_count(2, timeout=60_000)  # a run of the server
         expect(page.locator("#cv .n.waiting")).to_have_count(0)

@@ -4,6 +4,7 @@ import { nameMap, parseData } from "./values.ts";
 import { kindText, schema, stepNames } from "./kinds.ts";
 import { t } from "./i18n.ts";
 import type { Edge, Graph, Kind, Step, Steps } from "./types.ts";
+import { edge } from "./graph.ts";
 
 export const csvPath = (path: string) => /\.(?:csv|tsv)(?:\.(?:gz|zst|bz2|xz))?$/i.test(path);
 export const docPath = (path: string) => /(\.(md|markdown|txt|pdf|docx|pptx)|\.\{[a-z0-9,]+\}|\*)$/i.test(path || "");
@@ -162,17 +163,34 @@ function tidyWrite(s: any, n: Step) {
   if (skip.length) s.skip = skip;
 }
 
+/** The nodes of the job file which a card stands for: a collect step has one for each of its tables. */
+export const nodesOf = (key: string, n: Step) => (n.t === "collect" && n.tables?.length ? n.tables.map((table) => key + "." + table) : [key]);
+/** The card which a node of the job file belongs to. */
+export const cardOf = (N: Steps, key: string) => (Object.hasOwn(N, key) || !key.includes(".") ? key : N[key.split(".")[0]]?.t === "collect" ? key.split(".")[0] : key);
+
+/** The node names which the lines into a step stand for. */
+function inputNames({ N, E }: Graph, key: string) {
+  return E.filter((e) => e[1] == key).map(([from, , output]) => {
+    const source = N[from];
+    if (source?.t !== "collect" || !source.tables?.length) return from;
+    // Where there are several and none is said, the step's own name is kept: no run takes it.
+    const table = source.tables.length === 1 ? source.tables[0] : output;
+    return table && source.tables.includes(table) ? from + "." + table : from;
+  });
+}
+
 // Drafts retain inactive fields. Only project the applicable ones into YAML.
 export function serialize({ N, E }: Graph, draft = false): Record<string, any> {
   return nameMap(
-    Object.entries(N).map(([key, n]) => {
+    Object.entries(N).flatMap(([key, n]) => {
+      if (n.t === "collect") return writeCollect(key, n);
       const [type, ...fields] = schema[n.t];
       const s: any = {
         type,
         name: n.defaultTitle ? undefined : n.n,
         x: n.x,
         y: n.y,
-        inputs: E.filter((e) => e[1] == key).map((e) => e[0]),
+        inputs: inputNames({ N, E }, key),
       };
       fields.forEach((f, i) => {
         let v: any = n.c[i][1];
@@ -231,16 +249,40 @@ export function serialize({ N, E }: Graph, draft = false): Record<string, any> {
       }
       if (n.t == "chk") writeRules(s, n);
       if (n.t == "chk" && n.search) s.search = n.search;
+      if (n.t == "chk" && n.warnOnly) s.warn_only = true;
       if (n.t == "load") writeTableSettings(s, n, draft);
       if (n.dateColumn && (draft || n.t === "db" || s.mode === "replace_date")) s.date_column = n.dateColumn;
+      // What replace_from replaces by, and how far back it may reach.
+      if (s.mode === "replace_from") {
+        if (n.replaceColumn !== undefined) s.column = n.replaceColumn;
+        if (n.maxBack !== undefined) s.max_back = n.maxBack;
+      }
       if (n.t === "db" && n.incremental !== undefined) {
         s.incremental = n.incremental;
         if (n.overlap !== undefined) s.overlap = n.overlap;
       }
       if (n.t == "cols") tidyWrite(s, n);
-      return [key, s] as const;
+      return [[key, s] as const];
     }),
   );
+}
+
+function writeCollect(key: string, n: Step) {
+  const given = n.tables?.length ? n.tables : null;
+  return nodesOf(key, n).map((node, i) => [node, {
+    type: "collect",
+    collect: key,
+    name: n.defaultTitle ? undefined : n.n,
+    x: n.x,
+    y: n.y,
+    inputs: [] as string[],
+    code: n.c[0][1],
+    tables: given,
+    output: given ? given[i] : null,
+    ...(n.conns?.length ? { connections: n.conns } : {}),
+    ...(n.settings !== undefined ? { settings: n.settings } : {}),
+    ...(n.timeLimit !== undefined ? { time_limit: n.timeLimit } : {}),
+  }] as const);
 }
 
 /** Keys in an order where every step comes after its inputs. Throws on a cycle. */
@@ -261,7 +303,19 @@ export function order({ N, E }: Graph) {
 /** otherNames: the default names in the other language, by kind. */
 export function openGraph(steps: Record<string, any>, otherNames: Record<string, string>): Graph {
   const N: Steps = Object.create(null), E: Edge[] = [];
+  const cards: Record<string, string> = Object.create(null);
+  for (const [k, s] of Object.entries(steps)) if (s.type === "collect") cards[k] = s.collect;
   for (const [k, s] of Object.entries(steps)) {
+    if (s.type === "collect") {
+      if (Object.hasOwn(N, s.collect)) continue;
+      const text = kindText("collect");
+      N[s.collect] = {
+        t: "collect", c: [[text[2][0][0], s.code ?? ""]], rules: [], x: s.x, y: s.y, s: text[4],
+        n: s.name ?? text[1], defaultTitle: s.name == null,
+        tables: s.tables ?? [], conns: s.connections ?? [], settings: s.settings, timeLimit: s.time_limit,
+      };
+      continue;
+    }
     const kind = (Object.keys(schema) as Kind[]).find((x) => schema[x][0] == s.type);
     if (!kind) throw Error(t("unknown"));
     const text = kindText(kind);
@@ -287,13 +341,14 @@ export function openGraph(steps: Record<string, any>, otherNames: Record<string,
       t: kind,
       c,
       build: s.build, vacant: s.vacant, take: s.take, dateColumn: s.date_column, incremental: s.incremental, overlap: kind === "db" ? s.overlap : undefined,
-      groupMap, metricMap, keep: s.keep, removeMissing: s.remove_missing, parts: s.parts, unreadable: s.unreadable,
+      groupMap, metricMap, keep: s.keep, replaceColumn: kind === "load" ? s.column : undefined, maxBack: kind === "load" ? s.max_back : undefined, removeMissing: s.remove_missing, parts: s.parts, unreadable: s.unreadable,
       mappedKey: s.pendingPairs ? s.mappedKey : !!pairs, listKey: Array.isArray(s.unique ?? s.key), pairs, types: s.types, read: s.read, raw: s.save_raw, overwriteRaw: s.overwrite_raw,
       n: s.name != null && s.name === otherNames[kind] ? text[1]
         : s.name ?? (kind == "load" ? s.table || text[1] : s.table ?? (kind == "chk" ? t("checksTitle") : k)),
       defaultTitle: (kind == "chk" || kind == "load") && s.name == null,
       rules: kind == "chk" ? readRules(s) : [],
       search: s.search && { ...s.search },
+      warnOnly: s.warn_only || undefined,
       x: s.x,
       y: s.y,
       s: text[4],
@@ -302,8 +357,9 @@ export function openGraph(steps: Record<string, any>, otherNames: Record<string,
     };
     if (kind === "cols") tidyRead(N[k], s);
     for (const input of s.inputs || []) {
-      if (!Object.hasOwn(steps, input)) throw Error(t("missing"));
-      E.push([input, k]);
+      // A draft keeps a line whose table is not chosen yet under the collect step's name.
+      if (!Object.hasOwn(steps, input) && !Object.values(cards).includes(input)) throw Error(t("missing"));
+      E.push(edge(cards[input] ?? input, k, steps[input]?.output ?? undefined));
     }
   }
   order({ N, E });

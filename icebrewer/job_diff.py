@@ -8,7 +8,7 @@ from difflib import SequenceMatcher
 from .pipeline import BANDS, compile_graph, dump, parse
 
 # The settings of a job which belong to no step.
-JOB_SETTINGS = ("version", "name", "after", "run_date", "notify", "retry")
+JOB_SETTINGS = ("version", "name", "after", "run_date", "notify", "retry", "hold")
 NOT_SETTINGS = ("type", "inputs", "name")
 ALIKE = 0.6  # How much of two steps of one type must agree to be one step.
 

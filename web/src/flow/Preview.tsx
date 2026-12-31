@@ -1,4 +1,6 @@
 // The preview window: every step and table with its rows, before a run.
+import { took } from "../core/took";
+import { has } from "../core/can";
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { codeFiles } from "../core/code-files";
@@ -6,10 +8,10 @@ import { unwired } from "../core/graph";
 import { fill, t } from "../core/i18n";
 import { kindText } from "../core/kinds";
 import { runDate, startRun } from "../core/run";
-import * as rd from "../core/runDateRules";
+import { loadedText, loadModes, weekday } from "../core/runDateRules";
 import { repeatedKey } from "../core/server";
 import { page, reviewed, taken } from "../core/session";
-import { graphKey, redraw, state } from "../core/store";
+import { dirty, graphKey, redraw, state } from "../core/store";
 import { num } from "../core/values";
 import { fileNotes, warningText } from "../canvas/words";
 import { Details } from "../editor/details";
@@ -60,7 +62,7 @@ function RunDate() {
         runDate.previewChoice = value;
         void calculate(flow.read);
       }} />{" "}
-      <span className="mu" role="status">{[rd.weekday(runDate.preview), rd.loadedText(runDate.preview, flow.day?.previous, rd.loadModes())].filter(Boolean).join(" · ")}</span>
+      <span className="mu" role="status">{[weekday(runDate.preview), loadedText(runDate.preview, flow.day?.previous, loadModes())].filter(Boolean).join(" · ")}</span>
     </span>
   );
 }
@@ -86,7 +88,7 @@ function Status() {
       <>
         <span id="flowState" aria-hidden="true">
           {progress?.waiting ? t("flowClearing") : name ? fill(t("flowStep"), { name, i: num(progress!.index), n: num(progress!.total) }) : t("flowCalculating")}
-          {progress ? ` · ${fill(t("flowSeconds"), { n: num(Math.floor(progress.elapsed)) })}` : null}
+          {progress ? ` · ${took(Math.floor(progress.elapsed))}` : null}
         </span>
         {button("flowStop", t("flowStop"), stop)}
       </>
@@ -184,7 +186,11 @@ function Notes({ chosen }: { chosen: string }) {
     const columns = repeatedKey(step.error);
     return (
       <>
-        <p className="error">{step.error} {fix}{columns ? <span onClickCapture={close}><DupAdd step={chosen} columns={columns} /></span> : null}</p>
+        <p className="error">{step.error} {step.duplicate?.table ? null : fix}
+          {/* Where the table itself holds a key twice, no step before it helps: another key is needed. */}
+          {step.duplicate?.table ? <>{" "}<button type="button" className="bt" id="flowKeys" onClick={() => settings(chosen)}>{t("dupKeys")}</button></>
+            : columns ? <span onClickCapture={close}>{step.duplicate ? " " + fill(t("dupExtra"), { n: num(step.duplicate.extra) }) : null}<DupAdd step={chosen} columns={columns} /></span> : null}
+        </p>
         {step.whole === false ? <p className="mu">{fill(t("flowHeadError"), { n: num(HEAD) })}</p> : null}
       </>
     );
@@ -295,7 +301,7 @@ export function PreviewWindow() {
             <span className="sp" />
             <small id="readAgain" className="mu">{t("readAgain")}</small>
             <button type="button" className="bt" id="closeReport" onClick={close}>{t("close")}</button>
-            <button type="button" className="bt p" id="loadNow" aria-describedby="readAgain" disabled={!ready || bad || s.busy || taken() || !Object.keys(s.N).length} onClick={runNow}>{t("run")}</button>
+            <button type="button" className="bt p" id="loadNow" hidden={!has("jobs.run")} aria-describedby="readAgain" disabled={!ready || bad || s.busy || taken() || !Object.keys(s.N).length} onClick={runNow}>{t(dirty() ? "saveRun" : "run")}</button>
             <Bar />
           </header>
           {s.review ? <p id="previewReload" className="warn">{t("fileReloaded")}</p> : null}

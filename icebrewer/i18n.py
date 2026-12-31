@@ -230,6 +230,49 @@ def cannot_resume(words, reason):
 
 _SAFETY_KO = (
     (
+        r"Held, nothing was loaded: (\S+) would get 0 rows, and usually gets ([\d,]+)",
+        "보류했어요. {0}에 들어갈 행이 0행이라 적재하지 않았어요. 평소에는 {1}행이에요",
+    ),
+    (
+        r"Held, nothing was loaded: (\S+) would get ([\d,]+) rows, and usually gets "
+        r"([\d,]+)",
+        "보류했어요. {0}에 들어갈 행이 {1}행뿐이라 적재하지 않았어요. 평소에는 {2}행이에요",
+    ),
+    (
+        r"The rows of this held run were not kept\. Run again",
+        "보류한 실행의 행을 보관하지 못했어요. 다시 실행해 주세요",
+    ),
+    (
+        r"(\S+) was loaded since this run was held\. Run again",
+        "보류한 뒤에 {0}이(가) 적재됐어요. 다시 실행해 주세요",
+    ),
+    (
+        r"The job changed since this run was held\. Run again",
+        "보류한 뒤에 작업이 바뀌었어요. 다시 실행해 주세요",
+    ),
+    (
+        r"The data of this held run was too large to keep\. Run again",
+        "보류한 실행의 데이터가 보관 한도보다 커서 보관하지 못했어요. 다시 실행해 주세요",
+    ),
+    (
+        r"A source of this held run changed\. Run again",
+        "보류한 뒤에 원본이 바뀌었어요. 다시 실행해 주세요",
+    ),
+    (r"No held run to load", "적재할 보류 실행이 없어요"),
+    (
+        r"((?:.+?: )?)expected true, false, or below: a number between 0 and 1 "
+        r"and adding: true or false",
+        "{0}true, false, 또는 0과 1 사이의 below와 true/false인 adding을 적어 주세요",
+    ),
+    (r"((?:.+?: )?)expected true or false", "{0}true나 false를 적어 주세요"),
+    (
+        r"--accept loads the held run as it was read\. It cannot be used with "
+        r"--resume, --from-start, --date or --transform-only",
+        "--accept는 보류한 실행을 읽은 그대로 적재해요. --resume, --from-start, "
+        "--date, --transform-only와 함께 쓸 수 없어요",
+    ),
+    (r"warn_only must be true or false", "warn_only는 true나 false여야 해요"),
+    (
         r"((?:.+?: )?)The file is one object which holds a list in (.+), written over "
         r"several lines, which is not read\. Write it on one line, or save the list "
         r"itself as the file",
@@ -334,6 +377,118 @@ _SAFETY_KO = (
     (
         r"The job has no run_date, so a date cannot be chosen(?:\. Add run_date: \{days_ago: 1\})?",
         "작업에 run_date가 없어 날짜를 고를 수 없어요. run_date: {{days_ago: 1}}을 추가하세요.",
+    ),
+    (
+        r"mode: replace_from needs column",
+        "mode: replace_from에는 column이 필요해요.",
+    ),
+    (
+        r"column and max_back require replace_from",
+        "column과 max_back은 mode: replace_from에서만 쓸 수 있어요.",
+    ),
+    (
+        r"max_back must be a whole number, or a time such as 7d or 12h",
+        "max_back은 정수이거나 7d, 12h 같은 기간이어야 해요.",
+    ),
+    (
+        r"max_back must be a time such as 7d for this column",
+        "이 열의 max_back은 7d 같은 기간이어야 해요.",
+    ),
+    (
+        r"max_back must be a whole number for this column",
+        "이 열의 max_back은 정수여야 해요.",
+    ),
+    (
+        r"replace_from needs a Python collect step\. Use upsert",
+        "replace_from은 Python 수집 단계 뒤에서만 쓸 수 있어요. upsert를 써 주세요.",
+    ),
+    (
+        r"(.+): yield ReplaceFrom\(value\) before the rows, as the table uses replace_from",
+        "{}: replace_from을 쓰는 테이블이라 행을 보내기 전에 ReplaceFrom(값)을 보내야 해요.",
+    ),
+    (
+        r"(\d+) rows of (.+) are below ReplaceFrom\((.+)\) or have no (.+)\. Nothing was saved",
+        "{1}의 행 {0}개가 ReplaceFrom({2})보다 앞이거나 {3} 값이 없어요. 아무것도 저장하지 않았어요.",
+    ),
+    (
+        r"ReplaceFrom\((.+)\) lies further below the newest (.+) of (.+) \((.+)\) than max_back allows\. Nothing was saved\. If this is right, raise max_back",
+        "ReplaceFrom({0})가 {2}의 가장 새 {1}({3})보다 max_back 한도 넘게 앞이에요. 아무것도 저장하지 않았어요. 맞다면 max_back을 늘려 주세요.",
+    ),
+    (
+        r"ReplaceFrom\((.+)\) does not fit column (.+), which is (.+)\. Nothing was saved",
+        "ReplaceFrom({})는 {} 열의 형식({})에 맞지 않아요. 아무것도 저장하지 않았어요.",
+    ),
+    (
+        r"replace_from column (.+) does not reach the table",
+        "replace_from의 column {}이(가) 테이블까지 오지 않아요.",
+    ),
+    (
+        r"replace_from column (.+) is (.+), not a whole number, date or timestamp\. Nothing was saved",
+        "replace_from의 column {}은(는) {}이에요. 정수, 날짜, 시각 열이어야 해요. 아무것도 저장하지 않았어요.",
+    ),
+    (
+        r"The table has no replace_from column (.+)\. Nothing was saved",
+        "테이블에 replace_from의 column {} 열이 없어요. 아무것도 저장하지 않았어요.",
+    ),
+    (
+        r"A collect step gives a part of the data, so upsert cannot use replace_by or remove_missing here",
+        "수집 단계는 데이터의 일부만 주므로 upsert에 replace_by나 remove_missing을 쓸 수 없어요.",
+    ),
+    (
+        r"This catalog cannot save (\d+) tables together, so a stop between them would lose or double rows\. Use the local catalog or one which offers transactions/commit, or give each table a collect step of its own",
+        "이 카탈로그는 테이블 {}개를 한 번에 저장할 수 없어요. 중간에 멈추면 행이 빠지거나 겹칠 수 있어 실행하지 않아요. 로컬 카탈로그나 transactions/commit을 지원하는 카탈로그를 쓰거나, 테이블마다 수집 단계를 나눠 주세요.",
+    ),
+    (
+        r"The catalog refused to save (\d+) tables together \(403\)\. It asks for more rights than for one table: Polaris also needs TABLE_CREATE",
+        "카탈로그가 테이블 {}개를 한 번에 저장하는 것을 거부했어요(403). 테이블 하나를 저장할 때보다 많은 권한이 필요해요. Polaris는 TABLE_CREATE 권한도 필요해요.",
+    ),
+    (
+        r"The catalog saved only some of the tables which were to be saved together: (.+)\. Roll them back to the same run",
+        "함께 저장해야 할 테이블 중 일부만 저장됐어요({}). 같은 실행으로 되돌려 주세요.",
+    ),
+    (
+        r"The answer of the catalog was lost, and the tables do not show the run\. Nothing was seen to be saved\. Run again",
+        "카탈로그의 응답을 받지 못했고 테이블에도 이번 실행이 없어요. 저장된 것이 보이지 않아요. 다시 실행해 주세요.",
+    ),
+    (
+        r"Staged load has (\d+) rows, expected (\d+)",
+        "저장 준비한 결과의 행 수가 {}개로, 예상한 {}개와 달라요. 아무것도 저장하지 않았어요.",
+    ),
+    (
+        r"Table has been updated by another process: (.+)",
+        "다른 작업이 {} 테이블을 먼저 바꿨어요. 다시 실행해 주세요.",
+    ),
+    (
+        r"The catalog refused the commit \((\d+)\): (.*)",
+        "카탈로그가 저장을 거부했어요({}): {}",
+    ),
+    (
+        r"This run is already saved in some tables of the collect step and not in (.+)\. Nothing was saved\. Run again with a new run ID",
+        "이 실행은 수집 단계의 일부 테이블에만 저장돼 있고 {}에는 없어요. 아무것도 저장하지 않았어요. 새 실행 ID로 다시 실행해 주세요.",
+    ),
+    (
+        r"Since the last run of (.+) these changed: (.+)\. Run once with --new-tables from-start to build its tables anew from the source, or with --new-tables from-now to read on, which leaves rows out for good: each table gets none of those between the position it was read to and now \(table: position, - for a table without rows: (.+)\)\. For a renamed step also write --was NEW=OLD, and it reads on without a gap",
+        "{0}의 지난 실행 이후 바뀐 것: {1}. 테이블을 원본에서 새로 만들려면 --new-tables from-start로, 이어서 읽으려면 --new-tables from-now로 한 번 실행해 주세요. from-now는 행이 영영 빠져요. 각 테이블은 읽어 둔 위치 뒤부터 지금까지의 행을 받지 않아요(테이블: 읽은 위치, 행이 없는 테이블은 -: {2}). 이름을 바꾼 단계라면 --was 새이름=옛이름도 적어 주세요. 그러면 빠지는 행 없이 이어 읽어요.",
+    ),
+    (
+        r"(.+) was written by something else since the last collect\. Roll it back, collect into a new table, or run once with --new-tables from-start",
+        "{}은(는) 마지막 수집 뒤에 다른 쪽에서 썼어요. 되돌리거나, 새 테이블에 수집하거나, --new-tables from-start로 한 번 실행해 주세요.",
+    ),
+    (
+        r"(.+): from-start cannot build it, because the source gives several rows for one key and which is the newest is not known here\. Run with --new-tables from-now, or give one row for each key in collect\(\)",
+        "{}: 원본이 한 키에 여러 행을 주고 여기서는 어느 것이 최신인지 알 수 없어서 from-start로 만들 수 없어요. --new-tables from-now로 실행하거나 collect()에서 키마다 한 행만 주세요.",
+    ),
+    (
+        r"(.+): no position of (.+) is saved in its tables",
+        "{}: 테이블에 {}의 위치가 없어요.",
+    ),
+    (
+        r"(.+): nothing was read from the start, so no table was replaced",
+        "{}: 처음부터 읽은 행이 없어서 어떤 테이블도 바꾸지 않았어요.",
+    ),
+    (
+        r"(.+): replace_from replaces what one collect step read again, so no other rows can be united into it\. Use upsert, or remove the union",
+        "{}: replace_from은 수집 단계 하나가 다시 읽은 범위를 바꿔요. 다른 행을 union으로 합칠 수 없어요. upsert를 쓰거나 union을 지워 주세요.",
     ),
     (
         r"date_column needs a table\. In a query, use \$run_date",
@@ -600,6 +755,24 @@ def _names(value):
     return ", ".join(map(str, found)) if isinstance(found, list) else value
 
 
+# What stops the start of a server with sign-in comes as an English sentence.
+# These are labels too, so a message is one of them only as a whole.
+_AT_START = (
+    "urlAndPublish",
+    "noSignInNeedsPublish",
+    "hostNeedsUrl",
+    "needsSignIn",
+    "badUrl",
+    "urlNotHttps",
+    "firstPasswordFile",
+    "firstPasswordNeeded",
+    "passwordShort",
+    "passwordLong",
+    "passwordDocumented",
+    "recordDays",
+)
+
+
 def translate_error(message, lang, names=None):
     from .database import localized_failure
     from .run_date import ZONE_CHANGED
@@ -609,6 +782,9 @@ def translate_error(message, lang, names=None):
     # A step which was stopped is said already: no advice about the data goes before it.
     if not message or message == strings(lang)["runStoppedStep"]:
         return message
+    for key in _AT_START:
+        if message == strings("en")[key]:
+            return strings(lang)[key]
     message = _COUNTS.sub(lambda m: f"{int(m[0]):,}", message)
     if lang == "ko":
         for pattern, translation in _SAFETY_KO:
@@ -820,6 +996,27 @@ def size_text(value):
         if value >= scale:
             return f"{value / scale:,.1f} {unit}"
     return f"{value:,} B"
+
+
+def scheduled_marks(run, t):
+    """What a line of history says of a scheduled run."""
+    found = []
+    if due := run.get("scheduled"):
+        clock = datetime.fromisoformat(due).astimezone().strftime("%H:%M")
+        found.append(t["historyScheduled"].format(time=clock))
+    if run.get("late"):
+        found.append(t["historyLate"])
+    if run.get("filled"):
+        found.append(t["historyFilled"])
+    if (quiet := run.get("quiet")) and quiet["runs"] > 1:
+        first, last = (
+            datetime.fromisoformat(quiet[k]).astimezone().strftime("%H:%M")
+            for k in ("first", "last")
+        )
+        found.append(
+            t["historyQuiet"].format(count=quiet["runs"], first=first, last=last)
+        )
+    return found
 
 
 def format_time(value, lang):
@@ -1056,7 +1253,11 @@ def stopped_said(run, lang):
     return t["runStoppedNone"]
 
 
-def held_because(name, lang):
+def held_because(name, lang, held=False):
+    """Why a job which follows ``name`` did not run: that one failed, or with
+    ``held`` its run was held back."""
+    if held:
+        return strings(lang)["heldWaits"].format(job=with_subject(name, lang))
     return strings(lang)["heldBecause"].format(job=with_subject(name, lang))
 
 
@@ -1153,7 +1354,7 @@ def display(data, cmd, lang):
             r = j["last"] or {}
             state = label(r.get("status", "never"))
             if blocked := r.get("blocked_by"):
-                state += " (" + held_because(blocked["name"], lang) + ")"
+                state += " (" + held_because(blocked["name"], lang, blocked.get("held")) + ")"
             print(
                 j["id"],
                 j["name"],
@@ -1204,11 +1405,12 @@ def display(data, cmd, lang):
                         else []
                     ),
                     *(
-                        [held_because(r["blocked_by"]["name"], lang)]
+                        [held_because(r["blocked_by"]["name"], lang, r["blocked_by"].get("held"))]
                         if r.get("blocked_by")
                         else []
                     ),
                     *([t["runDate"] + " " + r["run_date"]] if r.get("run_date") else []),
+                    *scheduled_marks(r, t),
                     *unconfirmed(r),
                     *(
                         t[v["raw_status"]] + " " + v["raw"]
@@ -1220,7 +1422,7 @@ def display(data, cmd, lang):
                 # What happened before the run went on, the newest first.
                 for a in reversed(r.get("attempts", [])):
                     said = (
-                        held_because(a["name"], lang)
+                        held_because(a["name"], lang, a.get("held"))
                         if a["status"] == "not_run"
                         else " · ".join(
                             filter(
@@ -1244,8 +1446,9 @@ def display(data, cmd, lang):
 
     failed_preview = cmd == "verify" and not data["ok"]
     if failed_preview:
-        for error in data["errors"]:
-            emit(translate_error(error, lang))
+        # A check and its load, and the tables of one collect step, fail alike.
+        for line in dict.fromkeys(translate_error(e, lang) for e in data["errors"]):
+            emit(line)
     if cmd == "run" and data.get("tables_total") == 0:
         emit(t["noDestination"])
     if data.get("run_id"):
@@ -1273,6 +1476,15 @@ def display(data, cmd, lang):
             )
             emit(t[s["raw_status"]], s["raw"], *saved)
         rows = s.get("rows")
+        if cmd == "verify" and (read := s.get("collect")) and rows is not None:
+            said = [t["collectRead"].format(step=names.get(k, k), rows=number(rows))]
+            if read["stopped"]:
+                said.append(t["collectStopped"])
+            elif read["more"]:
+                said.append(t["positionMore"])
+            if read["label"]:
+                said.append(t["position"].format(label=read["label"]))
+            emit(" · ".join(said))
         if failed_preview and "table" in s:
             # A comparison may finish before schema validation or a later
             # target fails. Only the diagnostics are meaningful in this case.
@@ -1349,6 +1561,10 @@ def display(data, cmd, lang):
                 status = "stepAlreadyDone"
             elif status == "skipped" and s.get("outcome") == "no_new_files":
                 status = "noNewFiles"
+            elif s.get("outcome") == "nothing_new" or (
+                "replaced" in s and s.get("outcome") == "unchanged"
+            ):
+                status = "nothingNew"
             elif status == "skipped" and not s.get("outcome"):
                 status = "notStarted"
             elif status == "blocked":
@@ -1361,6 +1577,17 @@ def display(data, cmd, lang):
                 if rows is not None
                 else "—",
                 f"{s['duration']:,.3f}" + t["sec"] if "duration" in s else "",
+            )
+        replaced = s.get("replaced")
+        # A preview counts the rows it would replace under the same name.
+        if isinstance(replaced, dict) and (
+            int(replaced["removed"]) or int(replaced["above"])
+        ):
+            emit(
+                t["collectReplaced"].format(
+                    removed=f"{int(replaced['removed']):,}",
+                    new=f"{int(replaced['above']):,}",
+                )
             )
         if a.get("inputs") and "table" not in s:
             emit(
@@ -1414,9 +1641,11 @@ def display(data, cmd, lang):
         for w in warnings:
             kind = w["kind"]
             # The run itself says it on stderr. A record of it says it here.
-            if kind.startswith("newFiles") and cmd == "run":
+            if (kind.startswith("newFiles") or kind == "checkWarned") and cmd == "run":
                 continue
-            if kind == "emptied" or kind.startswith("newFiles"):
+            if kind in ("emptied", "collectEdited", "collectLacks", "dayThere", "checkWarned") or kind.startswith(
+                "newFiles"
+            ):
                 emit("⚠", t[kind].format(**w))
                 continue
             parts = [label(kind)]
@@ -1545,7 +1774,8 @@ def display(data, cmd, lang):
         if not failed_preview and s.get("error") and "locations" not in data:
             emit(translate_error(s["error"], lang))
     for job, reason in data.get("skipped_downstream", {}).items():
-        emit(t[SKIPPED.get(reason, "skippedParents")].format(job=job))
+        said = data.get("called", {}).get(job, job)
+        emit(t[SKIPPED.get(reason, "skippedParents")].format(job=said))
     for job, result in data.get("downstream", {}).items():
         emit(job)
         display(result, cmd, lang)

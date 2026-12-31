@@ -1,12 +1,15 @@
 // The figures and rows shown before a run: what was asked, how far it is, and
 // which step the preview window stands on.
-import { t } from "../core/i18n.ts";
+import { proposals } from "../core/proposals.ts";
+import { fill, t } from "../core/i18n.ts";
+import { has } from "../core/can.ts";
+import { codeFiles } from "../core/code-files.ts";
 import { read as recall, write as remember } from "../core/kept-in-browser.ts";
 import { askPython } from "../core/python-ask.ts";
 import { runDate } from "../core/run.ts";
 import { readData, request } from "../core/server.ts";
-import { page, refresh, waitedFor } from "../core/session.ts";
-import { graphKey, redraw, serialize, state } from "../core/store.ts";
+import { checkNewTables, page, refresh, waitedFor } from "../core/session.ts";
+import { configuration, graphKey, redraw, serialize, state } from "../core/store.ts";
 
 export interface FlowStep {
   state: "ok" | "error" | "unfinished" | "blocked" | "deferred";
@@ -46,6 +49,8 @@ export interface FlowStep {
   documents?: any;
   unreadable?: any[];
   repeated?: boolean;
+  /** Of an upsert whose key stands twice: the rows one per key would drop, and whether the table has it too. */
+  duplicate?: { extra: number; table: boolean };
   /** Of a table whose source reads only changed rows. */
   incremental?: { column: string; type: string; since: string | null; overlap: number; read: number | null; joined: boolean };
 }
@@ -68,6 +73,11 @@ const empty = () => ({
   graph: "",
   run: undefined as string | undefined,
   day: null as any,
+  /** The settings which this was calculated with, and when. */
+  config: "",
+  readAt: 0,
+  /** The server's mark of the code and files which were read. */
+  stamp: "",
 });
 export const flow = {
   open: false,
@@ -135,9 +145,13 @@ export function groups(): { name: string; keys: string[] }[] {
 }
 
 // ---- the window ----
+/** The page may fetch the window only now (editor/preview.tsx). */
+export const view = { fetched: () => Promise.resolve(true) };
 let opening = false;
 /** Opens on the step it was asked for, or on the first table. */
 export async function open(step?: string, date: string | null = null) {
+  // A preview calculates the steps of the page: of who may change the job.
+  if (!has("jobs.edit")) return;
   // The dialog says that it was closed a moment after it is gone.
   if (flow.open && !page.dialogOpen()) closed();
   // A window opened over that check left the question it asks without effect.
@@ -146,7 +160,15 @@ export async function open(step?: string, date: string | null = null) {
     return redraw();
   }
   if (state.busy || state.liveRun || opening || flow.open || page.focusDate()) return;
+  proposals.take();
   opening = true;
+  if (codeFiles.naming.size) await codeFiles.named();
+  // The window stands before anything is calculated, so that a question which
+  // the calculation asks opens over it and not under it.
+  if (!(await view.fetched())) {
+    opening = false;
+    return;
+  }
   // Behind the window the page is not read anew, so what changed on the disk comes first.
   waitedFor(true);
   let known = false;
@@ -159,11 +181,13 @@ export async function open(step?: string, date: string | null = null) {
     if (!page.dialogOpen()) state.alert ||= t("actionError");
     return redraw();
   }
+  // A table which is to be made and is there already is said in the window.
+  await checkNewTables();
   flow.open = true;
   flow.at = graphKey();
   flow.opened++;
   state.alert = "";
-  flow.step = step ?? groups()[0]?.keys[0] ?? null;
+  flow.step = step ?? Object.keys(state.N).find((k) => state.N[k].t === "load") ?? groups()[0]?.keys[0] ?? null;
   flow.view = null;
   flow.said = "";
   // What took a while to calculate is not thrown away.
@@ -173,6 +197,20 @@ export async function open(step?: string, date: string | null = null) {
   runDate.previewChoice = date;
   void calculate("auto");
 }
+/** The rows of the steps for the strip under the canvas, without the window.
+    They are calculated once for all steps, and kept until a setting changes. */
+export async function readRows() {
+  if (state.busy || state.liveRun || flow.asking || page.focusDate()) return;
+  if (flow.graph !== graphKey()) Object.assign(flow, empty());
+  flow.options = { key: "", tolerance: "0", against: "" };
+  runDate.previewChoice = null;
+  await calculate("auto");
+}
+/** The calculation which was made of the settings as they are now. */
+/** The settings and the code which rows are read with. SQL stands in the
+    settings; code of its own file is counted as it changes. */
+const sampleKey = () => configuration() + "#" + codeFiles.version;
+export const sampled = () => !!flow.config && flow.config === sampleKey();
 export function closed() {
   flow.open = false;
   void stop();
@@ -225,7 +263,7 @@ export async function calculate(read: Read, asked = false): Promise<void> {
     redraw();
     void follow(seq, () => answered);
   }, LATE);
-  const graph = graphKey();
+  const graph = graphKey(), config = sampleKey();
   let answer: any;
   try {
     const date = page.runDateFor("preview"), { key, tolerance, against } = flow.options;
@@ -254,10 +292,13 @@ export async function calculate(read: Read, asked = false): Promise<void> {
   if (flow.seq !== seq || answer.superseded) return;
   const long = flow.shown;
   ended(seq);
+  // Where the table itself holds a key twice, the advice to remove duplicates would not help.
+  for (const [k, r] of Object.entries<any>(answer.results ?? {}))
+    if (r.duplicate?.table && state.N[k]) r.error = fill(t("dupHeld"), { columns: state.N[k].c[2]?.[1] ?? "" });
   if (answer.results)
     Object.assign(flow, {
       steps: Object.assign(Object.create(null), answer.results), scope: answer.scope, seen: answer.seen, read,
-      errors: answer.errors ?? [], graph, run: state.runs[0]?.run_id, day: answer.run_date ?? null,
+      errors: answer.errors ?? [], graph, config, readAt: Date.now(), stamp: answer.stamp ?? "", run: state.runs[0]?.run_id, day: answer.run_date ?? null,
     });
   else if (!answer.stopped)
     flow.problem = answer.conflict ? t("fileChanged") : answer.busy ? t("flowAfterRun") : answer.memory ? t("flowMemory") : answer.error || t("actionError");
@@ -302,7 +343,7 @@ export interface Rows {
   total: number | null;
   whole: boolean;
   /** `was` is the type in the table now, or null for a column which it lacks. */
-  columns: { name: string; type: string; was?: string | null; gone?: boolean }[];
+  columns: { name: string; type: string; was?: string | null; gone?: boolean; facts?: { empty: number; range?: [string, string]; top?: [string, number]; distinct?: number } }[];
   rows: (string | null)[][];
   /** What happens to each row, or the rule it breaks. */
   marks?: string[];

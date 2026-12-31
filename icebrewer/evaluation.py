@@ -8,7 +8,7 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import files, formats, memory
+from . import connections, files, formats, memory, own_files
 from .state import nfc
 
 TOP = 3
@@ -73,9 +73,21 @@ def digest(path):
         return None
 
 
+def data_only(path):
+    """Refuse what is no list of questions before an error could quote it, where
+    others than the owner of the server work."""
+    root = connections.bound_project()
+    if not own_files.guarded(root):
+        return
+    own_files.refuse(path, root)
+    if path.suffix.lower() != ".csv":
+        raise ValueError(f"The questions file {path.name} must be a .csv file")
+
+
 def read_questions(path):
     """``[{question, documents, row}]`` of a CSV, one for each question."""
     path = Path(path)
+    data_only(path)
     try:
         before = files.stamp(path)
         data = path.read_bytes()
@@ -256,7 +268,8 @@ def trial(cat, table, questions, base, top=None):
     """The list tried on the table as it is, for the editor."""
     top = TOP if top is None else top
     path, top, _ = settings(dict(questions=questions, top=top, min=0))
-    with within(base):
+    project = own_files.project_of(base) or base
+    with within(base), connections.project(project):
         report = evaluate(cat, table, listed(base, path), top)
     return summary(report["results"], top)
 

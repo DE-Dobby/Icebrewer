@@ -84,7 +84,8 @@ const open: Ask = (asked: Asked, t) =>
       failed.textContent = "";
       try {
         // Only the files as they were listed here.
-        const said = await readPlain<{ error?: string }>(await send("python", { op: "enable", files: Object.fromEntries(asked.files.map((f) => [f.path, f.sha256])) }, AbortSignal.timeout(30000)));
+        const said = await readPlain<{ error?: string }>(await send("python", { op: "enable", files: Object.fromEntries(asked.files.map((f) => [f.path, f.sha256])),
+          connections: Object.fromEntries(asked.files.map((f: any) => [f.path, f.connections ?? []])) }, AbortSignal.timeout(30000)));
         sending = false;
         if (!said.error) return done(true);
         failed.textContent = said.error;

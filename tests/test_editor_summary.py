@@ -300,10 +300,10 @@ def test_large_input_waits_for_count(tmp_path, browser, lang):  # noqa: F811
     with editor(tmp_path, browser, lang) as page:
         page.locator(".n[data-k=step]").click()
         count = page.locator("#stepEffect button")
-        count.wait_for(timeout=20000)
+        count.wait_for(timeout=60_000)
         assert count.inner_text() == t["summaryCountNow"]
         count.click()
-        page.locator("#stepEffect.done").wait_for(timeout=30000)
+        page.locator("#stepEffect.done").wait_for(timeout=60_000)
         assert t["summaryCountedAt"].split("{")[0].strip() in page.inner_text(
             "#stepEffect"
         )
@@ -351,7 +351,7 @@ def test_awkward_names_and_times_run(tmp_path, browser, lang):  # noqa: F811
         assert after["group_by"] == before["group_by"]
         saved(page, tmp_path)
         page.click("#go")
-        page.locator(".n.ok[data-k=step]").wait_for(timeout=20000)
+        page.locator(".n.ok[data-k=step]").wait_for(timeout=60_000)
 
 
 @pytest.mark.parametrize("lang", LANGS)

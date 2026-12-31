@@ -55,6 +55,8 @@ export function Chooser({ view, actions }: { view: View; actions: Actions }) {
             </button>
           ))}
         </nav>
+        {/* The folders are those of the computer which runs Icebrewer, not of the browser. */}
+        <p id="chooserWhere">{t("browseWhere")} <code>docker run -v /data:/data …</code></p>
         <input
           type="search"
           id="chooserFilter"

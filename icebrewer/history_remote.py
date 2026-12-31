@@ -363,6 +363,7 @@ def join(root, repo, tip, theirs, written):
         history.commit_message(title, "merge", {}),
         merged=theirs,
         always=True,
+        author=history.signer(),
     )
 
 
@@ -591,6 +592,7 @@ def receive(root, expect, choices=None):
                     joined,
                     merged=theirs,
                     always=True,
+                    author=history.signer(),
                 )
     except GitError as exc:
         raise history.failure(exc) from exc

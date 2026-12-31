@@ -4,7 +4,7 @@ from urllib.parse import urljoin
 
 import pytest
 from editor_core import LANGS, browser, calculated, editor, open_step, until  # noqa: F401  (a fixture)
-from test_line_pages import HELD, project, rows, terminal, until_there  # noqa: F401  (a fixture)
+from test_line_pages import APART, HELD, project, rows, terminal, until_there  # noqa: F401  (a fixture)
 from test_line_register import listed, register, row
 
 from icebrewer import i18n, jobs, project_files
@@ -47,7 +47,7 @@ def test_edits_stay_good_while_the_list_registers_the_file(project, browser, lan
         for name in ("stock", "loose"):
             (project / f"{name}.go").touch()
         assert other.wait(30) == 0
-        expect(page.locator("#line")).to_be_hidden(timeout=20000)
+        expect(page.locator("#line")).to_be_hidden(timeout=60_000)
         assert "loose" in {j["id"] for j in jobs.listing(project)}
         with page.expect_response("**/revision"):
             page.evaluate("window.dispatchEvent(new Event('focus'))")
@@ -74,7 +74,7 @@ def test_a_change_from_outside_is_still_said_after_a_run_of_the_list(project, br
         file = project / "loose.yaml"
         file.write_text(file.read_text() + "# another hand\n")
         (project / "loose.go").touch()
-        expect(page.locator("#line")).to_be_hidden(timeout=20000)
+        expect(page.locator("#line")).to_be_hidden(timeout=60_000)
         page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(page.locator("#conflict[open]")).to_have_count(1)
 
@@ -102,7 +102,7 @@ def test_the_header_box_says_no_table_is_as_before_after_a_part_was_loaded(proje
             shows(page, f"?file={name}.yaml")
             page.click("#go")
             summary = t["loadedSummary"].format(loaded=loaded, total=loaded + 1)
-            expect(page.locator("#loadSummary")).to_have_text(summary, timeout=20000)
+            expect(page.locator("#loadSummary")).to_have_text(summary, timeout=60_000)
             open_step(page, "extra")
             note = page.locator("#csvHeader [data-stopped]")
             expect(note).to_contain_text(t["headerStopped"].format(columns="amount"))
@@ -133,7 +133,7 @@ def test_an_open_preview_follows_the_run_which_ends(project, browser, lang):  # 
         same = page.locator("#report [data-view=same]")
         expect(same).to_have_count(0)
         (project / "orders.go").touch()
-        expect(page.locator("#loadNow")).to_be_enabled(timeout=20000)
+        expect(page.locator("#loadNow")).to_be_enabled(timeout=60_000)
         expect(same).to_have_text(f"{t['flowSame']} 2")
     assert rows(project, "orders") == 2
 
@@ -156,7 +156,7 @@ def test_a_run_whose_file_was_lost_leaves_the_line(project, browser, lang, lost)
         for name in ("stock", "loose"):
             (project / f"{name}.go").touch()
         assert other.wait(30) == 0
-        expect(page.locator("#line")).to_be_hidden(timeout=20000)
+        expect(page.locator("#line")).to_be_hidden(timeout=60_000)
     assert rows(project, "loose") == 2
 
 
@@ -191,7 +191,7 @@ def test_a_first_run_is_no_empty_history_and_says_what_save_waits_for(project, b
         expect(page.locator("#line .kept")).to_have_text(t["lineAfterSave"])
         expect(page.locator("#save")).to_have_attribute("title", t["lineAfterSave"])
         (project / "users.go").touch()
-        expect(page.locator("#line")).to_be_hidden(timeout=20000)
+        expect(page.locator("#line")).to_be_hidden(timeout=60_000)
         expect(page.locator("#save")).to_be_enabled()
 
 
@@ -209,7 +209,7 @@ def test_a_failed_file_is_listed_among_many(project, browser):  # noqa: F811
         expect(row(page, "zlast")).to_have_count(0)
         page.fill("#jobSearch", "zlast")
         pressed(page, "zlast")
-        expect(row(page, "zlast")).to_have_attribute("data-state", "failed", timeout=20000)
+        expect(row(page, "zlast")).to_have_attribute("data-state", "failed", timeout=60_000)
         page.fill("#jobSearch", "")
         expect(row(page, "file00")).to_have_count(1)
         expect(row(page, "zlast")).to_have_attribute("data-state", "failed")
@@ -243,7 +243,7 @@ def test_the_result_opens_from_a_table_as_soon_as_the_job_is_done(project, brows
         expect(page.locator("#line")).not_to_contain_text(t["lineAfterThis"])
         page.locator("#cv .n").last.click()
         (project / "answer.go").touch()
-        expect(page.locator("#st")).to_have_text(t["success"], timeout=20000)
+        expect(page.locator("#st")).to_have_text(t["success"], timeout=60_000)
         expect(page.locator("#exportTable")).to_be_visible()
 
 
@@ -270,12 +270,12 @@ def test_a_pressed_run_is_not_lost_where_the_page_is_left(project, browser, lang
             jobs.apply(project, file)
         stock.locator("a.title").click()
         if refused:
-            expect(page.locator("#error")).not_to_be_empty(timeout=20000)
+            expect(page.locator("#error")).not_to_be_empty(timeout=60_000)
             assert page.url.endswith("/jobs")
             return
         page.wait_for_url("**/?job=stock")
         expect(page.locator("#st")).to_have_text(
-            i18n.strings(lang)["success"], timeout=20000
+            i18n.strings(lang)["success"], timeout=60_000
         )
     assert rows(project, "stock") == 2
 
@@ -323,10 +323,10 @@ def test_the_browser_asks_before_a_pressed_run_is_lost(project, browser, end):  
         if end == "taken":
             page.wait_for_url("**/?job=stock")
             expect(page.locator("#st")).to_have_text(
-                i18n.strings("en")["success"], timeout=20000
+                i18n.strings("en")["success"], timeout=60_000
             )
         else:
-            expect(page.locator("#error")).not_to_be_empty(timeout=20000)
+            expect(page.locator("#error")).not_to_be_empty(timeout=60_000)
             expect(stock.locator(".run")).to_be_enabled()
             page.reload()
             page.locator("#items tr[data-id]").first.wait_for()
@@ -350,7 +350,7 @@ def test_what_is_open_in_a_step_stays_when_the_run_ends(project, browser, lang):
         search.fill("i")
         (project / "orders.go").touch()
         completed = i18n.strings(lang)["success"]
-        expect(page.locator("#st")).to_have_text(completed, timeout=20000)
+        expect(page.locator("#st")).to_have_text(completed, timeout=60_000)
         expect(page.locator("#line")).to_be_hidden()
         expect(search).to_have_value("i")
         expect(search).to_be_focused()
@@ -368,7 +368,7 @@ def test_an_open_job_which_the_list_runs_is_no_change_from_outside(project, brow
         other.goto(page.url)
         listed(other)
         pressed(other, "loose")
-        expect(row(other, "loose")).to_have_attribute("data-state", "success", timeout=20000)
+        expect(row(other, "loose")).to_have_attribute("data-state", "success", timeout=60_000)
         with page.expect_response("**/revision"):
             page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(page.locator(".n[data-k=loose]")).to_contain_text("2")
@@ -384,7 +384,7 @@ def test_edits_made_while_the_draft_of_a_run_goes_are_kept(project, browser, lan
     from playwright.sync_api import expect
 
     t, slow = i18n.strings(lang), []
-    with editor(project, browser, lang, HELD) as page:
+    with editor(project, browser, lang, APART) as page:
         page.goto(page.url.split("?")[0] + "?job=orders")
         page.wait_for_selector(".n")
         expect(page.locator("#go")).to_be_enabled()
@@ -394,17 +394,17 @@ def test_edits_made_while_the_draft_of_a_run_goes_are_kept(project, browser, lan
         page.route("**/draft_drop", lambda r: r.continue_() if slow else slow.append(r))
         page.click("#go")
         until(page, lambda: slow)
-        page.click("#lineEdit", timeout=20000)
+        page.click("#lineEdit", timeout=60_000)
         page.fill("#nm", "two")
         page.wait_for_timeout(2000)
         slow[0].continue_()
         page.wait_for_timeout(1500)
         expect(page.locator("#draftMessage")).not_to_contain_text(t["draftChanged"])
         (project / "orders.go").touch()
-        expect(page.locator("#st")).to_have_text(t["success"], timeout=30000)
+        expect(page.locator("#st")).to_have_text(t["success"], timeout=60_000)
         expect(page.locator("#save")).to_be_enabled()
         page.click("#save")
-        expect(page.locator("#saveState")).to_have_text(t["savedToFile"], timeout=20000)
+        expect(page.locator("#saveState")).to_have_text(t["savedToFile"], timeout=60_000)
         expect(page.locator("#nm")).to_have_value("two")
     assert "two" in (project / "orders.yaml").read_text()
 
@@ -413,11 +413,12 @@ def test_edits_made_while_the_draft_of_a_run_goes_are_kept(project, browser, lan
 _HELD_RUN = """
 import time
 from pathlib import Path
-from icebrewer import engine
+from icebrewer import engine, turns
 transform = engine.transform
 def pause(*args, **kwargs):
     for _ in range(1200):
-        if not Path("pause").exists():
+        # Only a run waits: the check before it calculates, too.
+        if turns.active.get() is None or not Path("pause").exists():
             break
         time.sleep(.05)
     return transform(*args, **kwargs)
@@ -474,7 +475,7 @@ def test_the_history_entry_stays_during_a_run_and_loses_nothing(tmp_path, browse
         history.click()
         page.wait_for_url("**/history**")
         (tmp_path / "pause").unlink()
-        page.locator("#runs tbody tr", has_text=i18n.strings("en")["success"]).wait_for(timeout=30000)
+        page.locator("#runs tbody tr", has_text=i18n.strings("en")["success"]).wait_for(timeout=60_000)
     assert "orders*.csv" in (tmp_path / "orders.yaml").read_text()
 
 

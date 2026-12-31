@@ -2,7 +2,7 @@
 
 ## Next
 
-Table maintenance. Compact small files and expire old snapshots.
+Nothing is fixed yet.
 
 ## Under consideration
 
@@ -12,5 +12,5 @@ Table maintenance. Compact small files and expire old snapshots.
 ## Current limits
 
 Icebrewer runs on one machine and processes data in memory. It writes only
-to Apache Iceberg. Windows is unsupported. The editor has no login, so
-keep it on a trusted, single-user machine.
+to Apache Iceberg. Windows is unsupported. Sign-in guards the browser editor
+only: whoever can use the project folder can do anything in it.

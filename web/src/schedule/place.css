@@ -1,0 +1,13 @@
+.scPlace { display: inline-flex; align-items: center; gap: 12px; flex: none; }
+.scNotice .sp { flex: 1; }
+.scPlace .scTabs { flex: none; }
+.scPlace .scTabs button { padding-inline: 16px; white-space: nowrap; }
+.scBox.warn.scNotice { margin-bottom: 12px; }
+.scNotice p { margin: 0; }
+.scNotice p + p { margin-top: 4px; }
+.scCompares { margin: 0 4px; }
+.scCompares { margin-bottom: 8px; }
+/* A long list of names, or a narrow column, puts the button under the words. */
+.scBox.warn.scNotice { flex-wrap: wrap; }
+.scNotice > div { flex: 1 1 17em; min-width: 0; overflow-wrap: anywhere; }
+.scNotice > .bt { margin-left: auto; white-space: nowrap; }

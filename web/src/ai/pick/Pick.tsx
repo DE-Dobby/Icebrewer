@@ -2,11 +2,12 @@
 // address, or none.
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { t } from "../core/i18n";
-import { Part, inDialog } from "../ui/Part";
-import { redraw } from "../core/store";
-import { answering, loadAi, post } from "./ai";
-import { drop } from "../core/kept-in-browser.ts";
+import { jobAi } from "../../core/can.ts";
+import { t } from "../../core/i18n";
+import { Part, inDialog } from "../../ui/Part";
+import { answering, loadAi, post } from "./state";
+import { drop } from "../../core/kept-in-browser.ts";
+import "./pick.css";
 
 const LOCAL = ["Ollama", "LM Studio"], HOSTED = ["OpenAI", "Claude", "Gemini"];
 const empty = () => ({
@@ -58,7 +59,11 @@ async function list() {
   }
 }
 
-export async function pick() {
+// What the caller does when an AI was saved.
+let chosen: ((name: string) => void) | undefined;
+
+export async function pick(saving?: (name: string) => void, address?: string) {
+  chosen = saving;
   install();
   view = empty();
   saved = null;
@@ -75,6 +80,13 @@ export async function pick() {
     services(known);
     if (saved && data.ai) Object.assign(view, { address: saved.endpoint, model: saved.model, plain: saved.tls === false });
     if (data.aiOverride) view.said = t("ansOverride");
+    // An address which was pasted elsewhere is where the person starts.
+    if (address) {
+      const hosted = Object.keys(presets).find((n) => presets[n] === address);
+      view.kind = hosted ? (LOCAL.includes(hosted) ? "local" : "hosted") : "own";
+      services(hosted);
+      Object.assign(view, { address, model: "" });
+    }
   } catch (e: any) {
     view.said = e.message;
   }
@@ -97,10 +109,10 @@ async function save(anyway: boolean) {
     form.key = "";
     drop("localStorage", "answers");
     await loadAi();
+    chosen?.(none ? "" : saved?.name || "ai");
     if (form === view) dialog.close();
     // One opened again meanwhile was filled before the save: filled anew while untouched.
-    else if (dialog.open && edits === tested) void pick();
-    redraw();
+    else if (dialog.open && edits === tested) void pick(chosen);
   } catch (e: any) {
     if (form === view) show({ said: e.message });
   }
@@ -131,8 +143,8 @@ function Form() {
   const typed = (change: Partial<ReturnType<typeof empty>>) => { edits++; show({ ...change, anyway: false }); };
   return (
     <form onSubmit={(e) => { e.preventDefault(); save(false); }}>
-      <h3 id="aiTitle">{t("ansPick")}</h3>
-      <p className="mu">{t("ansPickHint")}</p>
+      <h3 id="aiTitle">{t(jobAi() ? "ansPick" : "ansPickSearch")}</h3>
+      <p className="mu">{t(jobAi() ? "ansPickHint" : "ansPickSearchHint")}</p>
       <fieldset>
         <Choice value="local" label={t("ansLocal")} hint={t("ansLocalHint")} />
         <Choice value="hosted" label={t("ansHosted")} hint={t("ansHostedHint")} />

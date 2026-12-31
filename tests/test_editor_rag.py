@@ -388,3 +388,26 @@ def test_pieces_read_on_one_tab_stay_on_the_other(tmp_path, browser, lang):  # n
             page.evaluate("dispatchEvent(new Event('focus'))")
         frames(page)
         assert "docs/a.md" in cards.first.inner_text()
+
+
+def test_where_a_piece_was_found_breaks_between_korean_words(tmp_path, browser):  # noqa: F811
+    (tmp_path / "orders.yaml").write_text(JOB, encoding="utf-8")
+    stand_in = (
+        "from icebrewer import retrieval\n"
+        "retrieval.search=lambda *args: [{'distance': 0.1, 'path': 'a.md',"
+        " 'piece_id': '1', 'text': 'refund', 'heading': '환불정책안내 ' * 40}]"
+    )
+    with editor(tmp_path, browser, "ko", stand_in) as page:
+        open_search(page)
+        page.fill("#searchForm input", "refund")
+        page.click("#searchForm button")
+        page.locator("#hits .hit").wait_for()
+        split = page.locator("#hits small").evaluate(
+            """e=>[...e.textContent.matchAll(/환불정책안내/g)].filter(m=>{
+              const range=document.createRange();
+              range.setStart(e.firstChild,m.index);
+              range.setEnd(e.firstChild,m.index+m[0].length);
+              return range.getClientRects().length>1;
+            }).length"""
+        )
+    assert split == 0

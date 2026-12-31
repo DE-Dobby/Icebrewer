@@ -1,5 +1,8 @@
 // The two places of the canvas inside .vb: Cards draws #emptySteps, #vw, the
 // step bar (#lbs), the zoom and the small map; Icons draws the search and #overview.
+import { outputsOf } from "../core/graph";
+import { has } from "../core/can.ts";
+import { savedTogether } from "../core/fold.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { fill, t } from "../core/i18n.ts";
@@ -10,12 +13,12 @@ import { stepRows } from "../core/outcome.ts";
 import { graphKey } from "../core/store.ts";
 import { flow } from "../flow/state.ts";
 import { cardDetail, cardView, station, stepReady, type Band } from "./cards.ts";
-import { B1, CY, EDGE, NW, curve, dragSpot, fromView, lineWidth, nearInput, positionRows, route, toView, toolSpot, type Spot } from "./layout.ts";
+import { B1, CY, EDGE, NH, NW, curve, dragSpot, fromView, lineWidth, nearInput, positionRows, route, toView, toolSpot, type Spot } from "./layout.ts";
 import { Dock } from "./Dock.tsx";
 import { FilesButton } from "./FilesButton.tsx";
 import { MiniMap } from "./MiniMap.tsx";
 import { cardMark, edgeMark, markClasses } from "./lineage.ts";
-import { Line, LineTools, type LineHandlers } from "./Line.tsx";
+import { LineTable, Line, LineTools, type LineHandlers } from "./Line.tsx";
 import type { CanvasActions, CanvasModel } from "./model.ts";
 import { Finder, Strips } from "./Overview.tsx";
 import { findSteps, isLarge, overview } from "./overview.ts";
@@ -82,6 +85,8 @@ export function Cards({ model, actions, view }: Props) {
   const [over, setOver] = useState<number | null>(null);
   const [aim, setAim] = useState<string>();
   const executing = !!model.live || model.localRun;
+  // Who may only look moves nothing, and is offered nothing to add or take away.
+  const edits = has("jobs.edit");
   const keys = Object.keys(model.steps);
 
   const { kept, spots, spotOf } = spotsOf(model);
@@ -111,7 +116,7 @@ export function Cards({ model, actions, view }: Props) {
           }
           return;
         }
-        if (e.key === "+" && model.bandOf(model.steps[key].t) !== "sv") {
+        if (e.key === "+" && has("jobs.edit") && model.bandOf(model.steps[key].t) !== "sv") {
           e.preventDefault();
           const r = e.currentTarget.getBoundingClientRect();
           return actions.next(key, r.right + 8, r.top, e.currentTarget);
@@ -131,7 +136,7 @@ export function Cards({ model, actions, view }: Props) {
         drag.current = {
           key,
           moved: false,
-          out: (e.target as Element).classList.contains("out"),
+          out: has("jobs.edit") && (e.target as Element).classList.contains("out"),
           press: { x: e.clientX, y: e.clientY },
           grip: { x: p.x - spot.x, y: p.y - spot.y },
           el: e.currentTarget,
@@ -152,6 +157,7 @@ export function Cards({ model, actions, view }: Props) {
         // A hand which only presses moves a few points of the screen, whatever the zoom: that is no
         // drag. More from the plus, which is small and pressed rather than aimed at.
         if (!d.moved && Math.hypot(e.clientX - d.press.x, e.clientY - d.press.y) <= (d.out ? 10 : 4)) return;
+        if (!has("jobs.edit")) return;
         if (d.out) d.moved = true;
         const spot = view.spots.find((s) => (s as Spot & { key: string }).key === d.key)!;
         if (d.out)
@@ -211,6 +217,10 @@ export function Cards({ model, actions, view }: Props) {
         flushSync(() => latest.current.actions.cut(index));
       },
       insert: (index, x, y, opener) => latest.current.actions.between(index, x, y, opener),
+      take: (index) => {
+        flushSync(() => latest.current.actions.choose(latest.current.model.edges[index][1]));
+        document.querySelector<HTMLElement>(`#ins select[data-line="${index}"]`)?.focus();
+      },
       busy: () => latest.current.model.busy,
     }),
     [view],
@@ -315,6 +325,7 @@ export function Cards({ model, actions, view }: Props) {
       <Card
         key={key}
         {...rest}
+        {...(!edits && { output: null, shortcut: undefined, unfinished: false })}
         id={key}
         band={drawing.band}
         symbol={drawing.symbol}
@@ -356,6 +367,11 @@ export function Cards({ model, actions, view }: Props) {
         handlers={lineHandlers}
       />,
     );
+    const tables = outputsOf(model.steps[a]);
+    if (tables.length) {
+      const at = toolSpot(path, spots), taken = model.edges[i][2];
+      tools.push(<LineTable key={key + ">t"} index={i} x={at.x} y={at.y - 24} table={taken && tables.includes(taken) ? taken : ""} handlers={lineHandlers} />);
+    }
     // Over the others, which can cross it.
     if (chosen === i) top = <path className="e on" d={d} />;
     return (
@@ -388,7 +404,7 @@ export function Cards({ model, actions, view }: Props) {
 
   return (
     <>
-      <div id="emptySteps" hidden={!model.opened || !!keys.length || executing}>
+      <div id="emptySteps" hidden={!edits || !model.opened || !!keys.length || executing}>
         {BANDS.map((band, i) => (
           <button key={band} className="emptyAdd" disabled={i > 0} onClick={() => pressBand(band)}>
             <Station {...station(band, ["file", "sql", "load"][i], "new")} />
@@ -412,19 +428,33 @@ export function Cards({ model, actions, view }: Props) {
           <div id="cv" ref={cv}>
             <svg id="sv">
               {lines}
+              {savedTogether(model.steps, model.edges).map((loads) => {
+                const spots_ = loads.map((k) => spotOf.get(k)).filter((x) => !!x);
+                if (spots_.length < 2) return null;
+                const x = Math.max(...spots_.map((p) => p.x)) + NW + 8, ys = spots_.map((p) => p.y), from = Math.min(...ys) + 8, to = Math.max(...ys) + NH - 8;
+                return (
+                  <g key={loads.join()} className="colSaved">
+                    <path d={`M${x} ${from}h10q6 0 6 6V${to - 6}q0 6 -6 6h-10`} />
+                    <rect x={x + 24} y={(from + to) / 2 - 12} width={72} height={24} rx={12} />
+                    <text x={x + 60} y={(from + to) / 2 + 4}>{t("colSaved")}</text>
+                  </g>
+                );
+              })}
               {top}
-              {!executing && tools}
+              {edits && !executing && tools}
               {trail && <path className="e on" style={{ strokeWidth: 2 }} d={trail} />}
             </svg>
             {cards}
           </div>
         </div>
       </div>
-      <Dock view={view} model={model} actions={actions} onAdd={addInBand} />
+      {edits && <Dock view={view} model={model} actions={actions} onAdd={addInBand} />}
       <div className="zm">
-        <button id="autoLayout" disabled={model.busy || executing || !keys.length} onClick={() => actions.tidy()}>
-          {t("tidy")}
-        </button>
+        {edits && (
+          <button id="autoLayout" disabled={model.busy || executing || !keys.length} onClick={() => actions.tidy()}>
+            {t("tidy")}
+          </button>
+        )}
         <span className="zoom">
           <button id="zo" aria-label={t("zoomOut")} onClick={() => view.step(-0.1)}>
             −
@@ -528,7 +558,7 @@ export function Icons({ model, actions, view }: Props) {
     <>
       {onCards && (
         <div className="topLeft">
-          <FilesButton view={view} off={executing || model.busy} />
+          {has("jobs.edit") && <FilesButton view={view} off={executing || model.busy} />}
           {finder}
         </div>
       )}

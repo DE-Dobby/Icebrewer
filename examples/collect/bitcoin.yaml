@@ -1,0 +1,19 @@
+# Blocks and transactions are saved together, with the position which was
+# reached. A reorganisation replaces the blocks from the fork on.
+collect:
+  chain:
+    python: code/bitcoin.py
+    tables: [blocks, txs]
+    connections: [bitcoin_node]
+    settings: {per_run: 10}
+serve:
+  btc.blocks:
+    from: chain.blocks
+    mode: replace_from
+    column: height
+    check: {unique: hash}
+  btc.txs:
+    from: chain.txs
+    mode: replace_from
+    column: height
+retry: {times: 3, wait: 30s}

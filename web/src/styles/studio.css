@@ -37,8 +37,8 @@
 
 
 #outcome:not([hidden]){display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 16px;background:#fff7ef;font-size:13px}
-#unwiredConfirm{max-width:min(460px,92vw);overflow-wrap:anywhere}
-#unwiredConfirm .answers{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+#unwiredConfirm,#tablesConfirm{max-width:min(460px,92vw);overflow-wrap:anywhere}
+#unwiredConfirm .answers,#tablesConfirm .answers{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 #appendConfirm{max-width:min(440px,92vw);overflow-wrap:anywhere}
 #appendConfirm div{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 #failedStep:empty{display:none}
@@ -47,6 +47,9 @@
 #resumeReason{overflow-wrap:anywhere}
 .app:not(.rdDated):has(#outcome:not([hidden]) #restartRun:not([hidden])) #go{display:none}
 #goResume[hidden]{display:none}
+/* One resume button only: the one by the result, with why. The wide screen of
+   code covers the result, so there the one in the head stays. */
+body:not(:has(.sqlBig)):has(#outcome:not([hidden]) #resumeRun:not([hidden])) #goResume{display:none}
 .cells .already{background:#e6f6ea}
 .cells .blocked{color:#702b3e;background:#f9e5ec}
 .workbench strong{white-space:nowrap;order:-1}.workbench button{min-width:max-content}
@@ -154,3 +157,12 @@
 @media(max-width:600px){
   
   #overview .strip{grid-template-columns:72px minmax(0,1fr);padding:8px;gap:4px}.cells button{width:26px;height:26px}.top .bt{font-size:12px;padding:5px 7px}.top{gap:4px}}
+/* The tables which a collect step saves together. */
+.colSaved path{fill:none;stroke:#e08a62;stroke-width:1.5}
+.colSaved rect{fill:#fff1e8;stroke:#f3c7ad}
+.colSaved text{fill:#a8380b;font-size:12px;font-weight:700;text-anchor:middle}
+.colRun{list-style:none;margin:0;padding:0 8px}
+.colRun li{display:grid;grid-template-columns:1fr auto;align-items:baseline;padding:4px 0}
+.colRun b{text-align:right}
+.colRun small{grid-column:2;text-align:right;color:var(--mu,#766)}
+#gapSaid{flex-basis:100%;color:var(--red)}

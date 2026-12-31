@@ -12,12 +12,14 @@ from uuid import uuid4
 from . import chains, day_history
 
 ROUTES = ("/night", "/resume_all", "/run_all", "/history_run", "/resume_run")
+ROUTES += ("/accept_run",)  # A held run which a person says to load.
 
 
 class Nights:
     def __init__(self, root, run, resume):
         """``run(run_id, resume)`` runs all jobs or goes on with such a run,
-        and returns its report. ``resume(job, run_id)`` goes on with one run."""
+        and returns its report. ``resume(job, run_id)`` goes on with one run, and
+        with ``accept=True`` loads one which is held."""
         self.root, self.run, self.resume = root, run, resume
         self.lock = threading.Lock()
         self.going = None  # The run ID of the run of all jobs which is under way.
@@ -32,10 +34,12 @@ class Nights:
             self.start(run_id, resume=False)
             return {"run_id": run_id}
         run_id = str(body["run_id"])
-        if action in ("history_run", "resume_run"):
+        if action in ("history_run", "resume_run", "accept_run"):
             job = str(body["job"])
             if action == "resume_run":
                 self.start_alone(job, run_id)
+            elif action == "accept_run":
+                self.start_alone(job, run_id, accept=True)
             return self.one(job, run_id)
         if action == "resume_all":
             self.start(run_id)
@@ -92,7 +96,7 @@ class Nights:
 
         threading.Thread(target=copy_context().run, args=(work,), daemon=True).start()
 
-    def start_alone(self, job, run_id):
+    def start_alone(self, job, run_id, accept=False):
         with self.lock:
             if (job, run_id) in self.alone:
                 return
@@ -102,7 +106,7 @@ class Nights:
         def work():
             refused = None
             try:
-                self.resume(job, run_id)
+                self.resume(job, run_id, **({"accept": True} if accept else {}))
             except Exception as exc:
                 # A run which failed again says so in its own record.
                 if not hasattr(exc, "status"):

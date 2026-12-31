@@ -3,6 +3,7 @@
 import { readData, send } from "../api/client.ts";
 import type { AppendRisk, JobRow, JobsReply } from "../api/types.ts";
 import { t } from "../core/i18n.ts";
+import { can } from "../core/can.ts";
 import { askPython, type Asked } from "../core/python-ask.ts";
 import { createStore } from "../core/pageStore.ts";
 import { rdPrevious, rdRuleOf } from "../core/runDate.ts";
@@ -67,7 +68,7 @@ export function loadHeard(sentence: string) {
 export const cancelChoice = () => loading.set({ choices: null });
 
 async function start(job: string) {
-  await askMemory();
+  if (can("budget", { choice: "light" })) await askMemory();
   // The first run of this computer asks how much memory jobs may take.
   if (document.querySelector("#memory[open]")) return;
   const row = (await rows()).find(j => j.id === job);

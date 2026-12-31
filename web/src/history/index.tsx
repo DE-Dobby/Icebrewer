@@ -10,6 +10,7 @@ import { ask } from "./api.ts";
 import { lookHeld, noteStatus } from "./held.ts";
 import { file, refresh } from "../core/session.ts";
 import { Screen } from "../editor/history-later.tsx";
+import type { Wanted } from "./Screen.tsx";
 import type { Status } from "./types.ts";
 import "./history.css";
 
@@ -22,7 +23,7 @@ let shut: ((reload: boolean) => void) | null = null;
 
 const button = () => document.getElementById("railChanges");
 
-export function openHistory() {
+export function openHistory(wanted?: Wanted) {
   if (shut) return shut(false);
   if (watched()) return;
   const host = document.createElement("div");
@@ -41,6 +42,7 @@ export function openHistory() {
   };
   root.render(
     <Screen
+      wanted={wanted}
       onClose={(reload) => shut?.(reload)}
       // This page wrote it, so it takes it at once: no notice of another's change.
       onWrote={() => {
@@ -56,7 +58,19 @@ export function openHistory() {
   );
   button()?.setAttribute("aria-pressed", "true");
 }
-commands.changes = openHistory;
+commands.changes = () => openHistory();
+
+/** The address of one change, as the record of who did what links to it. */
+function addressed(): Wanted | undefined {
+  const address = new URLSearchParams(location.search);
+  const record = address.get("change"), since = address.get("since") ?? undefined;
+  if (!record) return;
+  // A reload of the page does not open it once more.
+  address.delete("change");
+  address.delete("since");
+  history.replaceState(null, "", "?" + address);
+  return { record, since };
+}
 
 // A run is watched on the canvas.
 const leave = () => {
@@ -101,7 +115,10 @@ let saved: unknown;
 subscribe(() => {
   if (file.savedSteps === saved) return;
   saved = file.savedSteps;
-  if (!state.unopened) void lookHeld();
+  if (state.unopened) return;
+  void lookHeld();
+  const wanted = addressed();
+  if (wanted) openHistory(wanted);
 });
 const look = () => void (state.unopened || lookHeld());
 window.addEventListener("focus", look);

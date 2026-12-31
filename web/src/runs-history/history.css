@@ -23,6 +23,13 @@
     .days b { font-size: 22px; color: var(--tx); margin-right: 4px; }
     .days .counts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; font-size: 13px; }
     .days em { font-style: normal; }
+    /* Seven days of a narrow window have room for "succeeded" without the margins. */
+    @media (max-width: 760px) {
+      .days { gap: 6px; }
+      .days button { padding-inline: 6px; }
+      .days button[aria-pressed=true] { padding-inline: 5px; }
+    }
+    body:lang(ko) { word-break: keep-all; }
     .days em.bad { color: var(--red); font-weight: 600; }
     .days em.good { color: var(--green); }
 
@@ -84,3 +91,76 @@
     .memorySummary { display: flex; gap: 6px 12px; flex-wrap: wrap; align-items: center; overflow-wrap: anywhere; }
     #memory { margin: 16px 0 0; }
     .runDate { display: block; }
+
+    /* A run which collects. */
+    #collectRun > * { margin: 0 0 12px; }
+    .colSum { padding: 14px 20px; }
+    .colSum p { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 4px 0; }
+    .colRead { font-size: 18px; font-weight: 700; }
+    .colRuler { display: flex; gap: 2px; margin-top: 10px; border-radius: 8px; overflow: hidden; }
+    .colRuler i { flex-basis: 0; min-width: 90px; padding: 6px; text-align: center; font-style: normal; font-weight: 700; font-size: 13px; }
+    .again { background: #ffd9c0; color: #a8380b; }
+    .fresh { background: #e5f4ea; color: var(--green); }
+    .colTargets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: start; }
+    .colTarget, .colRepeated, .colNext { padding: 14px 20px; min-width: 0; }
+    .colTarget.no { border-color: #eaa9ba; }
+    .colTarget b { display: flex; gap: 8px; overflow-wrap: anywhere; }
+    .colTarget b i { font-style: normal; color: var(--green); }
+    .colTarget.no b i, .colTarget.no .colWhy em { color: var(--red); }
+    .colTarget dl { display: flex; gap: 48px; margin: 12px 0 0; }
+    .colTarget dt { color: var(--mu); font-size: 13px; }
+    .colTarget dt em { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; }
+    .colTarget dd { margin: 0; font-size: 24px; font-weight: 700; }
+    .colWhy { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; color: var(--mu); }
+    .colWhy em { font-style: normal; font-weight: 700; color: var(--tx); }
+    .colRepeated h2 { margin-bottom: 10px; }
+    .colNext li { margin: 8px 0; }
+    .colRounds { padding: 0; }
+    .colRounds tr[data-state="running"] { background: #fff1e8; color: #a8380b; font-weight: 700; }
+    .colRounds summary { cursor: pointer; padding: 10px 20px; color: var(--mu); }
+    .flowDraw .colSaved path { fill: none; stroke: #e08a62; stroke-width: 1.5; stroke-dasharray: none; }
+    .flowDraw .colSaved rect { fill: #fff1e8; stroke: #f3c7ad; }
+    .flowDraw .colSaved text { fill: #a8380b; font-size: 12px; font-weight: 700; text-anchor: middle; }
+    .colRuler i { flex-grow: 1; }
+    .colRuler .kept { background: #f0ece8; color: var(--mu); flex-grow: 2; }
+    .colScale { display: flex; gap: 2px; margin-top: 4px; color: var(--mu); font-size: 13px; }
+    .colScale > span { display: flex; justify-content: space-between; flex-basis: 0; min-width: 90px; white-space: nowrap; }
+    .colScale > span.kept, .colScale > span.again, .colScale > span.fresh { background: none; color: inherit; }
+    .colMore summary { cursor: pointer; color: #a8380b; font-weight: 600; font-size: 13px; }
+    .colMore pre { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+    .colTarget b i.quiet { color: var(--mu); }
+    .colRepeated table { table-layout: auto; }
+    .colRepeated th:first-child, .colRepeated td:first-child { padding-left: 12px; }
+    .colTarget dt em.kept { background: #e2dbd4; }
+
+    /* A run which was held back. */
+    #held { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+    #held > div { flex: 1; min-width: 320px; }
+    #held h2 { font-size: 20px; }
+    #held p { margin: 2px 0 0; color: var(--mu); }
+    #runs .what.held { color: #8a6100; }
+    #held .chip { padding-block: 8px; }
+    .heldFlow .flowDraw { padding-top: 26px; }
+    .heldFlow { padding: 14px 14px 24px; background: #fff radial-gradient(#e6ded7 1px, transparent 1px) 0 0 / 18px 18px; }
+    .heldCards { display: grid; grid-template-columns: minmax(300px, 2fr) minmax(0, 3fr); gap: 14px; margin-top: 14px; align-items: start; }
+    .heldCards > * { padding: 16px 20px; min-width: 0; }
+    .heldCards > :only-child { grid-column: 1 / -1; max-width: 560px; }
+    .heldCards p { margin: 4px 0 0; }
+    #heldChanges dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; margin: 14px 0; }
+    #heldChanges dt { color: var(--mu); }
+    #heldChanges dd { margin: 0; text-align: right; font-weight: 600; overflow-wrap: anywhere; }
+    #heldChanges dd.bad { color: var(--red); }
+    #heldChanges .line { grid-column: 1 / -1; border-top: 1px solid var(--ln); }
+    #heldSinceSuccess { border-top: 1px solid var(--ln); padding-top: 12px; margin-bottom: 14px; }
+    #heldSinceSuccess h3 { margin: 0; font-size: 14px; }
+    #heldChanges .acts { display: flex; gap: 8px; flex-wrap: wrap; }
+    #heldChanges .aiSpark { width: 16px; height: 16px; margin-right: 6px; vertical-align: -3px; fill: currentColor; }
+    #heldRows h2 { display: inline; margin-right: 10px; }
+    #heldRows .scroll { overflow: auto; margin: 12px -20px -16px; }
+    #heldRows table { table-layout: auto; }
+    #heldRows th, #heldRows td { white-space: nowrap; padding-block: 9px; }
+    #heldRows thead th { border-radius: 0; }
+    #heldRows td.marked { color: var(--red); font-weight: 700; }
+    #holdRule { display: flex; gap: 6px 14px; align-items: center; flex-wrap: wrap; margin: 14px 0 0; color: var(--mu); font-size: 13px; }
+    #holdRule input[type=number] { width: 70px; }
+    #holdRule button.link { border: 0; background: none; padding: 0; color: inherit; text-decoration: underline; }

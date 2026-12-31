@@ -154,7 +154,7 @@ def test_a_slow_answer_can_be_stopped(tmp_path, browser, standin):  # noqa: F811
         assert page.inner_text(".ansBox") == "The answer was stopped"
 
         page.goto(page.url.split("?")[0] + "connections")
-        row = page.locator("#items section")
+        row = page.locator("#ais section")
         row.wait_for()
         assert f"AI · {standin.url}" in row.inner_text()
         assert row.locator("button").count() == 2  # No form for it here.
@@ -196,7 +196,7 @@ def test_make_a_check_again_after_a_preview_came_between(tmp_path, browser):  # 
         previews[0].fulfill(json={"error": "no"})
         page.locator("#report .error").wait_for()
         page.click("#closeReport")
-        page.locator("#keptMake:not([aria-disabled])").wait_for(timeout=10000)
+        page.locator("#keptMake:not([aria-disabled])").wait_for(timeout=60_000)
         with page.expect_request("**/eval"):
             button.click()
 
@@ -300,7 +300,7 @@ def test_a_run_elsewhere_takes_the_found_pieces_away(tmp_path, browser, lang):  
         # A Run chooses no step: the copies are under the one the person pressed.
         page.locator("#cv .n").last.click()
         page.click("#go")
-        expect(page.locator(".sn[data-s]")).to_have_count(1, timeout=30000)
+        expect(page.locator(".sn[data-s]")).to_have_count(1, timeout=60_000)
         open_search(page)
         ask(page)
         expect(page.locator("#hits")).to_contain_text("old text")
@@ -311,7 +311,7 @@ def test_a_run_elsewhere_takes_the_found_pieces_away(tmp_path, browser, lang):  
         other.click("#go")
         other.locator(".sn[data-s]").nth(1).wait_for(state="attached")
         expect(page.locator(".sn[data-s]")).to_have_count(0)
-        expect(page.locator("#hits .hit")).to_have_count(0, timeout=15000)
+        expect(page.locator("#hits .hit")).to_have_count(0, timeout=60_000)
         ask(page)
         expect(page.locator("#hits")).to_contain_text("new text")
 

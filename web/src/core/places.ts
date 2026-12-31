@@ -1,5 +1,5 @@
 // Where a new step goes: between two steps which are there, or as a branch.
-import { B1, inputsOf, leadsTo, reach } from "./graph.ts";
+import { B1, edge, inputsOf, leadsTo, reach } from "./graph.ts";
 import { fill, t } from "./i18n.ts";
 import { kindText } from "./kinds.ts";
 import { add, edit, state } from "./store.ts";
@@ -66,8 +66,9 @@ export function choosePlace(key: string, value: string) {
     const [a, b]: Edge = value === "all" ? lines(n.t, key, inputsOf(state.E, key)[0])[0] : JSON.parse(value);
     n.insert = { a, b, i: state.E.findIndex((e) => e[0] === a && e[1] === b), ...(value === "all" && { all: true }) };
     const first = state.E.findIndex((e) => e[1] === key);
-    if (first < 0) state.E.push([a, key]);
-    else if (!inputsOf(state.E, key).includes(a)) state.E[first] = [a, key];
+    const taken = state.E.find((e) => e[0] === a && e[1] === b)?.[2];
+    if (first < 0) state.E.push(edge(a, key, taken));
+    else if (!inputsOf(state.E, key).includes(a)) state.E[first] = edge(a, key, taken);
     if (n.t === "sql" && ["", kindText("sql")[2][0][1], "SELECT * FROM " + old].includes(n.c[0][1].trim())) n.c[0][1] = "SELECT * FROM " + a;
   });
 }

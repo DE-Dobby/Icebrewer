@@ -9,17 +9,30 @@ import { HEAD, rowsOf, seenOf, stepOf, type Rows as Answer } from "./state";
 const numeric = (type: string) => /^(u?int|float|double|decimal|long)/.test(type);
 const said: Record<string, () => string> = { added: () => t("diffAdded"), changed: () => t("diffChanged"), removed: () => t("deleted") };
 
-function Head({ c, whole }: { c: Answer["columns"][number]; whole: boolean }) {
+/** A line of small facts under the name of a column. */
+function fact(c: Answer["columns"][number]) {
+  const f = c.facts;
+  if (!f) return "";
+  const written = (v: string) => (numeric(c.type) ? figure(c.name, v) : v);
+  const said = f.range ? <>{written(f.range[0])}{f.range[0] === f.range[1] ? "" : <> ~ {written(f.range[1])}</>}</>
+    : f.top ? f.top[0] + " " + num(f.top[1])
+    : f.distinct ? fill(t("factKinds"), { n: num(f.distinct) }) : null;
+  const none = f.empty ? fill(t("factEmpty"), { n: num(f.empty) }) : said ? null : t("factFull");
+  return <small className="fact">{said}{said && none ? " · " : ""}{none}</small>;
+}
+
+function Head({ c, whole, facts }: { c: Answer["columns"][number]; whole: boolean; facts?: boolean }) {
   const type = typeName(c.type) + (whole ? "" : "?");
   const news = c.gone ? t("flowColumnGone") : c.was === null ? t("flowColumnNew") : c.was ? `${typeName(c.was)} → ${type}` : "";
   return (
     <th scope="col" className={numeric(c.type) ? "r" : undefined} title={`${c.name} · ${c.type}${whole ? "" : " · " + t("flowHeadType")}`}>
       {c.name} <small className={news ? "news" : undefined}>{news || type}</small>
+      {facts ? fact(c) : null}
     </th>
   );
 }
 
-export function Rows({ step, view, name }: { step: string; view: string; name: string }) {
+export function Rows({ step, view, name, facts }: { step: string; view: string; name: string; facts?: boolean }) {
   const [got, setGot] = useState<Answer | null>(null), seen = seenOf(step);
   useEffect(() => {
     let current = true;
@@ -40,7 +53,7 @@ export function Rows({ step, view, name }: { step: string; view: string; name: s
         <thead>
           <tr>
             {marks && got.rows.length ? <th scope="col">{t(view === "failed" ? "flowRule" : "flowChange")}</th> : null}
-            {got.columns.map((c) => <Head key={c.name} c={c} whole={got.whole} />)}
+            {got.columns.map((c) => <Head key={c.name} c={c} whole={got.whole} facts={facts} />)}
           </tr>
         </thead>
         <tbody>

@@ -13,11 +13,16 @@ import stat
 import sys
 import time
 import unicodedata
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Callable
 from uuid import uuid4
 
 import pyarrow as pa
+from pyiceberg.table.update import SetPropertiesUpdate
 
 from . import (
     care_keep,
@@ -26,6 +31,7 @@ from . import (
     formats,
     memory,
     new_columns,
+    own_files,
     parts,
     run_date,
     s3,
@@ -209,6 +215,12 @@ def local_matches(pattern, root):
             continue
         if not (status := present(path)):
             continue
+        try:
+            own_files.refuse(path, connections.bound_project() or root)
+        except ValueError:
+            if literal:
+                raise
+            continue
         if stat.S_ISREG(status.st_mode):
             found.append(path)
         elif literal:
@@ -390,6 +402,7 @@ def watched_read(step, root, reader, limit, record, schema_only):
     watch = ReadWatch(
         pattern, root, watched, {}, inventory.identities if inventory else None
     )
+    watch.settling = bool(step.get("only_new"))
     if inventory:
         watch.check()
     track = inventory is not None or "_digests" in step
@@ -430,14 +443,22 @@ class ReadWatch:
     stamps: dict
     hashes: dict
     identities: dict | None = None
+    settling: bool = False  # Files still being written are not part of it.
+
+    def found(self):
+        paths = matches(self.pattern, self.root)
+        left = _unsettled.get()
+        if self.settling and left is not None:
+            paths = [p for p in _resting(paths) if p not in left]
+        return paths
 
     def check(self):
         if self.identities is not None:
-            if representatives(matches(self.pattern, self.root)) != self.identities:
+            if representatives(self.found()) != self.identities:
                 raise formats.changed(self.pattern)
-        elif glob.has_magic(str(self.pattern)) and set(
-            matches(self.pattern, self.root)
-        ) != set(self.stamps):
+        elif glob.has_magic(str(self.pattern)) and set(self.found()) != set(
+            self.stamps
+        ):
             raise formats.changed(self.pattern)
         for path, expected in self.stamps.items():
             try:
@@ -700,6 +721,159 @@ def run_snapshot(table, run_id, job):
     return None
 
 
+# The two kinds of scheduled runs: the schedule of this computer, and Airflow.
+SCHEDULED = ("sched-", "af-")
+
+
+def scheduled_run(run_id):
+    return str(run_id).startswith(SCHEDULED)
+
+
+# What table care keeps of the scheduled appends whose snapshots it removes, one
+# property for each job, and the oldest snapshot which was left by it.
+DELIVERED = "icebrewer.delivered."
+DELIVERED_TO = "icebrewer.delivered-to"
+
+
+def _history(table):
+    """The snapshots from the current one back, and whether older ones are gone."""
+    found = []
+    snapshot = table.current_snapshot()
+    while snapshot:
+        found.append(snapshot)
+        parent = snapshot.parent_snapshot_id
+        older = None if parent is None else table.snapshot_by_id(parent)
+        # A later snapshot than the first with nothing before it: older ones
+        # were removed, and the parent ID may have been cleared with them.
+        if older is None and (
+            parent is not None or (snapshot.sequence_number or 1) > 1
+        ):
+            return found, True
+        snapshot = older
+    return found, False
+
+
+def _since_replaced(snapshots):
+    """Those after the whole table was last replaced, and whether it was."""
+    for i, snapshot in enumerate(snapshots):
+        summary = snapshot.summary
+        if not summary:
+            continue
+        mode = summary.get("load-mode")
+        # Another tool empties the table before it writes it anew.
+        if mode in ("overwrite", "collect_overwrite") or (
+            mode is None and summary.get("total-records") == "0"
+        ):
+            return snapshots[:i], True
+    return snapshots, False
+
+
+def _appended(snapshot):
+    """(job, run date or None, run ID) of an append of a scheduled run, or None."""
+    summary = snapshot.summary
+    if (
+        summary
+        and summary.get("load-mode") in ("append", "collect_append")
+        and scheduled_run(summary.get("run-id"))
+    ):
+        day = summary.get("icebrewer.run-date")
+        return summary.get(JOB), day, summary.get("run-id")
+
+
+def _delivered_key(job):
+    return DELIVERED + digest(str(job).encode())
+
+
+def delivered_updates(table, expired):
+    """The properties to set when ``expired`` snapshots are removed, so that
+    what a scheduled run delivered is still known afterwards."""
+    snapshots, trimmed = _history(table)
+    since, replaced = _since_replaced(snapshots)
+    properties = table.properties
+    notes = {
+        k: {} if replaced else json.loads(v)
+        for k, v in properties.items()
+        if k.startswith(DELIVERED) and k != DELIVERED_TO
+    }
+    for snapshot in since:
+        if snapshot.snapshot_id in expired and (found := _appended(snapshot)):
+            job, day, run_id = found
+            note = notes.setdefault(_delivered_key(job), {})
+            note[day or "?" + run_id] = [run_id, snapshot.timestamp_ms]
+    changed = {
+        k: text
+        for k, v in notes.items()
+        if (text := json.dumps(v, separators=(",", ":"))) != properties.get(k)
+    }
+    # The notes are whole only if nothing but this took history away.
+    known = not trimmed or (
+        properties.get(DELIVERED_TO) == str(snapshots[-1].sequence_number)
+    )
+    if known:
+        kept = None
+        for snapshot in snapshots:
+            if snapshot.snapshot_id in expired:
+                break
+            kept = snapshot
+        if kept and kept is not snapshots[-1]:
+            changed[DELIVERED_TO] = str(kept.sequence_number)
+    return (SetPropertiesUpdate(updates=changed),) if changed else ()
+
+
+@dataclass(frozen=True)
+class DateGuard:
+    """Keeps a scheduled run from appending a date to a table a second time.
+
+    A date was delivered when an append of it by a scheduled run is in the
+    history of the table which exists now. Later corrections and deletions were
+    made on purpose; only replacing the whole table takes the delivery back.
+    """
+
+    # The name of the job, as its commands take it.
+    name: str
+    # The run date which the journal has for a run ID of this job, "" for a run
+    # without one, None for a run which it does not know.
+    day_of: Callable
+    # Whether the journal says that another scheduled run stored the date in it.
+    stored: Callable
+    # Says on stderr what was held back, where the output does not (--json).
+    say: Callable | None = None
+
+    def holds(self, table, job, day, run_id):
+        """"held", "no", or "unknown" when nothing tells."""
+        snapshots, trimmed = _history(table)
+        since, replaced = _since_replaced(snapshots)
+        found = [
+            (stored, other, snapshot.timestamp_ms)
+            for snapshot in since
+            if (said := _appended(snapshot))
+            for owner, stored, other in [said]
+            if owner == job
+        ]
+        if not replaced:
+            note = json.loads(table.properties.get(_delivered_key(job), "{}"))
+            found += [
+                (None if stored.startswith("?") else stored, other, ms)
+                for stored, (other, ms) in note.items()
+            ]
+        # A run date is never more than a day after the commit, counted in UTC.
+        earliest = date.fromisoformat(day) - timedelta(days=1)
+        unsure = False
+        for stored, other, ms in found:
+            if other == run_id:
+                continue
+            stored = stored or self.day_of(other)
+            if stored == day:
+                return "held"
+            if stored is None:
+                unsure |= datetime.fromtimestamp(ms / 1000, timezone.utc).date() >= earliest
+        if trimmed and not replaced:
+            noted = table.properties.get(DELIVERED_TO)
+            if noted != str(snapshots[-1].sequence_number):
+                unsure |= self.stored(table.name(), day, run_id)
+        return "unknown" if unsure else "no"
+
+
 def manifest_key(table):
     return f"{PROPERTY}.{table.metadata.current_snapshot_id}"
 
@@ -811,6 +985,11 @@ def validate(steps):
         key for key, s in steps.items() if s.get("only_new") and s.get("save_raw")
     }
     for key, step in steps.items():
+        if step["type"] == "file" and ".icebrewer" in re.split(r"[\\/]", step["path"]):
+            raise ValueError(
+                f"{key}: a file source cannot point into .icebrewer, whose files "
+                "change and go by themselves"
+            )
         if step.get("unreadable") == "skip":
             # A file left out would count as loaded, or vanish from the raw table.
             for other in ("only_new", "save_raw"):
@@ -858,6 +1037,44 @@ def validate(steps):
                 raise ValueError(f"{key}: only_new cannot feed an overwrite target")
 
 
+# A file which changed this lately may still be being written.
+SETTLE = 60
+_unsettled = ContextVar("unsettled", default=None)
+
+
+@contextmanager
+def settled(wanted):
+    """Leave files which changed in the last minute to the next run, where
+    nobody watches this one. Gives the set of those left."""
+    left = set() if wanted else None
+    token = _unsettled.set(left)
+    try:
+        yield left
+    except Exception as exc:
+        if left:
+            exc.transient = True  # They will be read once they rest.
+        raise
+    finally:
+        _unsettled.reset(token)
+
+
+def _resting(paths):
+    left = _unsettled.get()
+    if left is None:
+        return paths
+    found, cutoff = [], time.time() - SETTLE
+    for path in paths:
+        if isinstance(path, Path):
+            try:
+                if path.stat().st_mtime > cutoff:
+                    left.add(path)
+                    continue
+            except FileNotFoundError:
+                continue
+        found.append(path)
+    return found
+
+
 def select(cat, name, run_id, steps, root, tracked, inventories, job=None):
     # Pin the exact metadata used for selection. The later write must use
     # this same table object so a racing append fails the main assertion.
@@ -890,7 +1107,7 @@ def select(cat, name, run_id, steps, root, tracked, inventories, job=None):
         parts = steps[source].get("parts")
         if source not in inventories:
             try:
-                inventories[source] = Inventory.scan(matches(pattern, root))
+                inventories[source] = Inventory.scan(_resting(matches(pattern, root)))
             except OSError as exc:
                 if exc.filename:
                     exc.filename = shown(root, Path(exc.filename))
@@ -1366,8 +1583,13 @@ def content_digest(path):
 def append_sources(steps, key):
     if steps[key].get("mode") != "append":
         return []
-    # A file that is only looked up cannot add its rows again: the other side of
-    # a left or right join, and the tables a check refers to.
+    return [k for k in adding(steps, key) if steps[k]["type"] == "file"]
+
+
+def adding(steps, key):
+    """The steps whose rows can reach a load. A file or table which is only
+    looked up cannot add its rows again: the other side of a left or right join,
+    and the tables a check refers to."""
     found, todo = set(), [key]
     while todo:
         current = todo.pop()
@@ -1381,7 +1603,7 @@ def append_sources(steps, key):
         elif step["type"] == "join" and step.get("how") == "right":
             inputs = inputs[1:]
         todo.extend(inputs)
-    return [k for k in found if steps[k]["type"] == "file"]
+    return found
 
 
 def repeated(table, hashes):

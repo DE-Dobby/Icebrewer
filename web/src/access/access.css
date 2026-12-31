@@ -1,0 +1,189 @@
+/* Small parts of the sign-in and admin screens. */
+[hidden] { display: none !important; }
+.acAv.svc { background: #fff; border: 1px solid var(--ln2); color: var(--mu); }
+.acBad { color: var(--red); }
+.acRow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.acSpace { flex: 1; }
+.acState { padding: 36px 16px; text-align: center; color: var(--mu); }
+.acState p { margin: 0 0 10px; }
+.bt.s { min-height: 30px; padding: 3px 12px; }
+.bt.wide { width: 100%; min-height: 44px; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.bt.danger { color: var(--red); width: 100%; }
+a.bt { gap: 8px; }
+.bt .acIcon { margin-right: 6px; }
+.bt.wide .acIcon { margin: 0; }
+
+/* The sign-in pages and the admin screens. menu.css has what they share with the rail. */
+/* sign-in */
+.acDoors { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
+.acDoor { width: 380px; max-width: 100%; padding: 26px 30px 24px; word-break: keep-all; overflow-wrap: anywhere; }
+.acDoor.na { width: 520px; text-align: center; }
+.acDoor h1 { font-size: 20px; margin: 0 0 14px; }
+.acDoor.na h1 { margin: 10px 0; }
+.acDoor.na p { margin: 0 0 4px; overflow-wrap: anywhere; }
+.acDoor.na .acIcon.big { width: 34px; height: 34px; color: var(--mu); }
+.acDoor.na .acRow { justify-content: center; margin-top: 18px; }
+.acDoor.na .bt .acIcon { width: 16px; height: 16px; color: inherit; }
+.acBrand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; font-size: 17px; }
+.acDoor label, .acForm label.f { display: block; margin-bottom: 12px; font-size: 14px; font-weight: 600; }
+.acDoor input, .acForm label.f input, .acForm label.f select { display: block; width: 100%; margin-top: 4px; }
+.acOr { display: flex; align-items: center; gap: 12px; margin: 14px 0 10px; color: var(--mu); }
+.acOr::before, .acOr::after { content: ""; flex: 1; height: 1px; background: var(--ln); }
+.acHelp { margin: 12px 0 0; }
+.acNote p { margin: 4px 0 0; font-weight: 400; }
+.acNote .acIcon { align-self: flex-start; margin-top: 2px; }
+.acNote { display: flex; gap: 10px; align-items: center; margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--reds); color: var(--red); font-weight: 600; }
+
+/* admin */
+.acMain { padding: 14px 28px 24px; max-width: 1440px; }
+.acHead { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; min-height: 44px; margin-bottom: 12px; }
+.acHead h1 { margin: 0; font-size: 21px; }
+.acSeg { display: inline-flex; padding: 2px; gap: 2px; border-radius: 10px; background: #f3efeb; }
+.acSeg button, .acSeg a { min-height: 30px; padding: 4px 16px; border: 0; border-radius: 8px; background: none; color: var(--mu); font-weight: 600; }
+.acSeg [aria-pressed=true], .acSeg [aria-current=page] { background: #fff; color: var(--od); box-shadow: 0 1px 3px #4a2a141f; }
+.acTable { overflow: auto; }
+.acTable table { width: 100%; border-collapse: collapse; }
+.acTable th, .acTable td { height: 48px; padding: 0 14px; border-bottom: 1px solid var(--ln); text-align: left; word-break: keep-all; }
+.acTable thead th { height: 42px; font-weight: 700; white-space: nowrap; }
+.acTable thead > tr > * { background: var(--bg); }
+.acTable tr > :first-child { padding-left: 20px; }
+.acPeople th:nth-child(1), .acPeople th:nth-child(3) { width: 32%; }
+.acPeople th:nth-child(2) { width: 17%; }
+.acPeople tr.gone .acAv { opacity: .5; }
+.acTable tbody th { font-weight: 700; white-space: nowrap; }
+.acTable tbody tr:last-child > * { border-bottom: 0; }
+.acTable .chip { margin-left: 10px; padding: 3px 9px; font-size: 13px; }
+.acTable .go { width: 60px; text-align: right; }
+.acTable .go button { border: 0; background: none; color: var(--mu); }
+.acTable tr.open-row { cursor: pointer; }
+.acTable tr.open-row:hover > * { background: var(--bg); }
+.acTable tr.wait > * { background: var(--o1); }
+.acTable tr.gone th, .acTable tr.gone td { color: var(--mu); }
+.acName { display: inline-flex; align-items: center; gap: 10px; vertical-align: middle; }
+.acLong { max-width: 300px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.acHint { margin-left: 12px; color: var(--od); }
+
+/* one person */
+dialog.acPanel { position: fixed; inset: 0 0 0 auto; width: 460px; max-width: 100%; height: 100%; max-height: 100%; margin: 0; padding: 0; border-radius: 0; }
+.acPanel[open] { display: flex; flex-direction: column; }
+.acPanel > header { display: flex; align-items: center; gap: 8px; padding: 18px 24px 0; }
+.acPanel > header h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
+.acPanel > header p { margin: 0; color: var(--mu); }
+.acPanel > header button { border: 0; font-size: 20px; line-height: 1; }
+.acPanel > .body { flex: 1; overflow: auto; padding: 0 24px 16px; }
+.acPanel section { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--ln); }
+.acPanel h3 { margin: 0 0 8px; font-size: 14px; }
+.acPanel p { margin: 6px 0; }
+.acRow.even > .bt { flex: 1; display: flex; align-items: center; justify-content: center; white-space: nowrap; }
+.acPanel > footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 24px; border-top: 1px solid var(--ln); }
+.acRoles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; border: 0; margin: 0; padding: 0; }
+.acRoles legend { padding: 0; margin-bottom: 8px; font-weight: 700; }
+.acRoles label { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 12px; border: 1px solid var(--ln2); border-radius: 9px; font-weight: 700; overflow-wrap: anywhere; }
+.acRoles label:has(:checked) { border-color: var(--o); background: var(--o1); }
+.acRoles label:has(:focus-visible) { outline: 2px solid var(--o); }
+.acRoles label span { margin-left: auto; color: var(--mu); font-weight: 500; white-space: nowrap; }
+.acCode { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; padding: 5px 6px 5px 12px; border: 1px solid var(--ln); border-radius: 10px; background: var(--bg); }
+.acCode textarea { flex: 1; min-width: 0; border: 0; padding: 0; background: none; color: inherit; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.5; resize: none; word-break: break-all; }
+.acList { margin: 8px 0 10px; padding: 0; border: 1px solid var(--ln); border-radius: 10px; list-style: none; }
+.acList li + li { border-top: 1px solid var(--ln); }
+.acList label { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 12px; }
+.acList label span { margin-left: auto; color: var(--mu); }
+
+/* roles */
+.acTwo { display: grid; grid-template-columns: 240px 1fr; gap: 16px; align-items: start; }
+.acRoleList { padding: 8px; }
+.acRoleList button.item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 12px; border: 0; text-align: left; font-weight: 700; }
+.acRoleList button.item span { margin-left: auto; color: var(--mu); font-weight: 500; white-space: nowrap; }
+.acRoleList button.item[aria-current=true] { background: var(--o1); color: var(--od); }
+.acRoleList hr { border: 0; border-top: 1px solid var(--ln); }
+.acRoleHead { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 12px 20px; border-bottom: 1px solid var(--ln); }
+.acRoleHead h2 { margin: 0; font-size: 17px; }
+.acRoleHead input { width: 240px; }
+.acRoleSays { margin: 0; padding: 10px 20px; border-bottom: 1px solid var(--ln); color: var(--od); }
+.acTicks { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.acTicks td:not(.risk) { width: 345px; }
+.acTicks th, .acTicks td { height: 44px; padding: 0 16px; border-bottom: 1px solid var(--ln); text-align: left; font-weight: 400; word-break: keep-all; }
+.acTicks th { width: 130px; vertical-align: top; padding-top: 13px; border-right: 1px solid var(--ln); }
+.acTicks label { display: flex; align-items: center; gap: 10px; font-weight: 500; }
+.acTicks input { width: 16px; height: 16px; accent-color: var(--o); }
+.acTicks .risk { color: var(--od); }
+.acTicks .risk.calm { color: var(--mu); }
+.acFoot { display: flex; gap: 8px; align-items: center; margin: 0; padding: 12px 20px; color: var(--mu); background: var(--bg); border-radius: 0 0 14px 14px; }
+
+/* sign-in settings */
+.acSet { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: start; }
+.acPad { padding: 16px 22px; word-break: keep-all; overflow-wrap: anywhere; }
+.acPad h2 { margin: 0 0 12px; font-size: 15px; }
+.acPad + .acPad { margin-top: 16px; }
+.acForm fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.acCols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.acForm details { margin: 0 0 12px; }
+.acForm summary { cursor: pointer; color: var(--mu); font-weight: 600; margin-bottom: 8px; list-style: none; }
+.acForm summary::-webkit-details-marker { display: none; }
+.acForm summary .acIcon { margin-right: 8px; }
+.acForm details[open] summary .acIcon { transform: rotate(90deg); }
+.acTest { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--ln); padding-top: 14px; }
+.acOk { color: var(--green); }
+.acTest p { margin: 0; overflow-wrap: anywhere; }
+.acGroups { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+.acGroups td { height: 48px; padding: 0 8px 0 0; }
+.acGroups input, .acGroups select { width: 100%; }
+.acGroups input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; text-overflow: ellipsis; }
+/* A group which is written reads as text until somebody goes to it. */
+.acGroups input:not(:placeholder-shown, :hover, :focus) { border-color: transparent; background: transparent; }
+.acGroups td:nth-child(2) { width: 170px; }
+.acGroups td:last-child { width: 40px; }
+.acGroups button.x { border: 0; font-size: 18px; }
+
+/* record */
+.acTools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.acTools input { width: 260px; }
+.acRecord th.n, .acRecord td.n { text-align: right; width: 72px; padding: 0 14px 0 8px; white-space: nowrap; }
+.acRecord td.n span { color: #c9bdb4; }
+.acRecord td.n.hot b { color: var(--red); background: var(--reds); border-radius: 7px; padding: 2px 9px; }
+.acRecord tbody td:nth-child(2):not([colspan]) { min-width: 140px; }
+.acRecord td.last { min-width: 240px; }
+.acRecord td.last > div { display: flex; align-items: baseline; }
+.acRecord td.last .when { flex: none; white-space: nowrap; }
+.acRecord tr.odd > th:first-child { box-shadow: inset 3px 0 0 var(--red); }
+.acRecord tr.first > * { border-top: 2px solid var(--ln2); }
+.acRecord tr.opened > * { background: #f8f4f0; }
+.acRecord .twist { display: inline-flex; align-items: center; gap: 10px; width: 100%; padding: 0; border: 0; background: none; font-weight: 700; text-align: left; min-height: 36px; }
+.acRecord .twist > .acIcon { width: 14px; height: 14px; color: var(--mu); }
+.acRecord .when { display: inline-block; min-width: 108px; margin-right: 8px; color: var(--mu); }
+.acRecord tr.entry > * { height: 40px; background: #fdfbf9; }
+.acRecord tr.entry td.t { padding-left: 58px; color: var(--mu); white-space: nowrap; }
+.acRecord tr.entry.sub td.t { padding-left: 80px; }
+.acId { margin-left: 4px; color: var(--mu); font-size: 12px; font-weight: 400; }
+.acRecord tr.entry .det { margin-left: 14px; color: var(--mu); }
+.acRecord tr.entry .det a { color: var(--od); font-weight: 600; text-decoration: underline; }
+.acRecord tfoot th, .acRecord tfoot td { background: var(--bg); font-weight: 700; border-bottom: 0; border-top: 1px solid var(--ln); }
+.acMore { display: flex; justify-content: center; padding: 10px; }
+
+/* On a narrower window the counts stand closer, so that the last one is not cut off. */
+@media (max-width: 1400px) {
+  .acRecord th, .acRecord td { padding: 0 10px; }
+  .acRecord th.n, .acRecord td.n { width: 1%; padding-right: 14px; }
+  /* A long name ends in dots (its title has it whole) before a count is cut off. */
+  .acRecord .acLong { max-width: 170px; }
+  .acRecord thead th.n { white-space: normal; }
+  .acRecord td.last { min-width: 0; }
+  .acRecord .when { min-width: 0; }
+}
+
+@media (max-width: 900px) {
+  .acTwo, .acSet { grid-template-columns: 1fr; }
+  .acMain { padding: 12px; }
+  .acTicks { table-layout: auto; }
+  .acTicks td:not(.risk) { width: auto; }
+}
+.acMay { grid-column: 1 / -1; margin: 2px 0 0; color: var(--mu); font-size: 13px; }
+.acMay:empty { display: none; }
+/* At 1024 all six counts of the record stay in sight. */
+@media (max-width: 1100px) {
+  .acRecord th, .acRecord td { padding: 0 8px; }
+  .acRecord th.n, .acRecord td.n { width: auto; padding: 0 8px 0 4px; }
+  .acRecord td.last { min-width: 0; }
+  .acRecord tbody td:nth-child(2):not([colspan]) { min-width: 90px; }
+  .acRecord .when { min-width: 0; }
+}

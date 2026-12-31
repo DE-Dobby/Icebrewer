@@ -607,7 +607,7 @@ function Rule({ ctx, line, data, loading }: { ctx: Ctx; line: L.Line; data: any;
     ? fill(n.search.top === 1 ? t("checksSearchLineFirst") : t("checksSearchLine"), { file: n.search.questions, top: n.search.top, min: n.search.min })
     : gone ? fill(t("checksMissing"), { column: gone })
     : found && !found.ok && !found.bad && line.kind !== "min_rows" && found.error ? found.error
-    : example ? fill(t("checksExample"), { value: example }) : L.consequence(line.kind);
+    : example ? fill(t("checksExample"), { value: example }) : n.warnOnly ? t("checksElseTells") : L.consequence(line.kind);
   let score = "", result = loading && !line.pending ? "…" : "—";
   const searched = line.kind === "search" && !found?.ok ? S.lastSearch(n) : undefined;
   if (found?.ok && L.clashes(n, line.kind, line.columns)) [score, result] = ["fail", "✕ " + t("checksClashShort")];
@@ -712,7 +712,12 @@ export function Checks({ step, n }: PanelProps) {
       </div>
       <div className="checks sf" ref={box}>
         <p className="sfHead" id="checksHeading">{t("checksTitle")}</p>
-        <p className="checksWarn">{t("checksStops")}</p>
+        <p className="checksWarn">{t(n.warnOnly ? "checksTells" : "checksStops")}</p>
+        <label className="checksOnly">
+          <input type="checkbox" data-f="checks:warnOnly" checked={!!n.warnOnly}
+            onChange={(e) => { const only = e.currentTarget.checked; change(() => void (n.warnOnly = only || undefined)); }} />
+          {" " + t("checksWarnOnly")}
+        </label>
         <div className="checksStatus" role="status">{said}</div>
         <div role="list">
           {lines.map((line) => <Rule key={line.id} ctx={ctx} line={line} data={data} loading={answer.loading} />)}

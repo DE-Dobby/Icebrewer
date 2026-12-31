@@ -32,7 +32,7 @@ import psutil
 
 from . import budget, memory
 from .i18n import strings
-from .state import StoreError, job_id, state_path
+from .state import StoreError, job_id, state_path, shown_name
 
 PAUSE = 0.2  # Seconds between two looks at the line.
 FLOOR = 512 << 20  # A job which starts alone gets at least this much.
@@ -48,6 +48,19 @@ FIELDS = frozenset(
 
 # The turn of the job which runs here, for its memory meter.
 active = ContextVar("turn", default=None)
+# A person asked what runs here to stop: the Stop button, stop all or Ctrl+C.
+# Each leaves this before anything is ended. What ends a process without it,
+# a timeout or a shutdown, is a failure and is told.
+asked_by_hand = False
+# A person ended what had started this run, which goes on another time.
+left_by_hand = False
+
+
+def by_hand(error=None):
+    """Whether a person asked for the Stop."""
+    return asked_by_hand or isinstance(error, KeyboardInterrupt)
+
+
 # A turn taken before the engine was loaded, for the job which is run next.
 given = None
 # Set by the commands which end cleanly at SIGTERM. Others cannot be stopped
@@ -500,6 +513,7 @@ class _Run:
             self._watcher.start()
 
     def _watch(self):
+        global asked_by_hand
         while not self._closing.wait(0.5):
             with suppress(OSError, ValueError):
                 ended = dict(self.ended)
@@ -510,7 +524,7 @@ class _Run:
                     if any(found[key].get("halt") for key in ended):
                         with _gate:
                             if not _writing_now():
-                                self._asked = True
+                                self._asked = asked_by_hand = True
                                 os.kill(os.getpid(), signal.SIGTERM)
 
     def _write_again(self):
@@ -637,6 +651,15 @@ def complete():
             _busy.add(turn)
 
 
+def more():
+    """A further round of the job which runs here follows, so that its tables are
+    to be written again, and a Stop counts for it again."""
+    if turn := active.get():
+        with _gate:
+            turn._complete = False
+            _busy.discard(turn)
+
+
 def heed():
     """Act on a Stop now rather than at the next look of the watcher, such as
     before a table is replaced."""
@@ -723,6 +746,10 @@ def asks(
     resume=False,
     repeats=None,
     from_start=False,
+    same_source=False,
+    new_tables=None,
+    was=None,
+    shown=None,
 ):
     """What a run is asked to do. One which waits stands for another only where
     this is the same. ``repeats`` is the ID of a run which is only made whole."""
@@ -736,6 +763,10 @@ def asks(
         repeats=repeats,
         # A run which reads from the start does more than one which does not.
         **({"from_start": True} if from_start else {}),
+        **({"same_source": True} if same_source else {}),
+        **({"new_tables": new_tables} if new_tables else {}),
+        **({"was": was} if was else {}),
+        **({"shown": sorted(shown)} if shown is not None else {}),
     )
 
 
@@ -793,7 +824,7 @@ def named(root, target):
         if not re.fullmatch("[A-Za-z_][A-Za-z0-9_-]*", key or job_id(file)):
             return None
         key = key or job_id(file)
-        return key, title(text, key), text
+        return key, title(text, shown_name(key, file)), text
     if target in registered:
         text = registered[target][1]
         return target, title(text, target), text
@@ -928,6 +959,18 @@ class Turn:
         entries.append(self._entry)
         return self._entry
 
+    def _stop_all(self, entries, me):
+        """Raise where a Stop was pressed which ends the whole run, also one for
+        a job of it which has ended meanwhile. "Cancel" leaves out one job."""
+        global asked_by_hand
+        run = _ended.get()
+        ended = run.ended if run else ()
+        if any(e["id"] in ended and e.get("halt") for e in entries) or (
+            me.get("halt") and (ended or me.get("night"))
+        ):
+            asked_by_hand = True
+            raise InterruptedError("Interrupted")
+
     @contextmanager
     def _looking(self, tell):
         """The line, to change it. Afterwards says where the job still waits, and
@@ -940,14 +983,7 @@ class Turn:
         item = None
         with book() as entries:
             me = self._mine(entries)
-            run = _ended.get()
-            ended = run.ended if run else ()
-            # A Stop ends the whole run, also one which was pressed for a job
-            # of it which has ended meanwhile. "Cancel" leaves out one job.
-            if any(e["id"] in ended and e.get("halt") for e in entries) or (
-                me.get("halt") and (ended or me.get("night"))
-            ):
-                raise InterruptedError("Interrupted")
+            self._stop_all(entries, me)
             if me.get("cancel"):
                 raise Cancelled(me["name"])
             yield entries, me, choice, room
@@ -1064,6 +1100,7 @@ class Turn:
         os.utime(self.fd)
         with book() as entries:
             me = self._mine(entries)
+            self._stop_all(entries, me)
             if me.get("cancel"):
                 raise Cancelled(me["name"])
             return me.pop("now", False)
@@ -1166,10 +1203,11 @@ class Turn:
                 self._mine(entries)["writing"] = now
 
     def _obey(self, me):
+        global asked_by_hand
         wanted = me["state"] == "running" and me.get("cancel")
         with _gate:
             if wanted and listening and not self._asked and not _writing_now():
-                self._asked = True
+                self._asked = asked_by_hand = True
                 os.kill(os.getpid(), signal.SIGTERM)
 
     def heed(self):
@@ -1186,6 +1224,8 @@ class Turn:
                     wanted = True
         # Outside the block above: InterruptedError is an OSError.
         if wanted and listening:
+            global asked_by_hand
+            asked_by_hand = True
             with _gate:
                 # Not while another step writes: that one is finished.
                 me = threading.get_ident()

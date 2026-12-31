@@ -89,7 +89,7 @@ def test_a_second_tab_cannot_overwrite_the_run_date(tmp_path, browser):  # noqa:
     job(tmp_path)
     with editor(tmp_path, browser, "en") as page:
         other = page.context.new_page()
-        other.set_default_timeout(20000)
+        other.set_default_timeout(60_000)
         other.goto(page.url)
         other.locator(".n").first.wait_for()
         turn_on(page)

@@ -11,13 +11,14 @@ import importlib  # isort: skip
 from contextlib import ExitStack
 import os
 import pickle
+import signal
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 
-from . import entry, memory, turns
+from . import access, entry, memory, turns
 
 _START = (
     "import sys; sys.path.insert(0, sys.argv.pop(1)); "
@@ -71,6 +72,7 @@ class Runs:
             night=night,
             override=memory.current_override(),
             language=_language(),
+            pressed_by=getattr(access.person(), "id", None),
             turn=turn and turn.id,
             fd=turn and turn.fd,
         )
@@ -111,13 +113,19 @@ class Runs:
                 with self._lock:
                     self._going.discard(process)
 
-    def close(self, patience=5):
-        """Stop what still runs. Each finishes the note of its last commit."""
+    def close(self, patience=5, by_hand=False):
+        """Stop what still runs. Each finishes the note of its last commit.
+
+        With ``by_hand`` a person ended this with Ctrl+C, which the runs, apart
+        from the terminal, would not hear of otherwise."""
         with self._lock:
             self._closed = True
             going = list(self._going)
         for process in going:
-            process.terminate()
+            if by_hand:
+                process.send_signal(signal.SIGINT)
+            else:
+                process.terminate()
         until = time.monotonic() + patience
         for process in going:
             try:
@@ -137,7 +145,8 @@ def claim(root, target, candidate=None, checks=False, **options):
         name = turns.title(text, target)
     else:
         _, name, text = turns.named(root, target) or (target, target, "")
-    how = ("date", "now", "transform_only", "resume", "from_start")
+    how = ("date", "now", "transform_only", "resume", "from_start", "same_source")
+    how += ("new_tables", "was", "shown")
     asks = turns.asks(text, **{k: options[k] for k in how if k in options})
     return turns.Turn(
         Path(root).resolve(),
@@ -247,6 +256,7 @@ def main():
         # The first import of the engine, now that there is memory for it.
         from . import cli, jobs, notify
 
+        jobs.pressed_by = task["pressed_by"]
         results = {}
 
         def work():

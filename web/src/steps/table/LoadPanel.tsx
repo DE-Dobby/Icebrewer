@@ -2,6 +2,8 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { lang, t } from "../../core/i18n";
+import { makesNew, takenTable } from "../../core/owners";
+import { checkNewTables } from "../../core/session";
 import { redraw, state, stepId } from "../../core/store";
 import type { PanelProps } from "../../editor/registry";
 import { ensureRunDate } from "../../editor/RunDate";
@@ -18,6 +20,11 @@ import { gainedColumns, loadWords, mappedColumns, splitName, tbType, type Column
 import { TableOptions } from "./Options";
 import { Status } from "./Status";
 import { ParentStep } from "../../ui/ParentStep";
+import { gave, maxBack, replaceColumns } from "../../core/feed";
+import { useFeed } from "./feed";
+
+// The tables whose mode was once chosen for the person.
+const preset = new WeakSet<object>();
 
 /** Asked for by the card of a failed step before the panel was there. */
 export const pending: { key?: string; column?: string; repair?: boolean } = {};
@@ -49,6 +56,7 @@ export function LoadPanel({ step: key }: PanelProps) {
   const n = host.step(key)!;
   const name = n.c[0][1], mode = n.c[1][1], id = stepId(state.N[key]);
   const columns = targetColumns(key);
+  const feed = useFeed(key);
   const box = useRef<HTMLDivElement>(null);
   const focus = useRef<string | null>(null);
   const typing = useRef(false);
@@ -93,6 +101,13 @@ export function LoadPanel({ step: key }: PanelProps) {
     if (focus.current) box.current!.querySelector<HTMLElement>(focus.current)?.focus();
     focus.current = null;
   });
+  // Also while the name is typed: a table which is there is said at once.
+  const taken = takenTable(state.N[key]);
+  useEffect(() => {
+    if (!makesNew(state.N[key])) return;
+    const wait = setTimeout(() => void checkNewTables(), 300);
+    return () => clearTimeout(wait);
+  }, [name, kind, exists]);
   const openColumns = (column?: string) => setDialog({ serial: ++serial.current, key, focus: column });
   useLayoutEffect(() => {
     if (pending.key !== key) return;
@@ -127,7 +142,8 @@ export function LoadPanel({ step: key }: PanelProps) {
     // One click from a step: the job gets its run date with this edit.
     if (value === "replace_date") ensureRunDate();
     if (value === "key" || value === "group") n.byGroup = value === "group";
-    n.c[1][1] = ["overwrite", "append", "create", "replace_date"].includes(value) ? value : "upsert";
+    preset.add(n);
+    n.c[1][1] = ["overwrite", "append", "create", "replace_date", "replace_from"].includes(value) ? value : "upsert";
     reshape();
     host.stale();
   };
@@ -135,9 +151,9 @@ export function LoadPanel({ step: key }: PanelProps) {
     focus.current = `[data-load="${focused}"]`;
     choose(value);
   };
-  const radio = (group: string, value: string, checked: boolean, title: React.ReactNode, note: React.ReactNode) => (
+  const radio = (group: string, value: string, checked: boolean, title: React.ReactNode, note: React.ReactNode, off?: boolean) => (
     <label className="tsChoice">
-      <input type="radio" name={group} data-load={value} checked={checked} onChange={() => pick(value, value)} />
+      <input type="radio" name={group} data-load={value} checked={checked} disabled={off} onChange={() => pick(value, value)} />
       <span><b>{title}</b><small>{note}</small></span>
     </label>
   );
@@ -145,7 +161,25 @@ export function LoadPanel({ step: key }: PanelProps) {
   const group = mode === "upsert" && !!n.byGroup;
   const incremental = mode === "upsert" || mode === "append";
   const byDay = mode === "replace_date";
-  const offerDay = !!s.runDate || byDay;
+  // Code which remembers how far it read gives only what is new, and code which
+  // does not gives everything again: each refuses the modes which would harm that.
+  const keeps = feed.position === true, again = feed.position === false;
+  const offerDay = (!!s.runDate && !keeps) || byDay;
+  const byValue = mode === "replace_from";
+  const offerValue = byValue || (feed.fed && !again);
+  // The code gave a value to replace from, at its last try.
+  const tried = feed.source ? gave.get(feed.source) : undefined;
+  const valueNames = replaceColumns(columns.length ? columns : (tried?.columns ?? []));
+  if (n.replaceColumn && !valueNames.includes(n.replaceColumn)) valueNames.push(n.replaceColumn);
+
+  // A table which is not made yet starts in the mode which the code needs.
+  useEffect(() => {
+    if (preset.has(n) || mode !== "append" || exists !== false || !tried) return;
+    preset.add(n);
+    const certain = replaceColumns(tried.columns, tried.value);
+    n.replaceColumn = certain.length === 1 ? certain[0] : undefined;
+    choose("replace_from");
+  }, [mode, exists, tried]);
 
   const keys = n.c[2][1] ? host.columnsFrom(n.c[2][1]).map((k) => (typeof k === "string" ? k : k.invalidQuote)).filter(Boolean) as string[] : [];
   const incoming = data.incoming(key, name), detail = data.details.get(name);
@@ -159,9 +193,9 @@ export function LoadPanel({ step: key }: PanelProps) {
   const groupColumn = n.c[3][1];
   const groupNote = !groupColumn ? t("tbGroupHint")
     : t(columns.find((c) => c.name === groupColumn)?.type === "date" ? "tbGroupDates" : "tbGroupValues", { column: groupColumn });
-  const sub = (value: string, title: string, note: string, on: boolean) => (
+  const sub = (value: string, title: string, note: string, on: boolean, off?: boolean) => (
     <div>
-      {radio("ldSub", value, on, title, <span data-note={value}>{note}</span>)}
+      {radio("ldSub", value, on, title, <span data-note={value}>{note}</span>, off)}
       {on && mode === "upsert" ? (
         <div className="tsUnder">
           <Keys field={2} label={t("tbKeyColumns")} chosen={keys} reading={reading} free={!columns.length}
@@ -269,6 +303,16 @@ export function LoadPanel({ step: key }: PanelProps) {
               </label>
             </Fragment>
           )}
+          {taken ? (
+            <div className="tsBad" role="alert" id="tableTaken">
+              <p>{taken}</p>
+              <button type="button" className="bt" id="switchExisting" onClick={() => {
+                n.tableKind = "existing";
+                n.typingTable = false;
+                redraw();
+              }}>{t("switchExisting")}</button>
+            </div>
+          ) : null}
           <div id="tsStatus" role="status">
             <Status host={host} stepKey={key} exists={exists} openColumns={() => openColumns()} retried={() => {
               setRetried(retried + 1);
@@ -306,7 +350,7 @@ export function LoadPanel({ step: key }: PanelProps) {
                 <div className="tsSubs">
                   {sub("key", t("tbByKey"), t("tbByKeyNote"), mode === "upsert" && !group)}
                   {sub("group", t("tbByGroup"), groupNote, group)}
-                  {sub("append", t("tbAppendOnly"), t("tbAppendNote"), mode === "append")}
+                  {sub("append", t("tbAppendOnly"), again ? t("tbNoAppend") : t("tbAppendNote"), mode === "append", again && mode !== "append")}
                 </div>
               ) : null}
               {mode === "upsert" ? (
@@ -314,8 +358,34 @@ export function LoadPanel({ step: key }: PanelProps) {
               ) : null}
             </div>
             <div className={"tsCard " + (mode === "overwrite" ? "on" : "")}>
-              {radio("ldTop", "overwrite", mode === "overwrite", t("tbOverwriteTI"), t("tbOverwriteNote"))}
+              {radio("ldTop", "overwrite", mode === "overwrite", t("tbOverwriteTI"), keeps ? t("tbLosesRows") : t("tbOverwriteNote"), keeps && mode !== "overwrite")}
             </div>
+            {offerValue ? (
+              <div className={"tsCard " + (byValue ? "on" : "")}>
+                {radio("ldTop", "replace_from", byValue, t("tbFrom"), t("tbFromNote"))}
+                {byValue ? (
+                  <div className="tsUnder">
+                    <label className="tsField" htmlFor="tsFrom">{t("tbFromColumn")}</label>
+                    <select id="tsFrom" data-pick="from" aria-invalid={!n.replaceColumn} value={n.replaceColumn || ""} onChange={(e) => {
+                      n.replaceColumn = e.target.value || undefined;
+                      host.stale();
+                    }}>
+                      <option value="">{t("fieldChooseColumn")}</option>
+                      {valueNames.map((x) => <option key={x} value={x}>{x}</option>)}
+                    </select>
+                    <details open={n.maxBack !== undefined || undefined}>
+                      <summary>{t("tbMaxBack")}</summary>
+                      <input id="tsMaxBack" aria-label={t("tbMaxBack")} defaultValue={n.maxBack ?? ""} placeholder="1000 · 7d" autoComplete="off" spellCheck={false}
+                        onInput={(e) => {
+                          n.maxBack = maxBack(e.currentTarget.value);
+                          host.stale();
+                        }} />
+                      <small className="mu">{t("tbMaxBackNote")}</small>
+                    </details>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             {offerDay ? (
               <div className={"tsCard " + (byDay ? "on" : "")}>
                 {radio("ldTop", "replace_date", byDay, t("rdReplace"), t("rdReplaceNote"))}

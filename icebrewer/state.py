@@ -75,6 +75,16 @@ def job_id(path):
     return "job_" + digest(nfc(path.name).encode())[:16]
 
 
+def shown_name(job, path=None, title=None):
+    """What a person is told a job is called: its name:, else its ID. An ID
+    made of a name which can be none says nothing, so there it is the file."""
+    if title is not None:
+        return str(title)
+    if path and re.fullmatch(r"job_[0-9a-f]{16}", job):
+        return Path(path).name
+    return job
+
+
 def utf8_text(path, data=None):
     """The text of a job file. One saved in another encoding says so."""
     try:

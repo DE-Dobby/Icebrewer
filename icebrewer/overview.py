@@ -5,6 +5,7 @@ recorded, so loading the page stays fast however many tables there are.
 """
 
 import json
+import time
 from contextlib import suppress
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from . import chains, drafts, jobs, resume, run_date
 from .pipeline import compile_graph, parse
-from .state import utf8_text
+from .state import utf8_text, shown_name
 
 HISTORY = 7
 FAILED = ("failed", "partial", "interrupted")
@@ -85,11 +86,12 @@ def recent(db, ids):
     """The last few runs of every job, oldest first."""
     rows = db.execute(
         "SELECT rowid,job,run_id,started,status,duration,"
-        f"{jobs.STORED_DATE} AS run_date FROM runs WHERE rowid IN"
+        f"{jobs.STORED_DATE} AS run_date,"
+        " json_extract(sources, ?) AS stopped FROM runs WHERE rowid IN"
         " (SELECT rowid FROM (SELECT rowid, row_number() OVER"
         " (PARTITION BY job ORDER BY rowid DESC) AS n FROM runs) WHERE n<=?)"
         " ORDER BY rowid",
-        (HISTORY,),
+        (f'$."{resume.KEY}".stopped', HISTORY),
     )
     result = {}
     for row in rows:
@@ -112,16 +114,30 @@ def recover(db, root, history):
     return stale
 
 
+def split(replaced):
+    """What a replace_from run did, told as the page of the run tells it: rows
+    written again, rows above all that was there, and rows which went."""
+    first = replaced["highest_before"] is None
+    new = replaced["added"] if first else replaced["above"]
+    return dict(
+        again=replaced["added"] - new, new=new, removed=replaced["removed"]
+    )
+
+
 def publications(db, where, values, found):
     """Fill in the newest recorded publication of each job's tables."""
     rows = db.execute(
         "SELECT r.job, r.run_id, r.started, s.key,"
         " json_extract(s.value,'$.table') AS named,"
         " json_extract(r.sources, ?) AS targets,"
-        " json_extract(s.value,'$.committed') AS rows,"
+        # A record from before says in committed only what the run wrote.
+        " COALESCE(json_extract(s.value,'$.replaced.table_rows'),"
+        " json_extract(s.value,'$.committed')) AS rows,"
+        " json_extract(s.value,'$.replaced') AS replaced,"
         " json_extract(s.value,'$.added') AS added,"
         " json_extract(s.value,'$.updated') AS updated,"
-        " json_extract(s.value,'$.deleted') AS deleted"
+        " json_extract(s.value,'$.deleted') AS deleted,"
+        " json_extract(s.value,'$.gap') AS gap"
         " FROM runs AS r, json_each(r.steps) AS s"
         f" WHERE {where} AND json_extract(s.value,'$.committed') IS NOT NULL"
         " ORDER BY r.rowid DESC",
@@ -132,13 +148,15 @@ def publications(db, where, values, found):
         if not table and row["targets"]:
             table = json.loads(row["targets"]).get(row["key"])
         if table:
-            found.setdefault(row["job"], {}).setdefault(
-                table,
-                {
-                    k: row[k]
-                    for k in ("rows", "added", "updated", "deleted", "run_id", "started")
-                },
-            )
+            count = {
+                k: row[k]
+                for k in ("rows", "added", "updated", "deleted", "run_id", "started")
+            }
+            if row["gap"]:
+                count["gap"] = json.loads(row["gap"])
+            if row["replaced"]:
+                count["replaced"] = split(json.loads(row["replaced"]))
+            found.setdefault(row["job"], {}).setdefault(table, count)
 
 
 def latest(row, steps, sources):
@@ -152,6 +170,13 @@ def latest(row, steps, sources):
     if last["status"] == "not_run":
         held = sources.get(chains.HELD) or {}
         last["blocked_by"] = dict(job=held.get("job"), name=held.get("name"))
+        if held.get("held"):
+            last["blocked_by"]["held"] = True
+    if last["status"] == "held" and state and state.get("held"):
+        # A table and two counts, for the line which says why.
+        last["held"] = state["held"]
+        if state.get("refused"):
+            last["held_refused"] = state["refused"]
     last["tables_loaded"] = len(state.get("loaded", ())) if state else 0
     last["tables_total"] = len(state.get("targets", ())) if state else 0
     uncertain = []
@@ -182,7 +207,21 @@ def latest(row, steps, sources):
         )
     elif last["status"] in FAILED:
         last["steps"] = steps
+    elif last["status"] == "success" and nothing_new(steps.values()):
+        last["nothing_new"] = True
     return last
+
+
+NOTHING_NEW = ("unchanged", "nothing_new", "no_new_files", "already_loaded")
+
+
+def nothing_new(records):
+    """Whether a run wrote no table because there was nothing to write."""
+    written = any(
+        v.get("committed") is not None and v.get("outcome") not in NOTHING_NEW
+        for v in records
+    )
+    return not written and any(v.get("outcome") in NOTHING_NEW for v in records)
 
 
 def summaries(db, root, targets):
@@ -224,6 +263,8 @@ def summaries(db, root, targets):
                 {
                     **{k: r[k] for k in ("run_id", "started", "status", "duration")},
                     **({"run_date": r["run_date"]} if r["run_date"] else {}),
+                    # Ended by a person: nothing failed.
+                    **({"stopped": True} if r["stopped"] else {}),
                 }
                 for r in runs
             ],
@@ -235,18 +276,45 @@ def summaries(db, root, targets):
     return result
 
 
+# Whether a failed run can go on reads the job and its sources, too much for
+# every poll: asked anew when a run starts or ends, else after half a minute.
+_resumable = {}
+RESUMABLE_FOR = 30
+
+
+def resumable(root, name, last, runs):
+    """``runs`` changes when any run of the project starts or ends."""
+    key = (str(root), name, last["run_id"], last["status"], last["duration"], runs)
+    found = _resumable.get(key)
+    if not found or time.monotonic() - found[0] > RESUMABLE_FOR:
+        said = None
+        with suppress(Exception):
+            said = jobs.logs(root, name, run_id=last["run_id"])["resume"]
+        if len(_resumable) > 1000:
+            _resumable.clear()
+        found = _resumable[key] = (time.monotonic(), said)
+    return found[1]
+
+
 def listing(root):
     """Registered jobs as the editor's jobs table shows them."""
     with jobs.database(root) as db:
         registered = jobs.definitions(db)
         described = {k: definition(v["version"]) for k, v in registered.items()}
         data = summaries(db, root, {k: d[2] for k, d in described.items()})
+        runs = tuple(
+            db.execute(
+                "SELECT max(rowid), sum(status='running') FROM runs"
+            ).fetchone()
+        )
     deps = {name: parents for name, (_, parents, _t, _r) in described.items()}
     for name, found in data.items():
         if blocked := (found["last"] or {}).get("blocked_by"):
             # By the name which the list shows for it now.
             if known := described.get(blocked["job"]):
-                blocked["name"] = blocked["job"] if known[0] is None else str(known[0])
+                blocked["name"] = shown_name(
+                    blocked["job"], registered[blocked["job"]]["path"], known[0]
+                )
     result = []
     for name, item in registered.items():
         path = Path(item["path"])
@@ -262,15 +330,21 @@ def listing(root):
                 # The run dialog shows the command line, which takes the file.
                 rule["file"] = drafts.location(root, Path(item["path"]))
                 rule["modes"] = load_modes(item["version"])
+        last = data[name].get("last")
+        if last and (last["status"] in FAILED):
+            if said := resumable(root, name, last, runs):
+                last["resume"] = said
         result.append(
             dict(
                 id=name,
-                name=name if title is None else title,
+                name=shown_name(name, item["path"], title),
                 file=path.name,
                 changed=changed,
                 revision=jobs.applied(item),
                 next=jobs.runs_next(deps, name),
                 run_date=rule,
+                # What this job waits for: it runs after them, without a time.
+                after=deps[name],
                 flow=shape(item["version"]),
                 **data[name],
             )

@@ -19,7 +19,7 @@ from contextlib import contextmanager, nullcontext, redirect_stdout, suppress
 from importlib.metadata import version
 from pathlib import Path
 
-from . import budget, entry, turns
+from . import budget, entry, turns, users_cli
 from .i18n import (
     cannot_resume,
     display,
@@ -31,6 +31,10 @@ from .i18n import (
     width,
 )
 from .state import StoreError, existing, started, state_path, utf8_text  # noqa: E402
+
+
+# ``connections test`` of what cannot be tried. A held run ends with 4.
+UNCHECKED = 3
 
 
 def unusable_profile_file():
@@ -68,14 +72,15 @@ def unusable_profile_file():
 # PyIceberg reads its file while these load.
 try:
     from . import (  # noqa: E402
-        care_lock,
         chains,
         connections,
         database,
+        hold as holding,
         jobs,
         memory,
         notify,
         preview,
+        schedule_cli,
         start,
         storage,
     )
@@ -193,28 +198,46 @@ def warn(lang, key, **values):
 
 
 def without_values(report):
-    """A run's --json goes into logs: leave out the sample rows and the example
-    values of warnings and checks. A preview shows them, which is its purpose."""
+    """What --json says of a run goes into logs: leave out the sample rows, the
+    example values of warnings and checks, the repeated keys, and what Python
+    code printed or held. A preview and the editor show them on this computer."""
     for step in report.get("steps", {}).values():
-        step.pop("preview", None)
-        step.pop("preview_failed", None)
+        for name in ("preview", "preview_failed", "repeated", "output", "python"):
+            step.pop(name, None)
         for warning in step.get("account", {}).get("warnings", ()):
             warning.pop("keys", None)
         for check in step.get("checks", ()):
-            check.pop("new_examples", None)
-            check.pop("existing_examples", None)
+            for name in ("new_examples", "existing_examples", "repeated"):
+                check.pop(name, None)
     for later in report.get("downstream", {}).values():
         without_values(later)
+
+
+def date_said(args):
+    """With --json a date which was held back, or could not be told, is said on
+    stderr as well, so that the log of an Airflow task shows it."""
+    if args.json:
+        return lambda key, said: warn(args.lang, key, **said)
 
 
 def warn_new_files(lang, report):
     """What the run's tables miss by reading new files only, also with --json."""
     for step in report.get("steps", {}).values():
         for found in step.get("account", {}).get("warnings", ()):
-            if found["kind"].startswith("newFiles"):
+            if found["kind"].startswith("newFiles") or found["kind"] == "checkWarned":
                 warn(lang, found["kind"], **found)
     for later in report.get("downstream", {}).values():
         warn_new_files(lang, later)
+
+
+def warn_gaps(lang, report):
+    """The tables which lack rows until they are built anew: said by each run."""
+    for step in report.get("steps", {}).values():
+        if gap := step.get("gap"):
+            since = gap.get("since") or ("?" if gap.get("held") else "-")
+            warn(lang, "collectGap", table=step.get("table"), since=since)
+    for later in report.get("downstream", {}).values():
+        warn_gaps(lang, later)
 
 
 def command(args):
@@ -233,8 +256,12 @@ def check_range(args):
         ("--date", args.date),
         ("--run-id", args.run_id),
         ("--resume", args.resume),
+        ("--accept", args.accept),
         ("--transform-only", args.transform_only),
         ("--from-start", args.from_start),
+        ("--same-source", args.same_source),
+        ("--new-tables", args.new_tables),
+        ("--was", args.was),
     ):
         if given:
             raise ValueError(f"--from cannot be used with {option}")
@@ -319,7 +346,11 @@ def python_command(args, root):
         listed, problems = python_assist.files(root)
         if problems:
             raise ValueError(problems[0])
-        python_consent.enable(root, {f["path"]: f["sha256"] for f in listed})
+        python_consent.enable(
+            root,
+            {f["path"]: f["sha256"] for f in listed},
+            {f["path"]: f["connections"] for f in listed if f.get("connections")},
+        )
     return python_assist.state(root)
 
 
@@ -328,11 +359,97 @@ def show_python(state, t):
     for item in state["files"]:
         said = t["pythonAllowed" if item["approved"] else "pythonNotAllowed"]
         print(item["path"], item["lines"], said, ", ".join(item["jobs"]), sep="\t")
+        if item.get("connections"):
+            print(t["pythonConnections"].format(names=", ".join(item["connections"])))
     for item in state["packages"]:
         if not item["installed"]:
             print(t["pythonInstall"].format(**item))
     for problem in state["problems"]:
         print(problem)
+
+
+def rollback_command(args, root):
+    """Say what goes, what stays and what is gone, then go back, with the tables
+    which were saved together with this one."""
+    from . import group_rollback
+
+    cat = storage.catalog(root)
+    found = group_rollback.plan(root, cat, args.table, args.snapshot)
+    moved = [t["table"] for t in found["tables"]]
+    refused = group_rollback.refused(found)
+    paused, airflow = (
+        ([], False) if refused else group_rollback.pauses(root, moved, dry=True)
+    )
+    for line in group_rollback.described(found, paused, airflow, args.lang):
+        print(line, file=sys.stderr)
+    if refused:
+        raise ValueError(group_rollback.refusal(found, args.lang))
+    t = strings(args.lang)
+    if args.dry_run:
+        print(t["rollbackDry"], file=sys.stderr)
+        return None
+    # A person at a terminal is asked where more than the one table is touched.
+    # A script goes on as it always did.
+    more = len(moved) > 1 or any(found[k] for k in ("others", "stays", "gone"))
+    if more and not args.yes and sys.stdin.isatty() and sys.stderr.isatty():
+        print(t["rollbackAsk"], end="", file=sys.stderr, flush=True)
+        if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+            print(t["rollbackDry"], file=sys.stderr)
+            return None
+    went = group_rollback.rollback(
+        root,
+        cat,
+        args.table,
+        args.snapshot,
+        expected={x["table"]: x["current"] for x in found["tables"]},
+        lang=args.lang,
+    )
+    if len(moved) > 1:
+        print(t["rollbackTogether"].format(tables=", ".join(moved)), file=sys.stderr)
+    for name in went["paused"]:
+        key = "scheduleRolledBackAirflow" if went["airflow"] else "scheduleRolledBack"
+        warn(args.lang, key, job=name)
+    return None
+
+
+def position_command(args, root):
+    """Where each collect step of a job has read to. Changes nothing."""
+    from . import collect, storage
+    from .pipeline import compile_graph, parse
+
+    target = args.target
+    if Path(target).suffix.lower() in (".yaml", ".yml"):
+        path = Path(target).resolve()
+        doc = compile_graph(parse(utf8_text(path)))
+    else:
+        with jobs.database(root) as db:
+            found = jobs.definitions(db)
+        jobs.require(target in found, f"Unknown job {target}")
+        doc = compile_graph(parse(found[target]["version"]))
+    if not collect.nodes(doc["steps"]):
+        raise ValueError(f"{target} has no Python collect step")
+    return dict(steps=collect.positions(doc["steps"], storage.catalog(root)))
+
+
+def show_positions(result, t):
+    for step in result["steps"]:
+        for item in step["tables"]:
+            if step.get("takes_position") is False or item["state"] == "no_position":
+                said = t["positionEveryTime"]
+            elif item["state"] == "kept":
+                said = item["label"]
+                if said is None and item["position"] is not None:
+                    said = json.dumps(item["position"], ensure_ascii=False)
+                    said = said if len(said) <= 80 else said[:80] + "…"
+                said = said or t["positionEveryTime"]
+                if item["more"]:
+                    said += f" · {t['positionMore']}"
+            else:
+                key = "positionNotRun" if item["state"] == "not_run" else "positionOther"
+                said = t[key]
+            print(step["step"], item["table"], said, item["written"] or "—", sep="\t")
+        if not step["agree"]:
+            print(step["step"], t["positionDisagree"], sep="\t")
 
 
 def record_saved(root, name, file):
@@ -349,6 +466,8 @@ def record_saved(root, name, file):
 def dispatch(args):
     root = args.root.resolve()
     cmd = args.command
+    if (status := users_cli.run(root, args)) is not None:
+        return status
     # These may start a project; the others read or change one which is there.
     if cmd not in ("init", "run", "apply", "ui", "memory") and not (
         cmd == "connections" and args.action == "add"
@@ -450,11 +569,17 @@ def dispatch(args):
         ):
             path = root / start.JOB
         path = path.resolve() if path else None
-        if args.publish_port is not None:
-            return serve(
-                path, args.port, root, args.lang, publish_port=args.publish_port
-            )
-        return serve(path, args.port, root, args.lang)
+        flags = dict(
+            publish_port=args.publish_port,
+            url=args.url,
+            host=args.host,
+            no_sign_in=args.no_sign_in,
+            auth_config=args.auth_config,
+            trusted_proxy=args.trusted_proxy,
+            insecure_http=args.insecure_http,
+        )
+        given = {k: v for k, v in flags.items() if v not in (None, False)}
+        return serve(path, args.port, root, args.lang, **given)
     if cmd == "apply":
         replaced, stranded = [], []
         args.teller = entry.Teller(args.lang, root)
@@ -470,15 +595,15 @@ def dispatch(args):
         # On stderr, so that the answer on stdout is the same word every day.
         for job, old in replaced:
             said = strings(args.lang)
-            words = said["jobReplaced"].format(job=job, path=old)
+            words = said["jobReplaced"].format(job=jobs.called(args.root, job), path=old)
             print(f"{said['warning']}: {words}", file=sys.stderr)
         for job, parents in stranded:
-            warn(args.lang, "strandedJob", job=job, parents=", ".join(parents))
+            warn(args.lang, "strandedJob", job=jobs.called(args.root, job), parents=", ".join(parents))
         record_saved(root, args.name, args.file)
         from .pipeline import compile_graph, parse
 
         steps = compile_graph(parse(utf8_text(args.file.resolve())))["steps"]
-        if any(step["type"] == "python" for step in steps.values()):
+        if any(step["type"] in ("python", "collect") for step in steps.values()):
             from . import python_step
 
             if python_step.switched_off(steps, args.file.resolve().parent, root):
@@ -516,6 +641,8 @@ def dispatch(args):
             overwrite=args.overwrite,
             excel=args.excel,
         )
+    if cmd == "position":
+        return position_command(args, root)
     if cmd == "history":
         table = storage.catalog(root).load_table(storage.name(args.table))
         return [
@@ -538,9 +665,17 @@ def dispatch(args):
 
         return care_cli.command(root, args)
     if cmd == "rollback":
-        with care_lock.writing(root, [storage.name(args.table)], wait=False):
-            storage.rollback(storage.catalog(root), args.table, args.snapshot)
-        return
+        return rollback_command(args, root)
+    if cmd == "schedule":
+        return schedule_cli.command(root, args)
+    if cmd == "airflow":
+        from . import airflow_dag
+
+        return airflow_dag.command(root, args)
+    if cmd == "run" and args.at is not None:
+        if args.date or args.first or args.last or args.resume or args.accept:
+            raise ValueError("--at cannot be used with --date, --from or --resume.")
+        args.at = schedule_cli.moment(args.at)
     if cmd == "run" and args.all:
         return run_all(args, root)
     if cmd == "run":
@@ -589,10 +724,12 @@ def dispatch(args):
             on_unkept=lambda: print(
                 strings(args.lang)["versionNotKept"], file=sys.stderr, flush=True
             ),
+            on_date=date_said(args),
             on_wait=args.teller,
             wait=longest,
             skip=args.skip_if_waiting,
-            now=when,
+            now=args.at or when,
+            scheduled=args.at,
         )
         if args.first:
             return run_range(root, job, args, heard)
@@ -603,13 +740,23 @@ def dispatch(args):
             args.only,
             transform_only=args.transform_only,
             from_start=args.from_start,
+            same_source=args.same_source,
+            new_tables=args.new_tables,
+            was=args.was,
+            shown=args.shown,
             resume=args.resume,
+            accept=args.accept,
             date=args.date,
             on_unused_date=lambda date: warn(args.lang, "unusedDate", date=date),
             **heard,
         )
         for waiting, parents in result.get("waiting_downstream", {}).items():
-            warn(args.lang, "waitingJob", job=waiting, parents=", ".join(parents))
+            warn(
+                args.lang,
+                "waitingJob",
+                job=jobs.called(args.root, waiting),
+                parents=", ".join(jobs.called(args.root, p) for p in parents),
+            )
         if isinstance(job, Path) and not args.only:
             if left := jobs.left_to_an_id(root, job):
                 name, count, changed = left
@@ -635,6 +782,10 @@ def dispatch(args):
     )
     if unused:
         result["unused_date"] = args.date
+    for asked in result.get("new_tables", ()):
+        said = strings(args.lang)
+        words = translate_error(asked["said"], args.lang)
+        print(f"{said['warning']}: {words}", file=sys.stderr)
     return result
 
 
@@ -657,8 +808,16 @@ def run_all(args, root):
         raise ValueError(strings("en")["allTransform"])
     if args.first or args.last or args.again:
         raise ValueError(strings("en")["allRange"])
+    if args.accept:
+        raise ValueError(strings("en")["allAccept"])
     if args.from_start:
         raise ValueError(strings("en")["allFromStart"])
+    if args.same_source:
+        raise ValueError(strings("en")["allSameSource"])
+    if args.new_tables:
+        raise ValueError(strings("en")["allNewTables"])
+    if args.was:
+        raise ValueError(strings("en")["allWas"])
     if args.wait is not None or args.skip_if_waiting:
         raise ValueError(strings("en")["allWait"])
     for warning in jobs.copy_warnings(root, args.lang, gone=False):
@@ -668,13 +827,16 @@ def run_all(args, root):
             registered = jobs.definitions(db)
         old = [k for k, v in registered.items() if changed_file(v)]
         if old:
-            said = t["runsApplied"].format(jobs=", ".join(old))
+            said = t["runsApplied"].format(
+                jobs=", ".join(jobs.called(root, k) for k in old)
+            )
             print(f"{t['warning']}: {said}", file=sys.stderr)
 
     def failed(job, exc):
         # At once, so that a log holds it even if the night is killed later.
         said = why(str(exc), args.lang)
-        print(f"{t['failed']}: {job} — {said}", file=sys.stderr, flush=True)
+        name = jobs.called(root, job)
+        print(f"{t['failed']}: {name} — {said}", file=sys.stderr, flush=True)
 
     return chains.run_all(
         root,
@@ -690,7 +852,10 @@ def run_all(args, root):
         on_repeat=lambda table: print(
             t["sameContent"].format(tables=table), file=sys.stderr, flush=True
         ),
+        on_date=date_said(args),
         on_wait=entry.Teller(args.lang, root),
+        now=args.at,
+        scheduled=args.at,
     )
 
 
@@ -710,8 +875,12 @@ def show_night(report, args):
             said = t["partialRun"]
         detail = ""
         if status == "not_run":
-            blocker = report["jobs"].get(item["blocked_by"], {}).get("name")
-            detail = held_because(blocker or item["blocked_by"], args.lang)
+            first = report["jobs"].get(item["blocked_by"], {})
+            detail = held_because(
+                first.get("name") or item["blocked_by"],
+                args.lang,
+                first.get("status") == "held",
+            )
         elif "error" in item:
             detail = why(item["error"], args.lang)
         elif status == "success":
@@ -720,18 +889,46 @@ def show_night(report, args):
                 for s in item["result"].get("steps", {}).values()
                 if s.get("table") and s.get("committed") is not None
             )
-        print(job, said, detail, sep="\t")
+        print(jobs.called(args.root, job), said, detail, sep="\t")
     total = len(report["jobs"])
     if report["status"] == "success":
         print(t["nightDone"].format(total=total))
         return
-    print(
-        t["nightSummary"].format(
+    held = len(report.get("held", ()))
+    if report["failed"] or report["not_run"] or report["not_started"] or held:
+        said = t["nightSummary"].format(
             total=total, failed=len(report["failed"]), not_run=len(report["not_run"])
         )
+        if held:
+            said += t["nightHeld"].format(held=held)
+        print(said)
+    if report["left_out"]:
+        print(t["nightLeftOut"])
+        for line in left_out_said(t, report["left_out"]):
+            print(line)
+    if report["nothing_left"]:
+        print(t["nightNothingLeft"])
+        return
+    for job in report.get("held", ()):
+        again = shlex.join([*command(args), "run", job, "--accept"])
+        print(t["heldHint"].format(command=again), file=sys.stderr)
+    # Where a resume would run nothing, it is not offered.
+    if report["to_resume"]:
+        cmd = [*command(args), "run", "--all", "--resume"]
+        print(f"{t['nightResumeWith']}: {shlex.join(cmd)}", file=sys.stderr)
+
+
+def left_out_said(t, jobs_left):
+    """A line for each job which has not succeeded, then what to do about it."""
+    why = dict(
+        failed="allLeftFailed", held="allLeftHeld", waits="allLeftWaits", never="allLeftNever"
     )
-    cmd = [*command(args), "run", "--all", "--resume"]
-    print(f"{t['nightResumeWith']}: {shlex.join(cmd)}", file=sys.stderr)
+    for job in jobs_left:
+        yield t[why[job["why"]]].format(job=job["name"], on=job["on"])
+    for job in jobs_left:
+        if job["why"] != "waits":
+            key = "allLeftRunAfter" if job["after"] else "allLeftRun"
+            yield t[key].format(job=job["name"])
 
 
 def choose_memory(root, args):
@@ -840,8 +1037,11 @@ def build_parser(t, machine=False):
         "history",
         "export",
         "rollback",
+        "position",
         "maintain",
         "changes",
+        "schedule",
+        "airflow",
     ):
         about = t["help" + op.title().replace("-", "")]
         if op == "memory":  # The other name is taken by the option --memory.
@@ -961,11 +1161,23 @@ def build_parser(t, machine=False):
                 "--transform-only", action="store_true", help=t["helpTransformOnly"]
             )
             cmd.add_argument("--resume", action="store_true", help=t["helpResume"])
+            cmd.add_argument("--accept", action="store_true", help=t["helpAccept"])
             cmd.add_argument(
                 "--from-start", action="store_true", help=t["helpFromStart"]
             )
+            cmd.add_argument(
+                "--same-source", action="store_true", help=t["helpSameSource"]
+            )
+            cmd.add_argument(
+                "--new-tables",
+                choices=["from-start", "from-now"],
+                help=t["helpNewTables"],
+            )
+            cmd.add_argument("--was", action="append", help=t["helpWas"])
+            cmd.add_argument("--shown", action="append", help=t["helpShown"])
             cmd.add_argument("--parallel", help=t["helpParallel"])
             cmd.add_argument("--run-id", help=t["helpRunId"])
+            cmd.add_argument("--at", metavar="INSTANT", help=t["helpAt"])
             cmd.add_argument("--only", action="store_true", help=t["helpOnly"])
             cmd.add_argument("--retry", type=int, metavar="N", help=t["helpRetry"])
             cmd.add_argument(
@@ -982,15 +1194,28 @@ def build_parser(t, machine=False):
         if op == "ui":
             cmd.add_argument("file", type=Path, nargs="?", help=t["file"])
             cmd.add_argument("--publish-port", type=int, help=t["helpPublish"])
+            for flag, key, more in (
+                ("--url", "helpUrl", {}),
+                ("--host", "helpHost", {}),
+                ("--no-sign-in", "helpNoSignIn", dict(action="store_true")),
+                ("--auth-config", "helpAuthConfig", dict(type=Path, metavar="FILE")),
+                ("--trusted-proxy", "helpProxy", dict(action="append", metavar="CIDR")),
+                ("--insecure-http", "helpInsecure", dict(action="store_true")),
+            ):
+                cmd.add_argument(flag, help=t.get(key, key), **more)
             cmd.add_argument("--port", type=int, default=8765, help=t["helpPort"])
         if op in ("logs", "delete"):
             cmd.add_argument("job", help=t["job"])
+        if op == "position":
+            cmd.add_argument("target", help=t["job"] + " / YAML")
         if op == "logs":
             cmd.add_argument("run_id", nargs="?", help=t["runId"])
         if op in ("history", "rollback"):
             cmd.add_argument("table", help=t["table"])
         if op == "rollback":
             cmd.add_argument("snapshot", type=int, help=t["snapshot"])
+            cmd.add_argument("--dry-run", action="store_true", help=t["helpDryRun"])
+            cmd.add_argument("--yes", action="store_true", help=t["helpYes"])
         if op == "maintain":
             from .care_cli import arguments
 
@@ -999,6 +1224,14 @@ def build_parser(t, machine=False):
             from . import history_api
 
             history_api.arguments(cmd, t)
+        if op == "schedule":
+            schedule_cli.arguments(cmd, t)
+        if op == "airflow":
+            cmd.add_argument("--job", help=t["helpAirflowJob"])
+            cmd.add_argument("--worker-root", help=t["helpWorkerRoot"])
+            cmd.add_argument("--executable", help=t["helpExecutable"])
+            cmd.add_argument("--queue", help=t["helpQueue"])
+    users_cli.arguments(commands, t)
     return parser
 
 
@@ -1044,6 +1277,10 @@ def interruptible(work, stopped=None):
         nonlocal stop
         if stop is None:
             stop = SystemExit(128 + signum)
+            if signum == signal.SIGINT:
+                turns.asked_by_hand = True
+            elif signum == signal.SIGUSR1:
+                turns.left_by_hand = True
             jobs.request_stop()
             # Not threading.Thread, whose locks the interrupted code may hold.
             _thread.start_new_thread(insist, (signum,))
@@ -1058,7 +1295,8 @@ def interruptible(work, stopped=None):
         raise stop
 
     prior = {
-        sig: signal.signal(sig, terminate) for sig in (signal.SIGTERM, signal.SIGINT)
+        sig: signal.signal(sig, terminate)
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGUSR1)
     }
     # Another window can stop what this process runs by the same signal.
     turns.stoppable = turns.listening = True
@@ -1127,6 +1365,13 @@ def _main():
     if args.command == "run" and not args.all and args.target is None:
         # As argparse said it while the job was required.
         parser.error("the following arguments are required: target")
+    if args.command == "run":
+        pairs = [given.partition("=") for given in args.was or ()]
+        if any(not (new and old) for new, _, old in pairs):
+            parser.error(t["wasUsage"])
+        args.was = {new: old for new, _, old in pairs} or None
+        if args.shown is not None:
+            args.shown = [n for given in args.shown for n in given.split(",") if n]
 
     if args.command != "ui":  # The editor never takes the environment's word.
         from . import python_consent
@@ -1189,10 +1434,13 @@ def _main():
                     # A warning, so that a job which runs today goes on running.
                     print(f"{t['warning']}: {t['keepBytes']}", file=sys.stderr)
             result = dispatch(args)
+        if args.command in users_cli.COMMANDS:  # Which has said it all.
+            parser.exit(result)
         if result is None:
             return
         if args.command == "run":
             warn_new_files(lang, result)
+            warn_gaps(lang, result)
         night = args.command == "run" and args.all
         if args.command == "maintain":
             from .care_cli import show
@@ -1217,19 +1465,37 @@ def _main():
                     without_values(item.get("result", {}))
                     item.pop("locations", None)
                 if result["status"] != "success":
-                    result["error"] = strings("en")["nightSummary"].format(
-                        total=len(result["jobs"]),
-                        failed=len(result["failed"]),
-                        not_run=len(result["not_run"]),
+                    said = strings("en")
+                    held = len(result.get("held", ()))
+                    result["error"] = (
+                        said["nightSummary"].format(
+                            total=len(result["jobs"]),
+                            failed=len(result["failed"]),
+                            not_run=len(result["not_run"]),
+                        )
+                        + (said["nightHeld"].format(held=held) if held else "")
+                        if result["failed"]
+                        or result["not_run"]
+                        or result["not_started"]
+                        or held
+                        else " ".join(
+                            [said["nightLeftOut"], *left_out_said(said, result["left_out"])]
+                        )
                     )
                 print_json(result)
             else:
                 show_night(result, args)
             if result["status"] != "success":
-                parser.exit(1)
+                parser.exit(holding.EXIT if result["status"] == "held" else 1)
         elif args.json:
             if args.command == "run":
                 without_values(result)
+            elif args.command == "logs":
+                for run in result if isinstance(result, list) else [result]:
+                    without_values(run)
+            elif args.command == "list":
+                for job in result:
+                    without_values(job["last"] or {})
             print_json(result)
             if args.command == "run" and any(
                 day["status"] == "partial" for day in result.get("days", ())
@@ -1242,10 +1508,14 @@ def _main():
                 )
             if result.get("ok"):
                 print(t["deleted" if args.action == "remove" else "connOK"])
+            elif result.get("unchecked"):
+                print(t["connUnchecked"])
         elif args.command == "memory":
             show_memory(result, t)
         elif args.command == "python":
             show_python(result, t)
+        elif args.command == "position":
+            show_positions(result, t)
         elif args.command == "init" and args.directory != Path("."):
             print(t["initDoneIn"].format(directory=args.directory))
         elif args.command == "export":
@@ -1255,16 +1525,26 @@ def _main():
 
             show_lineage(result, t, lang)
         else:
+            if isinstance(result, dict) and result.get("skipped_downstream"):
+                result["called"] = {
+                    job: jobs.called(args.root, job)
+                    for job in result["skipped_downstream"]
+                }
             display(result, args.command, lang)
         if args.command == "verify" and not result["ok"]:
             parser.exit(1)
+        if args.command == "connections" and result.get("unchecked"):
+            # Neither connected nor failed, and a script must not take it for success.
+            parser.exit(UNCHECKED)
     except turns.NotStarted as exc:
         parser.exit(entry.not_started(exc, exc.name, lang, args.json))
     except SystemExit as exc:
         if teller := getattr(args, "teller", None):
             teller.left()
         if (job := getattr(exc, "downstream", None)) and not machine:
-            said = t["stoppedAfter"].format(job=job, target=args.target)
+            said = t["stoppedAfter"].format(
+                job=jobs.called(args.root, job), target=args.target
+            )
             print(said, file=sys.stderr)
         raise
     except Exception as exc:
@@ -1289,9 +1569,16 @@ def _main():
             report["downstream_failed"] = job
             if not args.json:
                 key = "stoppedAfter" if isinstance(exc, InterruptedError) else "failedAfter"
-                said = t[key].format(job=job, target=args.target)
+                said = t[key].format(
+                    job=jobs.called(args.root, job), target=args.target
+                )
                 print(said, file=sys.stderr)
-        if hasattr(exc, "loaded"):
+        if isinstance(exc, holding.Held):
+            report["held"] = {
+                k: exc.held[k] for k in ("table", "step", "rows", "usual", "rule")
+            }
+            report["held"]["tables"] = list(exc.held["tables"])
+        if hasattr(exc, "loaded") and not isinstance(exc, holding.Held):
             report.update(
                 status=exc.status,
                 tables_loaded=len(exc.loaded),
@@ -1328,7 +1615,9 @@ def _main():
                         if v.get("status") == status
                     ]
                     if names:
-                        print(label, ", ".join(names), file=sys.stderr)
+                        # The tables of one collect step share its place.
+                        said = ", ".join(dict.fromkeys(names))
+                        print(label, said, file=sys.stderr)
                 if ranged:
                     print(
                         t["rangeAgain"].format(day=ranged.day),
@@ -1351,7 +1640,7 @@ def _main():
                         shlex.join(cmd),
                         file=sys.stderr,
                     )
-                else:
+                elif exc.resume["reason"]:
                     print(cannot_resume(t, exc.resume["reason"]), file=sys.stderr)
         also = getattr(exc, "also_failed", [])
         if also:
@@ -1375,8 +1664,10 @@ def _main():
         if args.json:
             if args.command == "run":
                 without_values(report)
+            if isinstance(exc, holding.Held):
+                report["status"] = "held"
             print_json(report)
-            parser.exit(1)
+            parser.exit(holding.EXIT if isinstance(exc, holding.Held) else 1)
         if "not_run" in report:
             failed = missed["failed"]
             print(t["notRun"].format(jobs=", ".join(report["not_run"])), file=sys.stderr)
@@ -1387,19 +1678,23 @@ def _main():
             else:
                 resume = getattr(exc, "resume", {}).get("available")
                 key = "notRunResume" if resume else "notRunAgain"
-                said = t[key].format(job=failed)
+                said = t[key].format(job=jobs.called(args.root, failed))
             print(said, file=sys.stderr)
         for other in also:
             said = translate_error(other["error"], lang)
-            print(t["alsoFailed"].format(job=other["job"], error=said), file=sys.stderr)
+            print(t["alsoFailed"].format(job=jobs.called(args.root, other["job"]), error=said), file=sys.stderr)
             if other["not_run"]:
                 said = t["notRun"].format(jobs=", ".join(other["not_run"]))
                 print(said, file=sys.stderr)
         for job, parents in waiting.items():
-            warn(lang, "waitingJob", job=job, parents=", ".join(parents))
+            warn(lang, "waitingJob", job=jobs.called(args.root, job), parents=", ".join(parents))
         if "steps" in report and (report["steps"] or report["memory"]):
             # Keep generated load and check IDs out of human failure reports.
             report["locations"] = getattr(exc, "locations", {})
+            report["called"] = {
+                job: jobs.called(args.root, job)
+                for job in report.get("skipped_downstream", {})
+            }
             display(report, "run", lang)
         if (
             args.command == "ui"
@@ -1408,6 +1703,10 @@ def _main():
         ):
             parser.exit(1, t["busyPort"].format(port=args.port) + "\n")
         said = translate_error(str(exc), lang)
+        if isinstance(exc, holding.Held) and args.command == "run":
+            job = getattr(exc, "resume_target", None) or args.target
+            again = shlex.join([*command(args), "run", str(job), "--accept"])
+            parser.exit(holding.EXIT, f"{said}\n{t['heldHint'].format(command=again)}\n")
         # What stops a file from being read has no step list which shows where.
         line = re.findall(r"\(line (\d+)\)", str(exc))
         if len(line) == 1 and not getattr(exc, "steps", None) and "(line " not in said:

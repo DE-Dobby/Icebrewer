@@ -1,6 +1,9 @@
 // The Python step: its code file, what it is given, trying it and the switch
 // which lets code run at all. The same elements serve the settings panel and the
 // wide screen, so the text, the caret and undo stay.
+import { loadsFrom } from "../../core/fold";
+import { has } from "../../core/can";
+import { codeFiles } from "../../core/code-files";
 import { CodeName, ColumnSearch, exactType, RunFace, StepIcon } from "../../code/parts";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -9,18 +12,24 @@ import { FunctionHelp } from "../../code/FunctionHelp";
 import { helpFor } from "../../code/help";
 import { inputs, parentsOf, signatureOf } from "../../code/inputs";
 import { keepTab, Strip, useWideFrame } from "../../code/wide";
-import { t } from "../../core/i18n";
-import { edit, emit, redraw, state, stepId } from "../../core/store";
+import { fill, t } from "../../core/i18n";
+import { edit, emit, fitModes, redraw, state, stepId } from "../../core/store";
+import { jobPath } from "../../core/session";
 import { composing, num, typeName } from "../../core/values";
 import type { PanelProps } from "../../editor/registry";
 import { Failure, RunTables } from "./Failure";
 import { AddInput, DropInput } from "../../code/AddInput";
 import { pythonUses } from "../../code/uses";
+import { PositionCard, positionOf } from "../collect/Position";
+import { CollectResult } from "../collect/Result";
+import { Connections, Outputs } from "../collect/Side";
+import { starterCode, untouched, type Example } from "../collect/logic";
+import { codeFacts } from "../../core/feed";
 import { ParentStep } from "../../ui/ParentStep";
 import { StepButton, StepNote } from "../../ui/StepParts";
-import { Result, Consent, offersAllow } from "./Views";
+import { AllowButtons, Result, Consent, offersAllow } from "./Views";
 import { accept, columnCode, indent, numberFrom, shift, shown, template, wantsList, type Setting, parameterName, withParameter } from "./logic";
-import { buffers, bufferOf, change, consent, dirty, python, read, reload, run, save, stop, tries, lastRun, type Column, type Outcome, type Spec } from "./state";
+import { keep, allowRefused, buffers, bufferOf, change, consent, dirty, python, read, reload, run, save, stop, tries, lastRun, type Column, type Outcome, type Spec } from "./state";
 
 type Item = { name: string; kind: string; type?: string; table?: string; signature?: string; help?: string; owner?: string };
 type List = { items: Item[]; prefix: number; active: number; text: string; caret: number };
@@ -34,32 +43,65 @@ export function PythonStep({ step, n }: PanelProps) {
   const box = useRef<HTMLDivElement>(null);
   const id = stepId(n);
   if (kept.step !== id) Object.assign(kept, { step: id, big: false, whole: false });
+  const collect = n.t === "collect";
   const [big, setBig] = useState(kept.big);
   const [whole, setWhole] = useState(kept.whole);
   useEffect(() => void Object.assign(kept, { big, whole }), [big, whole]);
   useWideFrame(box, big);
 
+  // Without it the code is read, and nothing of it is tried, allowed or written.
+  const writes = has("python.write");
   const code = n.c[0][1].trim();
   const parents = parentsOf(step);
-  const buffer = code ? bufferOf(code, () => template(parentsOf(step))) : undefined;
+  const buffer = code ? bufferOf(code, () => (collect ? starterCode(n.conns ?? []) : template(parentsOf(step)))) : undefined;
   const text = buffer?.text ?? "";
   const allowed = consent();
   const tried = tries.get(step);
-  const signature = JSON.stringify([code, text, n.settings ?? {}, signatureOf(step), whole]);
+  // A file which other jobs use too names them, so that it is not changed unawares.
+  // The page knows the open job by its address or, opened with a file, by its draft.
+  const here = jobPath().replace(/^.*[\/]/, "").replace(/\.ya?ml$/i, "");
+  const others = (allowed?.users?.[code] ?? []).map((name) => name.replace(/\.ya?ml$/i, "")).filter((name) => name !== here);
+  const usedBy = others.length ? <p className="pyUsers">{fill(t("pyUsers"), { jobs: others.join(", ") })}</p> : null;
+  const signature = JSON.stringify([code, text, n.settings ?? {}, signatureOf(step), whole, n.conns, n.tables]);
 
   // What the function takes, read from the text without running it.
   useEffect(() => {
-    if (!buffer?.loaded || buffer.specFor === text) return;
+    const conns = JSON.stringify(n.conns ?? []);
+    if (!buffer?.loaded || (buffer.specFor === text && (!collect || buffer.specConns === conns))) return;
     const timer = setTimeout(async () => {
-      const spec = await python<Spec & { lost?: boolean }>({ op: "inspect", code, text });
+      const spec = await python<Spec & { lost?: boolean }>({ op: "inspect", code, text, ...(collect && { collect: true, connections: n.conns ?? [] }) });
       // Without an answer the next change, or the next opening, asks again.
       if (buffer.text !== text) return;
-      Object.assign(buffer, spec.lost ? { lostFor: text } : { spec, specFor: text });
+      Object.assign(buffer, spec.lost ? { lostFor: text } : { spec, specFor: text, specConns: conns });
+      if (collect && !spec.lost) {
+        codeFacts.set(code, { text, position: spec.position });
+        fitModes();
+      }
       redraw();
     }, buffer.spec ? 400 : 0);
     return () => clearTimeout(timer);
-  }, [buffer, buffer?.loaded, text]);
+  }, [buffer, buffer?.loaded, text, n.conns?.join()]);
   const spec = buffer?.spec;
+
+  // Code which is still as it started takes what is chosen; written code is left.
+  const conns = (n.conns ?? []).join();
+  const taken = useRef({ id, conns });
+  const example = collect && buffer?.loaded ? untouched(buffer.text) : undefined;
+  const writeCode = (next: string) => {
+    if (!buffer || buffer.text === next) return;
+    buffer.text = next;
+    buffer.touched = true;
+    keep(buffer);
+    emit("typed");
+    redraw();
+  };
+  useEffect(() => {
+    const changed = taken.current.id === id && taken.current.conns !== conns;
+    taken.current = { id, conns };
+    if (changed && writes && !others.length && example !== undefined) writeCode(starterCode(n.conns ?? [], example));
+  }, [id, conns]);
+  const offered = writes && !others.length && example !== undefined && !!n.conns?.length
+    ? { chosen: example, pick: (next: Example | null) => writeCode(starterCode(n.conns ?? [], next)) } : undefined;
 
   const answer = inputs(step);
   const tables: Table[] = parents.map((key, i) => ({
@@ -96,6 +138,7 @@ export function PythonStep({ step, n }: PanelProps) {
   useEffect(() => () => clearTimeout(asked.current.timer), []);
   function offer(forced: boolean) {
     hide();
+    if (!writes) return;
     const field = area.current!;
     const caret = field.selectionStart, value = field.value;
     if (caret !== field.selectionEnd || (!forced && !wantsList(value.slice(0, caret)))) return;
@@ -153,13 +196,21 @@ export function PythonStep({ step, n }: PanelProps) {
     area.current.focus({ preventScroll: true });
     reveal(area.current);
   }
-  const ready = !!buffer?.loaded && parents.length > 0 && !!allowed?.enabled;
+  const ready = !!buffer?.loaded && (collect || parents.length > 0) && !!allowed?.enabled;
   const running = !!tried?.running;
   const start = () => {
     hide();
-    if (ready) void run(step, buffer!, signature, whole ? null : 1000);
+    if (writes && ready) void run(step, buffer!, signature, collect || whole ? null : 1000);
   };
   const current = tried?.signature === signature;
+  const toAllow = allowed?.files?.filter((f) => !f.approved).length || 1;
+  // What both buttons of a refused try do: the second goes on to the result.
+  const allowing = buffer && {
+    allow: () => void allowRefused(step, buffer),
+    then: () => void allowRefused(step, buffer).then(() => {
+      if (!buffer.problem) void run(step, buffer, signature, collect || whole ? null : 1000);
+    }),
+  };
   const data = tried?.data;
   // An error without details, such as a wrong count of inputs, is shown as said.
   const ran: Outcome | undefined = state.S[step] === "failed" && n.error
@@ -177,6 +228,7 @@ export function PythonStep({ step, n }: PanelProps) {
       <textarea
         ref={area}
         key={code}
+        readOnly={!writes}
         data-f="pyStep:code"
         aria-label={t("pyCode")}
         wrap="off"
@@ -190,7 +242,11 @@ export function PythonStep({ step, n }: PanelProps) {
           const was = dirty(buffer);
           buffer.text = e.currentTarget.value;
           buffer.touched = true;
-          if (dirty(buffer) !== was) emit("typed");
+          keep(buffer);
+          if (dirty(buffer) !== was) {
+            codeFiles.version++;
+            emit("typed");
+          }
           redraw();
           if (!asked.current.composing) offer(false);
         }}
@@ -270,13 +326,21 @@ export function PythonStep({ step, n }: PanelProps) {
   // What the last run said of this step, where it failed here.
   const active = list?.items[list.active];
   const activeHelp = active && helpFor(active.owner, active.name);
+  // Where a run has left something behind, how far it read comes first.
+  const seen = collect && !big ? positionOf(step) : undefined;
+  const above = !!seen && !seen.error && seen.state !== "not_run";
+  const position = collect && !big && <PositionCard step={step} takes={spec?.position} appends={Object.keys(state.N).some((k) => (state.N[k].t === "collect" || !!state.N[k].incremental) && loadsFrom(state.N, state.E, k).some((to) => state.N[to].c[1][1] === "append"))} />;
+  // A name which says the kind already is not followed by it.
+  const kindSaid = collect ? t("apiCode") : t("codePython");
   return (
     <>
-      <div className="fs"><ParentStep step={step} needed={1} /></div>
-      <FilePath key={id + " " + code} value={code} onChange={(value) => edit(() => void (n.c[0][1] = value))} />
+      {collect ? n.n === kindSaid ? null : <p className="mu colKind">{kindSaid}</p> : <div className="fs"><ParentStep step={step} needed={1} /></div>}
+      {above && position}
+      <FilePath key={id + " " + code} label={collect ? t("colFile") : undefined} value={code} onChange={(value) => edit(() => void (n.c[0][1] = value))} />
+      {usedBy}
       <div
         ref={box}
-        className={big ? "sqlStep pyStep sqlBig" : "sqlStep pyStep"}
+        className={"sqlStep pyStep" + (collect ? " colStep" : "") + (big ? " sqlBig" : "")}
         role={big ? "dialog" : undefined}
         aria-label={big ? t("pyDialog") : undefined}
         onKeyDown={(e) => {
@@ -300,46 +364,62 @@ export function PythonStep({ step, n }: PanelProps) {
           {big && (
             <span className="codeTitle">
               <StepIcon step={step} />
-              <b title={n.n}>{n.n}</b> <span className="mu">{t("codePython")}</span>
+              <b title={n.n}>{n.n}</b>{n.n === kindSaid ? null : <> <span className="mu">{kindSaid}</span></>}
             </span>
           )}
-          <span className="pySample" role="group" aria-label={t("pySample")}>
+          {writes && !collect && <span className="pySample" role="group" aria-label={t("pySample")}>
             {[false, true].map((all) => (
               <button key={String(all)} type="button" data-f={all ? "pyStep:all" : "pyStep:first"} aria-pressed={whole === all} onClick={() => setWhole(all)}>
                 {all ? t("pyAllRows") : t("pyFirstRows")}
               </button>
             ))}
-          </span>
-          {running ? (
+          </span>}
+          {!writes ? null : running ? (
             <button type="button" className="bt" data-f="pyStep:stop" onClick={() => stop(step)}>
               {t("pyStop")}
             </button>
           ) : (
-            <button type="button" className={big ? "bt p" : "bt"} data-f="pyStep:run" disabled={!ready} onClick={start}>
+            <button type="button" className={big ? "bt p" : "bt"} data-f="pyStep:run" disabled={!ready} onClick={() => {
+              // What a collect step gives has its place beside the code.
+              if (collect && !big) size(true, false);
+              start();
+            }}>
               <RunFace />
             </button>
           )}
           {!big && (
-            <button type="button" className="bt" data-f="pyStep:size" aria-expanded={false} onClick={() => size(true)}>
+            <button type="button" className={collect ? "bt p" : "bt"} data-f="pyStep:size" aria-expanded={false} onClick={() => size(true)}>
               {t("sqlStepBigger")}
             </button>
           )}
         </div>
         <div className="sqlBody">
           <div className="sqlColumns">
-            <Tables big={big} kept={kept_} on={list?.items[list.active]} step={step} tables={tables} loading={answer.loading} deferred={answer.data?.deferred} error={answer.data?.error}
+            {collect ? <><Outputs step={step} /><Connections step={step} example={offered} /></> : <Tables big={big} kept={kept_} on={list?.items[list.active]} step={step} tables={tables} loading={answer.loading} deferred={answer.data?.deferred} error={answer.data?.error}
               put={(name) => {
                 const field = area.current;
                 if (field) insertText(field, columnCode(field.value.slice(0, field.selectionStart), name));
-              }} />
-            {big && <AddInput step={step} />}
+              }} />}
+            {big && !collect && <AddInput step={step} />}
             {spec?.error && <p className="sqlFail">{spec.error}</p>}
             {!!spec?.settings?.length && <Settings step={step} settings={spec.settings} columns={[...new Set(tables.flatMap((x) => (x.columns ?? []).map((c) => c.name)))]} />}
+            {collect && (
+              <>
+                <label className="colLimit">{t("colLimit")}
+                  <input inputMode="numeric" data-f="colStep:limit" value={String(n.timeLimit ?? "")} placeholder="600" onInput={(e) => {
+                    e.stopPropagation();
+                    const typed = e.currentTarget.value.replace(/\D/g, "");
+                    edit(() => void (n.timeLimit = typed ? Number(typed) : undefined), `${id}:limit`);
+                  }} onChange={() => {}} />
+                </label>
+                {!above && position}
+              </>
+            )}
           </div>
           <div className="sqlMain">
             <div className="sqlWrite">
               {write}
-              {more && (
+              {writes && more && (
                 <div className="pyFix pyMore">
                   <p>{t("pyMoreTables", { name: state.N[more.step].n })}</p>
                   <code>{more.fix.shown}</code>
@@ -378,8 +458,18 @@ export function PythonStep({ step, n }: PanelProps) {
               </div>
             </div>
             <div className="sqlResult" role="status">
-              <Consent state={allowed} />
-              <Result
+              <Consent state={allowed} refused={writes && tried?.data?.not_allowed ? allowing : undefined} />
+              {collect && <CollectResult tried={tried} current={current} />}
+              {writes && collect && tried?.data?.not_allowed && allowing && !offersAllow(allowed) && (
+                <AllowButtons name="pyStep:allowFailed" count={toAllow} {...allowing} />
+              )}
+              {collect && tried?.data?.error && (
+                <Failure key={tried.id} data={tried.data} source={buffer?.text ?? ""} tables={[]} current={current} old={!current} sample={null}
+                  command={allowed?.packages?.find((p) => p.name === tried.data!.missing)?.command}
+                  goTo={(line) => area.current && showLine(area.current, line)}
+                  put={(fix) => area.current && insertText(area.current, fix.text, fix.start, fix.end)} />
+              )}
+              {!collect && <Result
                 big={big}
                 run={fromRun && (
                   <>
@@ -415,27 +505,24 @@ export function PythonStep({ step, n }: PanelProps) {
                     put={(fix) => area.current && insertText(area.current, fix.text, fix.start, fix.end)}
                   />
                 )}
-                allow={offersAllow(allowed) ? null : async () => {
-                  // Only the files as the page was told of them just now.
-                  const now = consent()?.files ?? [];
-                  await change({ op: "enable", files: Object.fromEntries(now.map((f) => [f.path, f.sha256])) });
-                }}
-              />
+                allow={!writes || offersAllow(allowed) || !allowing ? null : { count: toAllow, ...allowing }}
+              />}
             </div>
             <div className="codeFoot pyFoot">
-              <span className="mu">{t("pyPressOnly")}</span>
+              <span className="mu">{writes ? t("pyPressOnly") : ""}</span>
               <span className="sp" />
               {buffer?.loaded && (
                 <span className={dirty(buffer) ? "pyUnsaved" : "mu"} title={code}>
                   {dirty(buffer) ? t("pyUnsaved") : t("pySaved")}
                 </span>
               )}
-              {buffer?.loaded && (
+              {writes && buffer?.loaded && (
                 <button type="button" className="bt" data-f="pyStep:save" disabled={!dirty(buffer) || buffer.saving} onClick={() => void save(buffer)}>
                   {t("pySave")}
                 </button>
               )}
               {big && code && <code className="pyPath" title={code}>{code}</code>}
+              {big && usedBy}
             </div>
           </div>
         </div>
@@ -445,14 +532,14 @@ export function PythonStep({ step, n }: PanelProps) {
 }
 
 /** The path is taken when it is left or entered, not at every letter. */
-function FilePath({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+export function FilePath({ value, onChange, label }: { value: string; onChange: (value: string) => void; label?: string }) {
   const [text, setText] = useState(value);
   const commit = () => text.trim() !== value && onChange(text.trim());
   const other = value && [...buffers.values()].find((b) => b.code !== value && b.touched && dirty(b));
   return (
     <>
       <label className="pyFile">
-        {t("pyFile")}
+        {label ?? t("pyFile")}
         <input
           data-c="0"
           value={text}
@@ -546,7 +633,7 @@ function Tables({ big, kept, on, step, tables, loading, deferred, error, put }: 
 }
 
 /** The fields which the parameters of the function with a default make. */
-function Settings({ step, settings, columns }: { step: string; settings: Setting[]; columns: string[] }) {
+export function Settings({ step, settings, columns }: { step: string; settings: Setting[]; columns: string[] }) {
   const n = state.N[step], id = stepId(n);
   // A number half typed stays in its box and is not written.
   const [typed, setTyped] = useState<Record<string, string>>({});

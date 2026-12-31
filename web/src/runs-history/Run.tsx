@@ -1,17 +1,21 @@
 // One run: where and why it stopped, the flow as it was then with its counts,
 // each table, and what can be done about it. Only counts are kept, never rows.
 import { t } from "../core/i18n.ts";
+import { can, has, useMe } from "../core/can.ts";
 import { returnFocus } from "../core/focus.ts";
 import { numRows, phaseLabel, statusText, stoppedSaid } from "../core/outcome.ts";
 import { state } from "../core/store.ts";
 import { Details, MemorySummary } from "../editor/details.tsx";
 import { num } from "../core/values.ts";
 import { waitText } from "../ui/range.ts";
-import { length, rowsText } from "../jobs/model.ts";
+import { length, resumeRest, rowsText } from "../jobs/model.ts";
+import { stepTitle } from "./collect-model.ts";
 import { FlowDraw, type Node } from "../ui/FlowDraw.tsx";
 import type { RunStatus } from "../api/types.ts";
-import { bad, clockOf, dayKey, monthDayOf, notReached, stepRows, type RecordStep } from "./model.ts";
+import { bad, clockOf, dayKey, emptiedTable, gapSaid, monthDayOf, notReached, stepRows, type RecordStep } from "./model.ts";
 import { follow } from "./Page.tsx";
+import { CollectView, collects } from "./Collect.tsx";
+import { HeldView, HoldRule, type HeldBack } from "./Held.tsx";
 import * as page from "./state.ts";
 
 export interface Detail {
@@ -36,11 +40,16 @@ export interface Detail {
   steps?: Record<string, RecordStep>;
   tables_total: number;
   tables_loaded: number;
-  blocked_by?: { job: string; name: string };
+  blocked_by?: { job: string; name: string; held?: boolean };
   needs_reconciliation?: string[];
   resume?: { available: boolean; reason?: string | null };
   retry?: { attempt: number; times: number; at: string; said?: string } | null;
-  attempts?: { started: string; status: string; error?: string | null; name?: string; duration?: number | null }[];
+  new_tables?: import("../steps/collect/NewTables.tsx").Asked[];
+  /** A schedule started it at this time. */
+  scheduled?: string;
+  /** With sign-in: who started it. A name only for who may read the record. */
+  by?: { schedule?: boolean; cli?: boolean; name?: string };
+  attempts?: { started: string; status: string; error?: string | null; name?: string; held?: boolean; duration?: number | null }[];
   together?: { id: string; name: string; status: string }[];
   night_view?: Night | null;
   going: boolean;
@@ -48,27 +57,62 @@ export interface Detail {
   stop?: { id: string; night: boolean };
   refused?: Record<string, string>;
   error?: string;
+  /** What held the run back, the rows each held table has now, and whether
+   * this data can still be loaded. */
+  held?: HeldBack;
+  held_now?: Record<string, number>;
+  accept?: { available: boolean; reason?: string | null };
+  accepted?: { at: string };
+  hold_rule?: { on: boolean; below: number; adding: boolean };
+  hold_adding?: string[];
+  held_refused?: string;
+  hold_applies?: boolean;
+  /** The applied job, which a new run is asked for. */
+  applied?: string;
+}
+
+interface LeftOut { job: string; name: string; why: "failed" | "held" | "waits" | "never"; on: string | null; after: boolean }
+
+/** Why a job is left, and what to do about it, as the command line says it. */
+function LeftOutList({ jobs, nothing }: { jobs: LeftOut[]; nothing: boolean }) {
+  const why = { failed: "allLeftFailed", held: "allLeftHeld", waits: "allLeftWaits", never: "allLeftNever" } as const;
+  return (
+    <div id="leftOut" className="warnText" role="status">
+      <p>{t("nightLeftOut")}</p>
+      <ul>{jobs.map(j => <li key={j.job}>{t(why[j.why], { job: j.name, on: j.on ?? "" })}</li>)}</ul>
+      {jobs.filter(j => j.why !== "waits").map(j => <p key={j.job}>{t(j.after ? "allLeftRunAfter" : "allLeftRun", { job: j.name })}</p>)}
+      {nothing && <p>{t("nightNothingLeft")}</p>}
+    </div>
+  );
 }
 
 interface Night {
   run_id: string;
   started: string;
+  /** The jobs a resume of the whole run would run. */
+  left?: number;
+  /** Those it does not run and which have not succeeded. */
+  left_out?: LeftOut[];
+  rerun_failed?: number;
   running: boolean;
   resumable: boolean;
   total: number;
   failed: number;
   not_run: number;
-  jobs: { id: string; name: string; status: string; error?: string | null; because?: { name: string }; retry?: { said: string; attempt: number; times: number; at: string }; later?: { run_id: string; started: string } }[];
+  jobs: { id: string; name: string; status: string; error?: string | null; because?: { name: string; held?: boolean }; retry?: { said: string; attempt: number; times: number; at: string }; later?: { run_id: string; started: string } }[];
 }
+
+const heldShort = (by: { name: string; held?: boolean }) =>
+  t(by.held ? "heldWaitsShort" : "heldShort", { job: by.name });
 
 export const statusWord = (status: string) =>
   ({
     success: t("success"), failed: t("failed"), partial: t("partialRun"), running: t("running"),
-    interrupted: t("interrupted"), stopped: t("runStopped"), waiting: t("waiting"), not_run: t("not_run"),
+    interrupted: t("interrupted"), stopped: t("runStopped"), waiting: t("waiting"), not_run: t("not_run"), held: t("held"),
   })[status] ?? status;
 
 export function Chip({ status, waits }: { status: string; waits?: boolean }) {
-  const kind = status === "success" ? " g" : status === "running" || status === "waiting" ? " o" : status === "not_run" ? " dashed" : bad(status) ? " r" : "";
+  const kind = status === "success" ? " g" : status === "running" || status === "waiting" ? " o" : status === "not_run" ? " dashed" : status === "held" ? " w" : bad(status) ? " r" : "";
   return <span className={"chip result" + kind}>{waits ? t("rtState") : statusWord(status)}</span>;
 }
 
@@ -92,7 +136,12 @@ function failedStep(d: Detail) {
 const failedNames = (d: Detail) =>
   Object.entries(d.steps ?? {}).filter(([, s]) => s.status === "failed" || s.error).map(([key]) => stepName(d, key)).join(", ");
 
-const stepName = (d: Detail, key: string) => d.flow?.find(s => s.key === key)?.name ?? d.steps?.[key]?.title ?? d.steps?.[key]?.table ?? key;
+export const stepName = (d: Detail, key: string) =>
+  stepTitle(d.flow ?? [], key, { code: t("apiCode"), check: t("checksTitle") }) ?? d.steps?.[key]?.title ?? d.steps?.[key]?.table ?? key;
+
+/** The memory report with its largest step called as the drawing calls it. */
+const named = (d: Detail, m: any) =>
+  m.peak_step && d.flow?.some(s => s.key === m.peak_step) ? { ...m, peak_name: stepName(d, m.peak_step) } : m;
 
 /** A step of a run which waits to be tried again, and has not been done. */
 const waits = (d: Detail, step?: RecordStep) => !!d.retry && (!!step?.error || notReached(step));
@@ -103,7 +152,7 @@ function note(d: Detail, key: string, kind: string, inputs: string[]) {
   if (step?.error) return { note: step.reason ?? step.error, bad: true };
   if (d.status === "not_run" || notReached(step)) return { note: t("not_run"), off: true };
   if (step!.outcome === "no_new_files") return { note: t("noNewFiles") };
-  if (step!.outcome === "already_loaded" && step!.rows == null) return { note: t("already_loaded") };
+  if (step!.outcome === "already_loaded" && step!.committed == null) return { note: t("already_loaded") };
   if (step!.status === "running") return { note: t("running") };
   if (kind === "load") {
     if (step!.committed == null) return { note: t("not_run"), off: true };
@@ -130,7 +179,7 @@ function Flow({ d }: { d: Detail }) {
     );
   const nodes: Node[] = d.flow.map(s => {
     const said = note(d, s.key, s.kind, s.inputs);
-    return { ...s, ...said, note: said.note + (said.bad || said.off ? "" : added(d, s.kind, s.key, s.inputs)) };
+    return { ...s, ...said, name: stepName(d, s.key), note: said.note + (said.bad || said.off ? "" : added(d, s.kind, s.key, s.inputs)) };
   });
   return (
     <>
@@ -155,7 +204,7 @@ function Tables({ d }: { d: Detail }) {
           const loaded = !s.error && s.committed != null && s.outcome !== "unchanged";
           const same = !s.error && (s.outcome === "unchanged" || s.outcome === "no_new_files" || s.outcome === "already_loaded");
           const later = !loaded && !same && !!d.retry;
-          const state = later ? t("rtState") : unsure ? t("historyUnsure") : loaded ? t("historyLoaded") : same ? t("sameRows") : t("historyKeptRows");
+          const state = later ? t("rtState") : unsure ? t("historyUnsure") : loaded && emptiedTable(s) ? t("tableEmptied") : loaded ? t("historyLoaded") : same ? t("sameRows") : t("historyKeptRows");
           // Each count the record has, also a zero: "Updated 0" says something.
           const changes = ([["added", "inserted"], ["updated", "rowsUpdated"], ["deleted", "deleted"]] as const)
             .filter(([field]) => s[field] != null)
@@ -171,6 +220,36 @@ function Tables({ d }: { d: Detail }) {
       </div>
       {d.needs_reconciliation?.length ? <p className="notice warnText">{t("reconcileTables", { tables: d.needs_reconciliation.join(", ") })}</p> : null}
     </section>
+  );
+}
+
+/** The one sentence which tells apart a run with nothing new, one which emptied
+ * a table and one which changed no table because it did not go through. */
+function Said({ d }: { d: Detail }) {
+  const records = Object.values(d.steps ?? {});
+  const emptied = records.filter((s) => s.table && !s.error && emptiedTable(s));
+  if (emptied.length)
+    return <>{emptied.map((s) => <p key={s.table} className="notice warnText" id="runSaid" data-ran="emptied">{t("runSaidEmptied", { table: s.table!, count: rowsText(Number(s.deleted)) })}</p>)}</>;
+  const same = ["unchanged", "nothing_new", "no_new_files", "already_loaded"];
+  const written = records.some((s) => s.committed != null && !same.includes(s.outcome ?? ""));
+  if (d.status === "success" && !written && records.some((s) => same.includes(s.outcome ?? "")))
+    return <p className="notice" id="runSaid" data-ran="nothing">{t("runSaidNothing")}</p>;
+  if (d.status === "failed" && !d.retry && !d.tables_loaded && !written && !d.needs_reconciliation?.length && records.some((s) => s.table))
+    return <p className="notice" id="runSaid" data-ran="kept">{t("runSaidKept")}</p>;
+  return null;
+}
+
+/** Tables which lack rows since an answer left them out, with the way to build
+ * them anew while this is the newest run. */
+function Gaps({ d, editor }: { d: Detail; editor: string | null }) {
+  const found = Object.values(d.steps ?? {}).filter((s) => s.table && s.gap);
+  if (!found.length) return null;
+  const lacking = found.some((s) => !s.gap!.rebuilt);
+  return (
+    <div className={lacking ? "notice warnText" : "notice"} id="gaps">
+      {found.map((s) => <p key={s.table} data-gap={s.table}>{gapSaid(s.gap!, s.table!)}</p>)}
+      {lacking && editor && can("run") && d.resume?.reason !== "newer_run" ? <a className="bt" href={editor + "&rebuild"}>{t("tablesFromStart")}</a> : null}
+    </div>
   );
 }
 
@@ -193,13 +272,13 @@ function Steps({ d }: { d: Detail }) {
   if (!rows.length) return null;
   const unused = rows.map(([, s]) => s.account?.unused_date).find(Boolean);
   // The past run keeps no example values. Preview reads them again.
-  const examples = d.registered ? <a className="bt" href={previewHref(d)}>{t("preview")}</a> : null;
+  const examples = d.registered && can("flow") ? <a className="bt" href={previewHref(d)}>{t("preview")}</a> : null;
   return (
     <>
       {/* Every step which loads keeps it: said once for the run. */}
       {unused ? <p className="notice warnText" id="unusedDate">⚠ {t("unusedDate", { date: unused })}</p> : null}
       {/* Under a run of all jobs, the steps of this one are a click away. */}
-      <details className="card fold" id="stepsFold" open={!d.night_view}>
+      <details className="card fold" id="stepsFold" open={!d.night_view && !collects(d) && !d.held}>
         <summary>{t("nightSteps")}</summary>
         <table id="steps">
           <thead>
@@ -226,8 +305,8 @@ const stamp = (value: string) => monthDayOf(new Date(value)) + " " + clockOf(val
 
 function Attempts({ d }: { d: Detail }) {
   if (!d.attempts?.length) return null;
-  const said = (status: string, error?: string | null, because?: string) =>
-    status === "not_run" && because ? t("not_run") + " · " + t("heldShort", { job: because }) : [statusWord(status), error].filter(Boolean).join(" · ");
+  const said = (status: string, error?: string | null, because?: { name: string; held?: boolean }) =>
+    status === "not_run" && because ? t("not_run") + " · " + heldShort(because) : [statusWord(status), error].filter(Boolean).join(" · ");
   return (
     <section>
       <h2>{t("historyAttempts")}</h2>
@@ -237,10 +316,10 @@ function Attempts({ d }: { d: Detail }) {
           <tbody>
             <tr>
               <td>{stamp(d.started)}</td>
-              <td>{d.status === "success" ? t("attemptAgain") : said(d.status, failedStep(d)?.[1].reason, d.blocked_by?.name)}</td>
+              <td>{d.status === "success" ? t(d.accepted ? "holdLoaded" : "attemptAgain") : said(d.status, failedStep(d)?.[1].reason, d.blocked_by)}</td>
             </tr>
             {[...d.attempts].reverse().map((a, i) => (
-              <tr key={i}><td>{stamp(a.started)}</td><td className={bad(a.status) ? "stopped" : ""}>{said(a.status, a.error, a.name)}</td></tr>
+              <tr key={i}><td>{stamp(a.started)}</td><td className={bad(a.status) ? "stopped" : ""}>{said(a.status, a.error, a.name ? { name: a.name, held: a.held } : undefined)}</td></tr>
             ))}
           </tbody>
         </table>
@@ -266,12 +345,14 @@ function Together({ d }: { d: Detail }) {
       </section>
     );
   }
-  const offered = night.resumable && night.jobs.some(j => j.status !== "success");
+  // Offered where the jobs page offers it: where a resume has a job to run.
+  const offered = night.resumable && night.left !== 0;
+  const held = night.jobs.filter(j => j.status === "held").length;
   return (
     <section>
       <h2>{t("historyNight")}</h2>
-      {night.failed + night.not_run ? (
-        <p className="warnText" role="status">{t("nightSummary", { total: night.total, failed: night.failed, not_run: night.not_run })}</p>
+      {night.failed + night.not_run + held ? (
+        <p className="warnText" role="status">{t("nightSummary", { total: night.total, failed: night.failed, not_run: night.not_run })}{held ? t("nightHeld", { held }) : ""}</p>
       ) : night.jobs.every(j => j.status === "success") ? (
         <p role="status">{t("nightDone", { total: night.total })}</p>
       ) : null}
@@ -280,7 +361,7 @@ function Together({ d }: { d: Detail }) {
           <thead><tr><th>{t("job")}</th><th>{t("status")}</th></tr></thead>
           <tbody>
             {night.jobs.map(j => {
-              const why = j.status === "not_run" ? j.because && t("heldShort", { job: j.because.name })
+              const why = j.status === "not_run" ? j.because && heldShort(j.because)
                 : j.retry ? [j.retry.said, waitText(j.retry)].join(" · ") : j.error;
               return (
                 <tr key={j.id} data-job={j.id} data-status={j.status}>
@@ -292,10 +373,11 @@ function Together({ d }: { d: Detail }) {
           </tbody>
         </table>
       </div>
-      {offered || night.running ? (
+      {night.left_out?.length ? <LeftOutList jobs={night.left_out} nothing={night.left === 0} /> : null}
+      {(offered || night.running) && can("resume_all") ? (
         <p className="resumeAll">
           <button type="button" className="bt p" id="resumeNight" disabled={busy || night.running} onClick={(e) => { returnFocus(e.currentTarget); void page.resume("resume_all", { run_id: night.run_id }); }}>
-            {night.running ? t("running") : t("resumeJob")}
+            {night.running ? t("running") : night.left ? resumeRest(night.left, night.rerun_failed ?? 0) : t("resumeJob")}
           </button>
           <span className="quiet">{t("nightResumeOnly")}</span>
         </p>
@@ -304,8 +386,14 @@ function Together({ d }: { d: Detail }) {
   );
 }
 
+/** "· name" or "· Schedule" after the time of the start. */
+function starter(d: Detail) {
+  return d.by?.schedule ? t("acBySchedule") : d.by?.cli ? t("acCommandLine") : (d.by?.name ?? "");
+}
+
 export function RunView({ d }: { d: Detail }) {
   const { busy, stopping } = page.store.use();
+  useMe();
   const day = new Date(d.started);
   const failed = failedStep(d);
   const stopped = bad(d.status);
@@ -314,41 +402,43 @@ export function RunView({ d }: { d: Detail }) {
   // What goes on with a run is asked of the job, so only a registered one is
   // offered it here; the editor does it for a file.
   const editor = d.registered ? "/?job=" + encodeURIComponent(d.job) : d.file ? "/?file=" + encodeURIComponent(d.file) : null;
-  const reason = d.status === "not_run" ? (d.blocked_by ? t("heldShort", { job: d.blocked_by.name }) : "") : (failed?.[1].reason ?? "");
+  const reason = d.status === "not_run" ? (d.blocked_by ? heldShort(d.blocked_by) : "") : (failed?.[1].reason ?? "");
   return (
     <>
       <div className="heading" id="runView" data-bar="page">
         <a className="bt" id="back" {...follow({ day: dayKey(day) })}>‹ {monthDayOf(day)}</a>
         <h1 id="pageTitle">{d.name}</h1>
-        <Chip status={running ? "running" : d.stopped ? "stopped" : d.status} waits={!!d.retry} />
+        {d.status === "held" && !running ? null : <Chip status={running ? "running" : d.stopped ? "stopped" : d.status} waits={!!d.retry} />}
         <span className="quiet" id="meta">
           {[
             t("historyStarted", { time: clockOf(d.started) }),
+            starter(d),
             d.status === "not_run" ? "" : length(d.duration),
             d.run_date ? t("rdName") + " " + d.run_date : "",
           ].filter(Boolean).join(" · ")}
         </span>
         <span className="sp" />
-        {d.stop || (d.retry && d.status !== "success") ? (
+        {(d.stop || (d.retry && d.status !== "success")) && (d.stop ? can("line", { op: "stop" }) : can("retry_stop")) ? (
           <button type="button" className="bt" id="stopRun" disabled={stopping} onClick={() => page.stop(d)}>
             {d.stop?.night ? t("lineStopNight") : t("lineStop")}
           </button>
         ) : null}
         {editor ? <a className="bt" id="openJob" href={editor}>{t("openEditor")}</a> : null}
-        {d.registered && (d.resume?.available || d.going) ? (
+        {d.registered && (d.resume?.available || d.going) && can("resume_run") ? (
           <button type="button" className="bt p" id="resumeRun" disabled={busy || running} onClick={(e) => { returnFocus(e.currentTarget); void page.resume("resume_run", { job: d.job, run_id: d.run_id }); }}>
-            {running ? t("running") : "▷ " + t("resumeJob")}
+            {running ? t("running") : "▷ " + t(d.night_view ? "resumeThisOnly" : "resumeJob")}
           </button>
         ) : null}
       </div>
       {d.refused ? <p className="notice warnText" role="alert">{Object.values(d.refused).join(" ")}</p> : null}
       {d.retry ? <p className="notice" role="status">{d.retry.said} {waitText(d.retry)}</p> : null}
-      {stopped ? (
+      {stopped && !(collects(d) && !d.stopped) ? (
         <div id="stoppedAt">
           <b>{d.stopped ? t("runStopped") : d.status === "not_run" ? t("not_run") : failed ? t("historyStoppedAt", { step: failedNames(d) }) : t("interruptedReason")}</b>
           <span>{d.stopped ? stoppedSaid(d) : reason}</span>
           <span className="sp" />
-          {editor && latest && failed && !d.stopped ? <a className="bt" id="repair" href={editor + "&fix"}>{t("historyRepair")}</a> : null}
+          {editor && latest && failed && !d.stopped && can("save") ? <a className="bt" id="repair" href={editor + "&fix"}>{t("historyRepair")}</a> : null}
+          {editor && latest && failed && !d.stopped && has("ai.use") ? <a className="bt" id="askWhy" href={editor + "&ai=why"}>{t("talkAskWhy")}</a> : null}
           {d.status === "not_run" && d.blocked_by ? <a className="bt" {...follow({ job: d.blocked_by.job, run: d.run_id })}>{t("historyWhyHeld")}</a> : null}
         </div>
       ) : null}
@@ -356,12 +446,16 @@ export function RunView({ d }: { d: Detail }) {
         <p className="notice quiet" id="cannotResume">{cannot(d.resume.reason)}</p>
       ) : null}
       {d.registered ? null : <p className="notice quiet">{t("historyGone")}</p>}
-      <Flow d={d} />
-      <Tables d={d} />
+      <Said d={d} />
+      <Gaps d={d} editor={editor} />
+      {d.accepted && d.status === "success" ? <p className="notice" id="accepted">{t("holdAccepted")}</p> : null}
+      {d.status === "held" && d.held ? <HeldView d={d} editor={editor} />
+        : collects(d) ? <CollectView d={d} editor={editor} /> : <><Flow d={d} /><Tables d={d} /></>}
       <Together d={d} />
       <Attempts d={d} />
       <Steps d={d} />
-      {d.memory ? <p className="quiet" id="memory"><MemorySummary m={d.memory} /></p> : null}
+      {d.memory ? <p className="quiet" id="memory"><MemorySummary m={named(d, d.memory)} /></p> : null}
+      <HoldRule key={d.job} d={d} />
     </>
   );
 }

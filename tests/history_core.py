@@ -1,11 +1,8 @@
 """The editor's way to the run history page, and one run of it."""
 
-from editor_core import command
-
-
 def history(page):
     """From the editor's menu to the page of this job's runs."""
-    command(page, "#more", "logs")
+    page.click("#railLogs")
     page.wait_for_url("**/history?job=*")
     page.locator("#runs tbody tr").first.wait_for()
 

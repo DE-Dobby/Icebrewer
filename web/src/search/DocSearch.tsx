@@ -2,6 +2,7 @@
 // steps made of them.
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { can } from "../core/can";
 import { B1 } from "../core/graph";
 import { t } from "../core/i18n";
 import { Part, inDialog } from "../ui/Part";
@@ -131,7 +132,7 @@ function Dialog() {
 let opening = 0;
 
 function open() {
-  if (state.busy || state.liveRun) return;
+  if (state.busy || state.liveRun || !can("doc_folder")) return;
   if (!dialog) {
     dialog = document.createElement("dialog");
     dialog.id = "dsDialog";

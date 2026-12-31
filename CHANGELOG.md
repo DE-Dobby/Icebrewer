@@ -1,6 +1,54 @@
 # Changelog
 
-[Korean: 0.4.0](CHANGELOG.ko.md)
+[Korean: 0.4.0 and later](CHANGELOG.ko.md)
+
+## 0.5.0 (2026-12-31)
+
+### New
+
+- [Sign-in and permissions](docs/sign-in.md): passwords or company accounts, roles and a record of who did what
+- [Collect with Python](docs/collect.md): your function returns rows and remembers where it read to
+- [Schedules](docs/schedule.md) run jobs on this computer, set in a file or in the editor
+- [Airflow](docs/airflow.md): print a DAG file of your jobs
+- [Held runs](docs/guide.md#held-runs): a table which would get far fewer rows than usual is not loaded until you accept it
+- [One webhook for the project](docs/notify.md#one-webhook-for-the-project) for failure notices
+- A `replace_from` write mode, `run --same-source` and `--at`, and the `position` command
+- A check with `warn_only: true` reports and does not stop
+- `GET /api/run-changes` says what differs in a run from the last success
+- Find tables of a PostgreSQL or MySQL database, and see which jobs use each connection
+- A table opens on its rows: at an earlier time, filtered, ordered and exported
+- The table list shows rows, last success and job, with filter and search
+- The preview shows the rows and columns each step changes, and a full replace asks first when the job changed
+- A cut run of all jobs, and failed rows, can be resumed or edited from the list
+- Database steps take table and column names of any language, with spaces, `-` and `$`
+- `rollback` has `--dry-run` and `--yes`, and takes tables which were saved together back together
+
+### Before you update
+
+- Job files and tables of 0.4.0 go on working.
+- `--publish-port` now asks for a sign-in.
+- A job which replaces a table is held, with exit code 4, when it would get no rows or less than a tenth of the usual. Turn it off with `hold:`.
+- The language is chosen on the sign-in page, in the account menu or under Connections.
+
+### Fixed
+
+- History says why a SQL step failed where it only asked to run again
+- `run --all --resume` runs again a job which failed before it read anything, and succeeds only when every job has
+- A run which you stop yourself sends no notice and is shown as stopped
+- A run of all jobs can be stopped while its job waits
+- A run stopped by a changed file says why, not “No new files”
+- Preview, save and run read the highlighted header line of a CSV file
+- A new code step no longer takes a code file which is there already
+- Database steps list database connections only
+- Changing the language asks first when typed input would be lost
+- A full replace shows added and removed rows, values which turn into NULL, and values made by an earlier version
+- A doubled upsert key says what removing duplicates drops, or asks for another key
+- A join keeps connected inputs apart and chooses no key for a step joined with itself
+- Preview and save catch steps which are not connected, checks on side branches and unusable new table names
+- A transform-only run is not held back by a column which only the source lost
+- A new load step starts as “new table”, and a name another job loads is said first
+- A table page reads again when a run ends
+- “Change history” and “Run history” are no longer listed twice
 
 ## 0.4.0 (2026-12-29)
 

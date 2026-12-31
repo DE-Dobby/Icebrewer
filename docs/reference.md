@@ -43,9 +43,11 @@ Prefix each command with `icebrewer`. Brackets mark optional arguments.
 Run `icebrewer --version` for the release or add `--help` to a command.
 Use `--root DIR` to choose the project directory (default is the current
 directory), `--lang en` or `--lang ko` to choose the language, and
-`--json` for commands that return data. `run --json` holds counts and no sample
-rows or example values, so it can go to a log; the sentence of an error can still
-name a value. `verify --json` holds sample rows. The UI starts a local HTTP server.
+`--json` for commands that return data. `run --json`, `logs --json` and
+`list --json` hold counts and no sample rows, example values, repeated keys or
+printed output of Python code, so they can go to a log; the sentence of an error
+can still name a value. `verify --json` holds sample rows. The UI starts a local
+HTTP server.
 
 `list`, `logs`, `history`, `export`, `delete`, `rollback` and `connections test`
 or `remove` stop with an error in a folder without a project, and make nothing
@@ -67,7 +69,7 @@ on subsequent visits for one year.
 | `init [--elt] [DIRECTORY]` | Create the shop sales example. |
 | `lineage TARGET [COLUMN]` | Trace column sources without running the pipeline. |
 | `notify test NAME` | Send a test notification. |
-| `run [--memory MEMORY] [TARGET] [--all] [--stop-on-failure] [--date DATE] [--transform-only] [--resume] [--from-start] [--parallel PARALLEL] [--run-id RUN_ID] [--only] [--retry RETRY] [--from FIRST] [--to LAST] [--again] [--wait WAIT] [--skip-if-waiting]` | Run a file or registered job. |
+| `run [--memory MEMORY] [TARGET] [--all] [--stop-on-failure] [--date DATE] [--transform-only] [--resume] [--accept] [--from-start] [--same-source] [--new-tables {from-start,from-now}] [--was WAS] [--shown SHOWN] [--parallel PARALLEL] [--run-id RUN_ID] [--at AT] [--only] [--retry RETRY] [--from FIRST] [--to LAST] [--again] [--wait WAIT] [--skip-if-waiting]` | Run a file or registered job. |
 | `verify [--memory MEMORY] TARGET [--date DATE] [--against AGAINST] [--key KEY] [--tolerance TOLERANCE] [--sample SAMPLE]` | Preview a job or file without loading data. |
 | `search TABLE QUERY [--limit LIMIT] [--snapshot SNAPSHOT]` | Search an Iceberg vector table. |
 | `ask TABLE QUESTION [--limit LIMIT]` | Answer a question from a vector table, with its sources. |
@@ -76,7 +78,7 @@ on subsequent visits for one year.
 | `mcp TABLES` | Serve document search to AI tools over standard input and output. |
 | `connections {list,add,test,remove} [NAME] [--stdin] [--yes]` | List, add, test or remove a connection. |
 | `test-connection NAME` | Test a named database connection. |
-| `ui [--memory MEMORY] [FILE] [--publish-port PUBLISH_PORT] [--port PORT]` | Open the job list or edit a YAML file locally. |
+| `ui [--memory MEMORY] [FILE] [--publish-port PUBLISH_PORT] [--url URL] [--host HOST] [--no-sign-in] [--auth-config AUTH_CONFIG] [--trusted-proxy TRUSTED_PROXY] [--insecure-http] [--port PORT]` | Open the job list or edit a YAML file. |
 | `memory [CHOICE] [--jobs JOBS]` | Show or choose how much memory all jobs share. |
 | `python [{status,on,off}] [--interpreter {icebrewer,venv}]` | Show or set whether the Python code of this project runs here. |
 | `apply [--memory MEMORY] FILE [--name NAME] [--date DATE]` | Register a YAML file or update its applied version. |
@@ -85,14 +87,23 @@ on subsequent visits for one year.
 | `delete JOB` | Unregister a job and keep its tables. |
 | `history TABLE` | List published snapshots. |
 | `export [--memory MEMORY] TABLE FILE [--snapshot SNAPSHOT] [--overwrite] [--excel]` | Export a table snapshot to a file. |
-| `rollback TABLE SNAPSHOT` | Restore a published snapshot. |
+| `rollback TABLE SNAPSHOT [--dry-run] [--yes]` | Restore a published snapshot. |
+| `position TARGET` | Show where each collect step has read to. |
 | `maintain [TABLE] [--all] [--yes] [--expire] [--compact] [--orphans] [--keep-days KEEP_DAYS] [--keep KEEP]` | Show or do table care: old snapshots, small files, unused files. |
 | `changes {status,list,show,compare,restore,record,mode,remote,check,send,receive} VALUES [--title TITLE] [--yes] [--choose CHOOSE]` | Show, compare and restore the change history of jobs, and share it through Git. |
+| `schedule [{status,on,off,pause,resume,runs-on,run,tick}] [NAME] [--env-file ENV_FILE] [--print] [--one ONE] [--every]` | Run jobs on a schedule on this computer. |
+| `airflow [--job JOB] [--worker-root WORKER_ROOT] [--executable EXECUTABLE] [--queue QUEUE]` | Print an Airflow DAG file of the jobs. |
+| `users {list,reset-password,sign-out}` | List accounts, reset a password, sign somebody out. |
+| `auth {show,password,off}` | Show how people sign in, or change it. |
+| `audit list` | Read the record of who did what. |
+
+The options of `users`, `auth` and `audit list` are in [Sign-in](sign-in.md).
 
 - [Connections](connections.md) requires a name for every action except
   `list`. Use `add NAME --stdin` for protected input or `remove NAME --yes`
   to confirm removal in automation.
 - For containers, see [publishing the editor](docker.md) before using `ui --publish-port PORT`. The default listener is loopback only.
+- `users`, `auth` and `audit` need no password and work on the accounts of the project in `--root`; see [commands on the server](sign-in.md#commands-on-the-server).
 - [Export a table](export.md) to a local `.parquet`, `.csv`, `.csv.gz` or
   `.jsonl` file. Use a snapshot ID from `history` to copy an earlier version.
   `--overwrite` replaces an existing file. `--excel` adds a UTF-8 BOM to CSV.
@@ -138,18 +149,31 @@ on subsequent visits for one year.
   per source. `--against` accepts a baseline file or registered ID.
   `--key` accepts comma-separated names. `--tolerance` sets the absolute
   float tolerance for [comparisons](guide.md#compare-before-loading).
+- `run --from-start` reads again from the beginning, and `--same-source` accepts
+  once that what a collect step reads from changed. `--at` gives the time whose
+  date a run loads, such as `2026-12-29T03:00:00+00:00`. See
+  [collecting](collect.md#reading-again).
+- `run JOB --accept` loads the data of a held run once, exactly as it was held.
+  `hold:` in the job says when a run is held: see [the guide](guide.md#held-runs).
+- `rollback`: Tables which were last saved together with this one go back with it, whatever the job file says now; a table saved since without it stays, and a point before one of them was added is refused. It says first what goes, what stays and which loads of other jobs leave, and asks at a terminal. `--dry-run` changes nothing, `--yes` does not ask.
+- `position` takes a file or a registered job.
+- `schedule` shows the schedule. `pause` and `resume` take a job, `all` for the entry `all`, or `--every` for every
+  entry. `on`
+  takes `--env-file` and `--print`, `tick` takes `--one`. See
+  [schedules](schedule.md).
+- `airflow` prints a DAG file. See [Airflow](airflow.md).
 - See [database sources](database.md), [notifications](notify.md) and
   [vector search](vectors.md) for configuration and optional dependencies.
 
 ## YAML
 
-- Sections `collect`, `transform`, `serve`, `version`, `name`, `after`, `notify`, `run_date`, `retry`.
+- Sections `collect`, `transform`, `serve`, `version`, `name`, `after`, `notify`, `run_date`, `retry`, `hold`.
 - CSV options `delimiter`, `encoding`, `header`, `types`.
 - `header` is `true`, `false` or a [list of column names](formats.md#titles-above-the-header).
 - Transforms `dedupe`, `embed`, `filter`, `group_by`, `join`, `python`, `split`, `sql`, `union`.
 - [Python steps](python.md): `python: code/x.py`, `from`, `settings`, `time_limit`, and
   `icebrewer python [status|on|off]`.
-- Write modes `append`, `create`, `overwrite`, `upsert`, `replace_date`.
+- Write modes `append`, `create`, `overwrite`, `upsert`, `replace_date`, `replace_from`.
 - Checks `unique`, `min_rows`, `not_null`, `values`, `range`, `exists_in`, `search`.
 - `search: {questions: questions.csv, top: 3, min: 3}` stops a load unless at
   least `min` of the listed questions find their document within the first
@@ -182,6 +206,27 @@ For `notify`, specify `to` and an `on` list of events. See the
 [security notes](../SECURITY.md) for input limits.
 
 ### Collect
+
+A step with `python` gets its rows from a function `collect`. See
+[collecting with Python](collect.md). Its keys are `python` (a `.py` file inside
+the project), `tables` (names of the tables it returns, then `from: step.table`),
+`connections` (names of secrets it receives), `settings` (values of its other
+parameters), `time_limit` (seconds, 1 to 86400, 600 unless said) and `title`.
+
+```yaml
+collect:
+  chain:
+    python: code/bitcoin.py
+    tables: [blocks, txs]
+    connections: [bitcoin_node]
+    settings: {per_run: 10}
+serve:
+  btc.blocks: {from: chain.blocks, mode: replace_from, column: height}
+  btc.txs: {from: chain.txs, mode: replace_from, column: height}
+```
+
+A secret comes from `ICEBREWER_CONNECTION_<NAME>`, else from the saved connection
+of kind `api`.
 
 Use a file path relative to the YAML file, or a mapping with `path`, CSV
 options and optional [`only_new`](only-new.md). See [formats](formats.md).
@@ -285,6 +330,12 @@ under `check`. The staged result must pass before publication. A column without 
 takes the type of the table column, whatever type it arrives with; `required`
 and keys are still checked. A new table cannot know that type, so set `types` or
 `columns`, or skip the column.
+
+`replace_from` follows a Python collect step only. It takes `column` (a whole
+number, date or timestamp column) and removes the rows from the value of
+`ReplaceFrom` on. `max_back` refuses a value further below the newest one: a
+whole number, or a time such as `7d` or `12h`. It is 1000 or `7d` unless said.
+See [when the chain changes](collect.md#when-the-chain-changes).
 
 ### New columns
 
@@ -430,6 +481,23 @@ database source with `table` accepts `date_column`. See [database sources](datab
 `replace_date` replaces the rows of that day in one commit. It refuses an empty
 batch, a row from another day or without a date, a missing column and a column
 that is not a date or timestamp. See the [guide](guide.md#run-date).
+
+## Schedule file
+
+`icebrewer-schedule.yaml` stands beside the job files. See [schedules](schedule.md).
+
+- `timezone`: an IANA name. Needed for every timing but `every`.
+- `all`: a timing for all registered jobs.
+- `jobs`: a job name to a timing.
+- `maintain`: a timing for table care, with optional `keep_days` (from 1, 30
+  unless said).
+- `runs_on`: `airflow`, where [Airflow](airflow.md) runs the times. Left out
+  where this computer does.
+- A timing is exactly one of `every` (`1m` to `24h`), `daily` (`"HH:MM"`),
+  `weekdays` (`"HH:MM"`) or `cron` (five fields).
+
+What a computer keeps is outside the file: the switch in
+`~/.config/icebrewer/schedule.json`, the state and the log in `.icebrewer/`.
 
 ## Local SQL and project paths
 

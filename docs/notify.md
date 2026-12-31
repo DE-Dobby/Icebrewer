@@ -11,6 +11,19 @@ notify:
   to: team_slack
 ```
 
+## One webhook for the project
+
+On the Jobs page, **Failure notices** keeps one webhook for every job of the
+project whose own `notify` does not ask for failures, or which has none. It is
+told of failed and held runs, also those of the schedule. It is not told of
+warnings, successes or previews. A run which you stopped yourself sends nothing,
+here or to the job's own hook: that is the Stop button, stop all or Ctrl+C. A
+run which something else ends, such as a time limit or a shutdown, is told as a
+failure. No message carries rows. The address is
+kept like other secrets and is not shown again. Changing it needs the
+permission to manage connections. Where the system has no key store, set
+`ICEBREWER_NOTIFY_WEBHOOK` in the environment instead.
+
 ## Get a Slack webhook
 
 1. Open [api.slack.com/apps](https://api.slack.com/apps) and start a new app.
@@ -68,7 +81,11 @@ block. Other targets receive JSON. For example, a downstream check could
 fail after a parent published two rows.
 
 A failure which holds jobs back, a run with several failures and a failed
-`run --all` also list the job IDs as `failed` and `not_run`.
+`run --all` also list the job IDs as `failed` and `not_run`. A held job among
+them is listed as `held_jobs`, not as failed.
+
+A [held run](guide.md#held-runs) is sent where `failure` is, with the result
+`held`.
 
 ```json
 {"root_job":"raw","job":"summary","result":"failure","step":"verify","reason":"Duplicate values in the key id","rows_loaded":2,"tables_changed":true,"duration_seconds":1.23}

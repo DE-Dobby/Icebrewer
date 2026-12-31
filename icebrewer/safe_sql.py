@@ -411,19 +411,23 @@ def inspect_plan(plan, inputs, labels):
     # Bound joins by a Cartesian product and allow for repeated UNION inputs.
     # Unreferenced inputs never participate.
     count = 1
-    for source in re.findall(r"(?m)^ *TableScan: (\w+)", after):
+    # A name of an input may hold dots or spaces, which a printed plan shows as
+    # they are.
+    named = "|".join(map(re.escape, sorted(inputs, key=len, reverse=True)))
+    scanned = f"(?:(?:{named})(?![\\w.])|\\w+)"
+    for source in re.findall(rf"(?m)^ *TableScan: ({scanned})", after):
         if source in inputs:
             count *= max(1, len(inputs[source]))
     if "Union" in after:
         count *= after.count("TableScan:")
     rows = count
     aliases = {}
-    tables = dict(re.findall(r"SubqueryAlias: (\w+)\n +TableScan: (\w+)", after))
+    tables = dict(re.findall(rf"SubqueryAlias: (\w+)\n +TableScan: ({scanned})", after))
     for alias, cols, source in re.findall(
-        r"SubqueryAlias: (\w+)\n +Projection: ([^\n]+)\n +TableScan: (\w+)", after
+        rf"SubqueryAlias: (\w+)\n +Projection: ([^\n]+)\n +TableScan: ({scanned})", after
     ):
         for col in cols.split(", "):
-            if m := re.fullmatch(r"(\w+)\.(\w+)(?: AS (\w+))?", col):
+            if m := re.fullmatch(rf"({scanned})\.(\w+)(?: AS (\w+))?", col):
                 aliases[alias, m[3] or m[2]] = source, m[2]
     root = analyzed
     if "Subquery:" in after:
@@ -487,7 +491,7 @@ def inspect_plan(plan, inputs, labels):
                 name = c.name()
                 if needed and c.relation() is None:
                     match = re.match(
-                        r"(?:max|min|first_value|last_value|lag|lead)\((\w+)\.(\w+)[,)]",
+                        rf"(?:max|min|first_value|last_value|lag|lead)\(({scanned})\.(\w+)[,)]",
                         name,
                     )
                     if match and match[1] in inputs:
@@ -495,7 +499,7 @@ def inspect_plan(plan, inputs, labels):
                 if needed and c.relation() is None:
                     if name.startswith("count("):
                         return 0, rows, None
-                    match = re.match(r"sum\((\w+)\.(\w+)\)$", name)
+                    match = re.match(rf"sum\(({scanned})\.(\w+)\)$", name)
                     if match and match[1] in inputs:
                         if found := extrema(inputs[match[1]], match[2]):
                             low, high, name = found

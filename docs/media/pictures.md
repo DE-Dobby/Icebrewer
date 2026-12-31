@@ -1,4 +1,4 @@
-# The pictures of 0.4.0
+# The pictures of 0.5.0
 
 [Korean](pictures.ko.md)
 
@@ -20,6 +20,11 @@ are in the language of the page.
 
 Look at every picture before committing it: no personal paths, names or
 addresses, nothing cut off, and no empty state by accident.
+
+The pictures of the collect, schedule and Airflow pages (`collect-step`, `schedule-job`, `schedule-tab` and `airflow-dag`, each also
+with `-ko`) are not made by the script: they are taken by hand in a window of
+1280 × 800 at twice the scale, from a project of the files in `examples/collect`.
+The schedule is switched on against a made-up crontab, never the real one.
 
 | File | Screen | State to show | Size |
 | --- | --- | --- | --- |

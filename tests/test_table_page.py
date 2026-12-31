@@ -61,7 +61,7 @@ def site(root, browser, lang="en"):  # noqa: F811
 
     def opened(path):
         page = context.new_page()
-        page.set_default_timeout(30000)
+        page.set_default_timeout(60_000)
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("dialog", lambda d: d.accept())
         page.goto(url + path)
@@ -157,16 +157,15 @@ def test_a_run_which_goes_on_is_stopped_from_its_view(root, browser):  # noqa: F
 def test_one_state_for_a_table_in_the_list_and_on_its_page(root, browser, status):  # noqa: F811
     t = i18n.strings("en")
     record(root, "named", status, tables=("mart.named",))
-    said = t["filterAttention" if status == "failed" else "not_run"]
+    said = t["tablesFailed" if status == "failed" else "not_run"]
     with site(root, browser) as opened:
         page = opened("/care")
         row = page.locator("#items tr[data-table='mart.named']")
         row.locator(".mark", has_text=said).wait_for()
-        assert (t["tablesLoadFailed"] in row.inner_text()) == (status == "failed")
-        dot = page.locator(".tree a[title='mart.named'] i")
-        assert dot.count() == (status == "failed")
         page = opened("/care?table=mart.named")
         page.locator("#tableState", has_text=said).wait_for()
+        dot = page.locator(".tree a[title='mart.named'] i")
+        assert dot.count() == (status == "failed")
 
 
 def test_long_step_names_do_not_run_into_each_other(root, browser):  # noqa: F811

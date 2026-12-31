@@ -46,7 +46,7 @@ export function Columns({ host, open, closed, renamed }: Props) {
     if (!dialog.current!.open) dialog.current!.showModal();
     ok.current!.focus();
     data.retryIncoming();
-    const incoming = data.incoming(key, step.c[0][1]);
+    const incoming = data.incoming(key, step.c[0][1], true);
     await data.loadCatalog();
     const exists = data.exists(step.c[0][1]);
     if (exists) await data.loadDetail(step.c[0][1]);

@@ -58,16 +58,21 @@ const shared: Plugin = {
 // A part of the editor page keeps what lies in these places; all else it imports
 // is the page's own (pages/shared-code.ts, pages/shared-history.ts).
 const OWN_OF: Record<string, RegExp> = {
-  "editor-code": /^(code|steps\/sql|steps\/python)\//,
+  "editor-ai": /^ai\//,
+  "editor-code": /^(code|steps\/sql|steps\/python|steps\/collect)\//,
+  "editor-dialogs": /^dialogs\/(connection|memory)\//,
   "editor-files": /^drawer\//,
   "editor-yaml": /^yaml\//,
+  // The page calculates what the window shows (flow/state).
+  "editor-preview": /^flow\/(?!state)/,
   // What the page needs before the history is opened stays in it.
   "editor-history": /^history\/(?!(api|held)(\.ts)?$)/,
 };
 const src = resolve(import.meta.dirname, "src");
 /** What an import outside those folders is called in what the page shares. */
 function outside(OWN: RegExp, source: string, importer: string) {
-  if (!source.startsWith(".") || source.endsWith(".css")) return "";
+  // A style is the part's own, also one which is taken as text ("?inline").
+  if (!source.startsWith(".") || /\.css(\?|$)/.test(source)) return "";
   const path = relative(src, resolve(dirname(importer), source)).replace(/\.tsx?$/, "");
   if (OWN.test(path) || path.startsWith("pages/")) return "";
   return path === "core/i18n" ? "i18n" : path.replace(/\W/g, "_");
@@ -96,12 +101,14 @@ const sharedCode = (OWN: RegExp): Plugin => ({
   },
 });
 
-const PARTS = [...Object.keys(OWN_OF), "jobs-more", "python-ask"];
+// Parts which both kinds of page fetch.
+const OF_PAGES = ["jobs-more", "schedule"];
+const PARTS = [...Object.keys(OWN_OF), ...OF_PAGES, "python-ask"];
 
 // The mode is the page to build (build.mjs).
 export default defineConfig(({ mode }) => ({
   plugins: [
-    ...(mode === "jobs-more" ? [shared] : mode in OWN_OF ? [sharedCode(OWN_OF[mode])] : []),
+    ...(OF_PAGES.includes(mode) ? [shared] : mode in OWN_OF ? [sharedCode(OWN_OF[mode])] : []),
     inlineSafe,
     bareStyles,
   ],

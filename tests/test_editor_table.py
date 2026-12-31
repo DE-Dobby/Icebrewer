@@ -256,6 +256,7 @@ catalog_browse.bounded = bounded
         # The last schema is offered again for a new step.
         new = add_step(page, "load", "daily")
         open_step(page, new)
+        page.click('#tableStep [data-kind="existing"]')
         page.click("#findTable")
         head = i18n.strings(lang)["tbTablesIn"].format(schema="shop")
         page.locator("#fdTablesHead").get_by_text(head).wait_for()
@@ -291,8 +292,10 @@ def test_existing_table_columns_are_matched(tmp_path, browser, lang):  # noqa: F
         target = parse((tmp_path / "orders.yaml").read_text())["serve"]["shop.orders"]
         assert target["columns"] == {"amount": {"from": "amt"}}
         assert target["skip"] == ["memo"]
+        # The table has rows which this job has not loaded: asked, also after Save.
         with page.expect_response("**/run") as response:
             page.click("#go")
+            page.click("#saveAndRun")
         assert "error" not in response.value.json()
 
 

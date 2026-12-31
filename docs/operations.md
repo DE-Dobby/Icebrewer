@@ -2,7 +2,7 @@
 
 [Korean](operations.ko.md) · [Guide](guide.md) · [CLI and YAML reference](reference.md)
 
-Icebrewer has no scheduler and no login. This page shows how to run it on a
+This page shows how to run it on a
 server: [calling it from a scheduler](#the-whole-night-with-one-command),
 [deploying jobs with git pull](#deploy-with-git-pull),
 [allowing Python code](#python-steps-on-a-server),
@@ -153,6 +153,8 @@ in between.
 
 ## Airflow
 
+[Airflow](airflow.md) prints a DAG file of your jobs. To write one yourself:
+
 Pass the run date, so that a task which Airflow runs again loads the same day.
 
 ```python
@@ -262,6 +264,8 @@ the jobs without a `run_date`.
 | 0 | Every job of the run succeeded. |
 | 1 | A job failed, was held back or ended `partial`, a check of `verify` failed, or the command could not be carried out. |
 | 2 | The command line is wrong. |
+| 3 | `connections test` could not check the connection: an API is not called. |
+| 4 | A run was [held](guide.md#held-runs): nothing of it was loaded. |
 | 130, 143 | Stopped by Ctrl+C or by `SIGTERM`. |
 
 ## Machine-readable output
@@ -332,11 +336,15 @@ to load in one job.
 
 ## The editor on a server
 
-**The editor has no login, and it listens on `127.0.0.1` only.** That is the
-server itself: nobody reaches it over the network, and every account on the
-server can. Whoever reaches it can read the data and run jobs with the
-credentials of the account which started it. Run it on a server where you trust
-every account.
+**Started like this the editor asks nobody who they are, and it listens on
+`127.0.0.1` only.** That is the server itself: nobody reaches it over the
+network, and every account on the server can. Whoever reaches it can read the
+data and run jobs with the credentials of the account which started it. Run it
+like this only on a server where you trust every account.
+
+To let several people use one editor, turn on
+[sign-in](sign-in.md#the-first-password-on-a-server) and put a proxy with HTTPS
+in front of it.
 
 To use it from your computer, start it on the server and open an SSH tunnel:
 
@@ -349,8 +357,8 @@ ssh -N -L 8765:127.0.0.1:8765 etl@server
 
 Then open `http://127.0.0.1:8765/` on your computer. Use the same port number on
 both sides and type `127.0.0.1`, not `localhost`: the editor refuses any other
-address. Stop the editor with Ctrl+C when you are done. Do not put it behind a
-public proxy, and do not publish its port.
+address. Stop the editor with Ctrl+C when you are done. Without sign-in, do not
+put it behind a proxy, and do not publish its port.
 
 The editor changes the files of the project. With deployment by `git pull`,
 edit on your computer and use the server's editor to look and to run; a file

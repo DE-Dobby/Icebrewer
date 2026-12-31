@@ -608,6 +608,20 @@ def publish(target, commit):
         meter.published.append(target)
 
 
+def publish_many(targets, commit):
+    """``publish`` for tables which one commit saves."""
+    meter = _active.get()
+    if meter is None:
+        commit()
+        return
+    with meter.commit_lock:
+        for target in targets:
+            step(target)
+            meter.staged.pop(target, None)
+        commit()
+        meter.published.extend(targets)
+
+
 def parallel(root, *, save=False, value=None, expected=None):
     """Use one worker per GiB of budget, bounded by CPU count and four."""
     from .pipeline import atomic

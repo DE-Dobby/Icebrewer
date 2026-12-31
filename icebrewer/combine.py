@@ -197,7 +197,9 @@ def as_decimal(name, column, values):
 
 
 def union(step, inputs):
-    names = step["inputs"]
+    # A collect step which gave no batch has no column to tell. It adds nothing.
+    names = [n for n in step["inputs"] if inputs[n].num_columns]
+    names = names or step["inputs"][:1]
     first = inputs[names[0]]
     types = dict.fromkeys(first.column_names, pa.null())
     inputs = {name: inputs[name] for name in names}

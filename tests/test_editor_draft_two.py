@@ -91,10 +91,10 @@ def test_read_again_without_typing(tmp_path, browser, lang, older):  # noqa: F81
         failed, _ = start(tmp_path, page, older)
         note = page.locator("#draftNotice")
         if older:
-            expect(note).to_contain_text(i18n.strings(lang)["draftRestored"], timeout=10000)
+            expect(note).to_contain_text(i18n.strings(lang)["draftRestored"], timeout=60_000)
             expect(value(page)).to_have_value("111")
         else:
-            expect(note).to_be_hidden(timeout=10000)
+            expect(note).to_be_hidden(timeout=60_000)
             value(page).fill("333")
         assert len(failed) == 2
         finish(tmp_path, page, 111 if older else 333)
@@ -108,7 +108,7 @@ def test_typed_while_there_was_no_draft(tmp_path, browser, lang):  # noqa: F811
     with editor(tmp_path, browser, lang) as page:
         _, puts = start(tmp_path, page, False)
         value(page).fill("222")
-        expect(page.locator("#draftMessage")).not_to_have_class("error", timeout=10000)
+        expect(page.locator("#draftMessage")).not_to_have_class("error", timeout=60_000)
         page.wait_for_timeout(1500)
         assert puts and "222" in json.dumps(puts[-1])
         finish(tmp_path, page, 222)
@@ -127,7 +127,7 @@ def test_typed_while_an_older_draft_was_unread(tmp_path, browser, lang, choice):
         field = value(page)
         field.fill("222")
         # The sentence follows what is so, and nothing interrupts the typing.
-        expect(page.locator("#draftMessage")).to_have_text(t["draftChanged"], timeout=10000)
+        expect(page.locator("#draftMessage")).to_have_text(t["draftChanged"], timeout=60_000)
         page.wait_for_timeout(1200)
         dialog = page.locator("#conflict[open]")
         assert not dialog.count()
@@ -200,7 +200,7 @@ def test_the_silent_server_is_not_named_beside_the_two_versions(tmp_path, browse
         field = value(page)
         field.fill("222")
         down.clear()
-        expect(page.locator("#draftMessage")).to_have_text(t["draftChanged"], timeout=10000)
+        expect(page.locator("#draftMessage")).to_have_text(t["draftChanged"], timeout=60_000)
         expect(alert).not_to_contain_text(t["serverDown"])
         field.blur()
         page.locator("#conflict[open]").wait_for()
@@ -250,7 +250,7 @@ def test_typed_within_the_pause_after_a_lost_read(tmp_path, browser, lang):  # n
         until(page, lambda: len(reads) > 1)
         reads[1].fallback()
         # Not that the draft could not be saved: the next read found the older one.
-        expect(page.locator("#draftMessage")).to_have_text(t["draftChanged"], timeout=10000)
+        expect(page.locator("#draftMessage")).to_have_text(t["draftChanged"], timeout=60_000)
         # Neither what was typed nor the older draft is gone.
         expect(field).to_have_value("222")
         assert drafts(tmp_path) == before
@@ -266,14 +266,14 @@ def test_all_undone_after_the_question_was_closed(tmp_path, browser, lang):  # n
         start(tmp_path, page, True)
         field = value(page)
         field.fill("222")
-        expect(page.locator("#draftMessage")).to_have_text(t["draftChanged"], timeout=10000)
+        expect(page.locator("#draftMessage")).to_have_text(t["draftChanged"], timeout=60_000)
         field.blur()
         page.locator("#conflict[open]").wait_for()
         page.keyboard.press("Escape")
         expect(page.locator("#conflict[open]")).to_have_count(0)
         undo(page)
         # Nothing of this tab stands against the draft any more, so it opens.
-        expect(page.locator("#draftMessage")).to_have_text(t["draftRestored"], timeout=10000)
+        expect(page.locator("#draftMessage")).to_have_text(t["draftRestored"], timeout=60_000)
         expect(value(page)).to_have_value("111")
 
 
@@ -288,10 +288,10 @@ def test_the_removal_of_the_draft_after_a_run_is_lost(tmp_path, browser, lang, a
             value(page).fill("111")
         lost = lose(page, "**/draft_drop", answered)
         page.click("#go")
-        expect(page.locator("#draftMessage.error")).to_be_visible(timeout=20000)
+        expect(page.locator("#draftMessage.error")).to_be_visible(timeout=60_000)
         assert lost
         # Asked again: the sentence goes, and the draft with it.
-        expect(page.locator("#draftNotice")).to_be_hidden(timeout=20000)
+        expect(page.locator("#draftNotice")).to_be_hidden(timeout=60_000)
         assert not drafts(tmp_path)
 
 
@@ -354,7 +354,7 @@ def test_all_undone_beside_another_tabs_draft_holds_nobody(tmp_path, browser, la
         if first_write == "answered":
             until(page, lambda: drafts(tmp_path))
             field.fill("112")
-        expect(page.locator("#draftMessage")).to_have_text(t["draftChanged"], timeout=15000)
+        expect(page.locator("#draftMessage")).to_have_text(t["draftChanged"], timeout=60_000)
         undo(page)
         if first_write == "answered":
             undo(page)
@@ -363,5 +363,5 @@ def test_all_undone_beside_another_tabs_draft_holds_nobody(tmp_path, browser, la
         page.on("dialog", lambda d: (asked.append(d.type), d.dismiss()))
         command(page, "#gear", "lang")
         other = {"en": "ko", "ko": "en"}[lang]
-        expect(page.locator("html")).to_have_attribute("lang", other, timeout=10000)
+        expect(page.locator("html")).to_have_attribute("lang", other, timeout=60_000)
         assert not asked

@@ -111,15 +111,8 @@ def external():
     from . import database
 
     items = []
-    for name in database.connections():
-        scheme = os.environ[database.PREFIX + name.upper()].partition(":")[0].lower()
-        items.append(
-            dict(
-                name=name,
-                kind="mysql" if scheme == "mysql" else "postgres",
-                origin="env",
-            )
-        )
+    for name in database.variables():
+        items.append(dict(name=name, kind=database.scheme(name), origin="env"))
     return items + profiles()
 
 
@@ -140,7 +133,7 @@ def listing(root, *, editor=False):
         ):
             items.append(dict(public, origin="saved", protected=bool(item.get("key"))))
     return dict(
-        items=items,
+        items=uses(root, items) if editor else items,
         catalog=data["catalog"],
         ai=data.get("ai"),
         aiOverride=os.getenv("ICEBREWER_AI_URL"),
@@ -159,7 +152,7 @@ def validate(raw):
         or name.lower() == "local"
     ):
         raise message("connName")
-    if kind not in (*DB, "s3", "catalog", "ai"):
+    if kind not in (*DB, "s3", "catalog", "ai", "api"):
         raise message("connAddress")
     item = dict(name=name.lower(), kind=kind)
 
@@ -173,6 +166,8 @@ def validate(raw):
             raise message("connAddress")
         item[key] = value
 
+    if kind == "api":
+        return item  # Its one value, an address or a key, is the secret.
     if kind == "ai":
         endpoint = raw.get("endpoint")
         if not isinstance(endpoint, str) or len(endpoint) > 512:
@@ -251,6 +246,20 @@ def secret(root, item, operation="get", value=None):
             "ai": "ICEBREWER_AI_KEY",
         }.get(item["kind"], "ICEBREWER_CONNECTION_" + item["name"].upper())
         raise message("connStore", variable=variable) from None
+
+
+def api_value(name, root):
+    """The secret text of a connection which a collect step asks for."""
+    variable = "ICEBREWER_CONNECTION_" + name.upper()
+    if value := os.getenv(variable, "").strip():
+        return value
+    item = config(root)["items"].get(name.lower())
+    if item and item["kind"] == "api" and (value := secret(root, item)):
+        return value
+    raise ValueError(
+        f"The connection {name} is not set. Save it with: icebrewer connections "
+        f"add {name}, or set {variable}"
+    )
 
 
 def db_item(name):
@@ -380,6 +389,9 @@ def affected(root, item):
             if (
                 item["kind"] in DB and s.get("connection", "").lower() == item["name"]
             ) or (
+                item["kind"] == "api"
+                and item["name"] in (s.get("connections") or ())
+            ) or (
                 item["kind"] == "s3"
                 and s.get("path", "").startswith("s3://" + item["bucket"] + "/")
             ):
@@ -388,10 +400,80 @@ def affected(root, item):
     return names
 
 
+def _reads(item, source):
+    """Whether this entry of ``collect`` reads through the connection."""
+    name, kind = item["name"].lower(), item["kind"]
+    if not isinstance(source, dict):
+        source = {"path": source}
+    if kind == "s3":
+        bucket = item.get("bucket")
+        return bool(bucket) and str(source.get("path", "")).startswith(
+            "s3://" + bucket + "/"
+        )
+    if kind in DB and str(source.get("connection", "")).lower() == name:
+        return True
+    return name in [str(n).lower() for n in source.get("connections") or ()]
+
+
+def sees_jobs():
+    """Whether who asks may learn which jobs there are, not only how many."""
+    from . import access
+
+    person = access.person()
+    return person is None or access.holds(person, (frozenset(["jobs.view"]),))
+
+
+def uses(root, items):
+    """Puts on each connection the jobs which read through it, the registered
+    jobs apart from the files which are not registered yet."""
+    from . import jobs, project_files
+    from .pipeline import parse
+    from .state import shown_name
+
+    named_to = sees_jobs()
+    root = Path(root).resolve()
+    found = []  # (registered, name, what it collects)
+
+    def add(registered, name, text):
+        try:
+            collected = parse(text).get("collect") or {}
+            found.append((registered, name, list(collected.values())))
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            pass  # Opening the job says what is wrong.
+
+    try:
+        with jobs.database(root) as db:
+            for name, job in jobs.definitions(db).items():
+                add(True, shown_name(name, job["path"]), job["version"])
+        for filename in project_files.discover(root):
+            try:
+                add(False, filename, (root / filename).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                pass
+    except (OSError, ValueError):
+        return items
+    for item in items:
+        if item["kind"] in ("catalog", "ai"):
+            continue
+        said = {True: [], False: []}
+        for registered, name, sources in found:
+            if any(_reads(item, source) for source in sources):
+                said[registered].append(name)
+        if said[True] or said[False]:
+            item["uses"] = (
+                {"jobs": sorted(said[True]), "files": sorted(said[False])}
+                if named_to
+                else {"jobCount": len(said[True]), "fileCount": len(said[False])}
+            )
+    return items
+
+
 def probe(root, item, password="", bucket=None):
     from . import database, s3
 
     kind = item["kind"]
+    if kind == "api":
+        return  # Only the code of a collect step knows how to ask this service.
     other = None
     if kind == "ai":
         from .answers import models
@@ -443,6 +525,8 @@ def probe(root, item, password="", bucket=None):
     except ImportError:
         raise message("connInstall", extra=kind) from None
     except Exception as exc:
+        if str(exc) == database.SCHEMES:
+            raise
         if other:
             raise message("connOtherType", type=other) from None
         if kind in DB:
@@ -550,6 +634,17 @@ def handle(root, body, *, editor=False):
             item = found or existing
             if not item:
                 raise message("connMissing")
+            if item["kind"] == "api":
+                # A key which cannot be read is a failure, as for any connection.
+                if found:
+                    variable = "ICEBREWER_CONNECTION_" + found["name"].upper()
+                    if not os.getenv(variable, "").strip():
+                        raise message("connApiNeeded", name=name)
+                elif not secret(root, item):
+                    raise message("connApiNeeded", name=name)
+                # Only the code of a collect step knows how to ask the service:
+                # nothing was reached, so nothing is said to be connected.
+                return {"unchecked": True}
             probe(
                 root,
                 item if found else validate(item),
@@ -560,6 +655,8 @@ def handle(root, body, *, editor=False):
             if not existing or origin != "saved":
                 raise message("connMissing")
             uses = affected(root, existing)
+            if not sees_jobs():
+                uses = len(uses)
             if body.get("confirm") != uses:
                 return {"confirm": uses}
             del items[name]
@@ -609,6 +706,8 @@ def handle(root, body, *, editor=False):
                     return listing(root, editor=editor)
                 password = secret(root, existing)
                 item["key"] = existing["key"]
+            if not password and item["kind"] == "api":
+                raise message("connApiNeeded", name=name)
             if not password and item["kind"] == "s3":
                 raise message("connKeyNeeded", name=name)
             if not body.get("anyway"):
@@ -646,10 +745,10 @@ def handle(root, body, *, editor=False):
 
 
 def safe_error(exc):
-    from .database import localized_failure
+    from .database import SCHEMES, localized_failure
 
     text = str(exc)
-    if isinstance(exc, StoreError) or localized_failure(text):
+    if isinstance(exc, StoreError) or text == SCHEMES or localized_failure(text):
         return text
     for key, pattern in strings("en").items():
         if key.startswith("conn") and isinstance(pattern, str):
@@ -682,12 +781,13 @@ def command(root, args):
             if not sys.stdin.isatty():
                 raise message("connStdin")
             public = {
-                "kind": input(t["connKind"] + " (postgres/mysql/s3/catalog/ai) ").strip()
+                "kind": input(t["connKind"] + " (postgres/mysql/s3/catalog/ai/api) ").strip()
             }
             fields = {
                 "s3": ["bucket", "user", "region", "endpoint"],
                 "catalog": ["endpoint", "warehouse"],
                 "ai": ["endpoint", "model"],
+                "api": [],
             }.get(public["kind"], ["host", "port", "user", "database"])
             for key in fields:
                 public[key] = input(t["field" + key] + " ").strip()
@@ -731,6 +831,8 @@ def command(root, args):
                 raise message("connConfirm")
         if response.get("failure"):
             raise ValueError(response["failure"])
+        if response.get("unchecked"):
+            return {"ok": False, "unchecked": True}
         return response if args.action == "list" else {"ok": True}
     except Exception as exc:
         raise ValueError(safe_error(exc)) from None

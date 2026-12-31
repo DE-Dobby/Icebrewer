@@ -182,7 +182,7 @@ const actions: CanvasActions = {
     }),
   addInBand: (to, left, button) => {
     // Its band adds a table at once, and the table is typed first.
-    if (to === "sv") return guarded(() => void addStep("load", left), button, () => document.querySelector<HTMLElement>("#ins [data-c]")?.focus());
+    if (to === "sv") return guarded(() => void addStep("load", left), button, () => document.querySelector<HTMLElement>("#ins #newSchema, #ins [data-c]")?.focus());
     const after = (kind: Kind) => {
       const sel = state.sel;
       return sel && kindText(kind)[3] && state.N[sel].t !== "load" && state.N[sel].t !== "chk" ? sel : undefined;
@@ -228,6 +228,16 @@ function follow() {
       find?.focus();
       find?.select();
       return;
+    }
+    // Escape shuts the step panel, from the flow and from what is no box to type in. An edit
+    // which is not finished asks as it does on every way off the step.
+    const target = e.target as HTMLElement;
+    if (e.key === "Escape" && state.sel !== null && state.es === null && !e.defaultPrevented && !document.querySelector(".mn,.hsPane,.hsHost,.sqlBig,.aiScreen,#aiPanel")
+      && (target === document.body || target.closest("#cv,.setPane,.resPane")) && !target.matches("input,textarea,select,[aria-expanded=true]")) {
+      const step = state.sel;
+      state.sel = null;
+      redraw();
+      document.querySelector<HTMLElement>(`#cv .n[data-k="${CSS.escape(step)}"]`)?.focus();
     }
   };
   document.addEventListener("keydown", keys);

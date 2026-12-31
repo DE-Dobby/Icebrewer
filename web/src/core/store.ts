@@ -1,9 +1,11 @@
 // The one state of the editor. The objects in it are changed in place, then
 // every listener is told at once; `version` tells React that something changed.
 // Nothing here may touch the page.
+import { codeFiles } from "./code-files.ts";
 import { renameTable, tableNames } from "./sql-names.ts";
+import { has } from "./can.ts";
 import { bandOf, kindText } from "./kinds.ts";
-import { arrange, checkBefore, connect, inputsOf, linkProblem, newStep, overlaps, positionRows, rawAppends, reach, vacate } from "./graph.ts";
+import { arrange, checkBefore, connect, inputsOf, linkProblem, newStep, overlaps, positionRows, rawAppends, reach, vacate, modeFor, edge, takeOutput } from "./graph.ts";
 import { fill, t } from "./i18n.ts";
 import { freeId, openGraph, serialize as write, sourceTitle, suggestedId } from "./model.ts";
 import { nameMap, parseData } from "./values.ts";
@@ -47,6 +49,8 @@ export interface State {
   validating: boolean;
   connections: string[];
   connectionKinds: Record<string, any>;
+  /** Code files which a new step may not take: they are there or a job names them. */
+  codeTaken: string[];
   // ---- the file, the draft and the run (core/session.ts) ----
   /** The red sentence over the canvas, and its title. */
   alert: string;
@@ -63,7 +67,7 @@ export interface State {
   /** The file is gone and nothing is left to save: the sentence. */
   gone: string;
   /** Sentences of the draft: the bar, its error state, the button, the top bar. */
-  draft: { message: string; error: boolean; discard: boolean; kept: string; stored: boolean; who: string };
+  draft: { message: string; error: boolean; discard: boolean; kept: string; stored: boolean; who: string; take?: boolean };
   conflict: { detail: string; loadDisabled: boolean; draft: boolean; by: string; differs: any } | null;
   /** Said where the file on disk is no longer the one shown. */
   changed: string | null;
@@ -109,7 +113,7 @@ export const state: State = {
   N: Object.create(null), E: [], S: Object.create(null),
   sel: null, es: null, tab: "main", pick: null, looking: true, remoteCatalog: false,
   runDate: null, savedRunDate: null,
-  busy: false, msg: "", B2: 386, canvasW: 2000, validating: false, connections: [], connectionKinds: {},
+  busy: false, msg: "", B2: 386, canvasW: 2000, validating: false, connections: [], connectionKinds: {}, codeTaken: [],
   alert: "", alertTitle: "", notice: "", title: "", unopened: false, openSlow: false, inert: false, gone: "",
   draft: { message: "", error: false, discard: false, kept: "", stored: false, who: "" },
   conflict: null, changed: null, review: null, rawConflict: "", removed: "", checkingInsert: false,
@@ -153,7 +157,8 @@ export type Event =
   | "selected" // detail: the key of a step which the page chose for the user
   | "removed"  // detail: the sentence which offers the undo
   | "typed"    // code in a file of its own differs from its file, or no longer does
-  | "opened" | "arranged" | "undone";
+  | "opened" | "arranged" | "saved"
+  | "undone"; // detail: { redo, before: the graph until then, bottom: nothing is left to undo }
 const hooks = new Map<Event, Set<(detail?: any) => void>>();
 export function on(event: Event, hook: (detail?: any) => void) {
   let set = hooks.get(event);
@@ -258,6 +263,32 @@ export function checkpoint(field?: unknown) {
   return true;
 }
 
+/** What the code takes is known now: a way of loading which the editor chose,
+ * and nobody has changed, follows it. The other way would be refused at a run. */
+export function fitModes() {
+  let changed = false;
+  for (const [key, n] of Object.entries(state.N)) {
+    if (n.t !== "load" || !n.fitted || n.c[1][1] !== n.fitted) continue;
+    const mode = modeFor(state, key);
+    if (mode === n.fitted) continue;
+    n.c[1][1] = n.fitted = mode;
+    changed = true;
+  }
+  if (changed) amendEdit();
+}
+
+/** The server's name for the file of a new step, in place of the one the page
+ * made up, also in what undo keeps. */
+export function renameCode(was: string, now: string) {
+  const step = Object.values(state.N).find((n) => (n.t === "py" || n.t === "collect") && n.c[0][1] === was);
+  if (!step) return;
+  const put = (kept: string) => kept.split(JSON.stringify(was)).join(JSON.stringify(now));
+  for (const list of [previousEdits, futureEdits]) list.forEach((kept, i) => (list[i] = put(kept)));
+  step.c[0][1] = now;
+  codeFiles.moved(was, now);
+  amendEdit();
+}
+
 /** What the editor fills in by itself is part of the user's last edit. */
 export function amendEdit() {
   present = configuration();
@@ -278,7 +309,8 @@ export function edit(change: () => void, field?: string) {
 
 export function undoEdit(redo = false) {
   const source = redo ? futureEdits : previousEdits;
-  if (!source.length || state.busy || state.liveRun) return;
+  if (!source.length || state.busy || state.liveRun || !has("jobs.edit")) return;
+  const before_ = serialize();
   (redo ? previousEdits : futureEdits).push(present!);
   const [nodes, edges, rule] = parseData<any>(source.pop()!);
   state.runDate = rule ?? null;
@@ -299,7 +331,7 @@ export function undoEdit(redo = false) {
   state.validating = false;
   typing = null;
   present = configuration();
-  emit("undone");
+  emit("undone", { redo, before: before_, bottom: !redo && !previousEdits.length });
   redraw();
 }
 
@@ -360,12 +392,19 @@ export function setTab(tab: Tab) {
 // ---- the graph ----
 /** `set` writes what a new step is added with, so that one undo takes both back. */
 export function add(kind: Kind, x: number, y: number, from?: string, between?: Step["insert"], placing?: Step["placing"], dropped?: { line?: number }, set?: (step: Step) => void) {
-  const { k, step } = newStep(state, kind, x, y, from, state.B2, state.canvasW, !!dropped);
+  if (!has("jobs.edit")) return state.sel ?? "";
+  const job = String((state.job as { filename?: string } | null)?.filename ?? state.job ?? "");
+  const { k, step } = newStep(state, kind, x, y, from, state.B2, state.canvasW, !!dropped, { job, taken: state.codeTaken });
   state.N[k] = step;
   if (between) step.insert = between;
   if (placing) step.placing = placing;
   state.S[k] = "new";
-  if (from) state.E.push([from, k]);
+  // Put on a line, the step takes the table which that line took.
+  const under = between ? state.E.find((e) => e[0] === between.a && e[1] === between.b) : dropped?.line !== undefined ? state.E[dropped.line] : undefined;
+  if (from) {
+    state.E.push(edge(from, k, under?.[0] === from ? under[2] : undefined));
+    takeOutput(state, from, k);
+  }
   // Let go on a line, it stands there at once: the next step reads it, in the same place.
   if (dropped?.line !== undefined) state.E[dropped.line] = [k, state.E[dropped.line][1]];
   state.sel = k;
@@ -393,6 +432,7 @@ function forgetRefusal() {
 }
 
 export function link(a: string, b: string) {
+  if (!has("jobs.edit")) return;
   forgetRefusal();
   // What a table takes goes through its check.
   const check = checkBefore(state, a, b), to = check ?? b;
@@ -406,6 +446,10 @@ export function link(a: string, b: string) {
     // In its place, so that the other lines keep theirs.
     if (before !== undefined) state.E[state.E.findIndex((e) => e[1] === to)] = [a, to];
     else connect(state, a, to);
+    takeOutput(state, a, to);
+    // A table which was not set yet takes the way which fits what now comes.
+    const table = state.N[to];
+    if (table.t === "load" && !table.c[0][1] && table.c[1][1] === "overwrite") table.c[1][1] = table.fitted = modeFor(state, to);
     state.msg = "";
     if (state.S[to] == "need") state.S[to] = "new";
   });
@@ -415,7 +459,7 @@ export function link(a: string, b: string) {
 
 /** Remove the chosen line or step. */
 export function remove() {
-  if (state.busy) return;
+  if (state.busy || !has("jobs.edit")) return;
   const { es, sel } = state;
   let said = t("removedEdit");
   if (es !== null) {
@@ -428,9 +472,10 @@ export function remove() {
     if (inputs.length === 1 && after.length) {
       // What came in goes on to the next steps, each at the place it had.
       const [from] = inputs;
+      const taken = state.E.find((e) => e[1] === sel)?.[2];
       state.E = state.E.flatMap((e): Edge[] =>
         e[1] === sel ? [] : e[0] !== sel ? [e]
-          : state.N[e[1]].t === "union" && state.E.some(([a, b]) => a === from && b === e[1]) ? [] : [[from, e[1]]]);
+          : state.N[e[1]].t === "union" && state.E.some(([a, b]) => a === from && b === e[1]) ? [] : [edge(from, e[1], taken)]);
       said = t("bridged");
     } else {
       for (let i; (i = state.E.findIndex((e) => e[0] === sel)) >= 0; ) {
@@ -459,7 +504,7 @@ export function dropLostInsertions() {
 }
 
 export function tidy() {
-  if (state.busy) return;
+  if (state.busy || !has("jobs.edit")) return;
   state.B2 = positionRows(state.N);
   arrange(state, state.B2);
   checkpoint();

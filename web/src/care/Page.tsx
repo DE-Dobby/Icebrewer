@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { lang, t } from "../core/i18n.ts";
+import { can, mayOpen, useMe } from "../core/can.ts";
 import { num } from "../core/values.ts";
 import { clock, monthDay, PARTS, since, size, worth } from "./model.ts";
 import type { Detail, Job, Made, Part, Preview, Refusal, Row } from "./model.ts";
@@ -7,7 +8,8 @@ import { Shape } from "../ui/Shape.tsx";
 import { Trace } from "./Trace.tsx";
 import { RunDateDialog } from "../ui/RunDateDialog.tsx";
 import { RangeDialog } from "../ui/RangeViews.tsx";
-import { Checks, Data, Flow, Header, loadFailed, Snapshots, Tree } from "./View.tsx";
+import { Back, Checks, Data, Flow, Header, Snapshots, Tree, trouble } from "./View.tsx";
+import { day } from "../jobs/model.ts";
 import * as page from "./state.ts";
 
 type Key = Parameters<typeof t>[0];
@@ -69,81 +71,136 @@ function Worth({ row }: { row: Row }) {
   );
 }
 
+type Listed = Row & { load: string | null; job: string | null; good: string | null };
+
+/** Failed and held loads first, then stopped ones, then by name. */
+const urgency = (status: string | null) => (status === "failed" ? 0 : status === "held" ? 1 : status === "stopped" ? 2 : 3);
+
+const unloaded = (row: Listed) => row.load === "failed" || row.load === "held";
+
+function LoadState({ row }: { row: Listed }) {
+  const wrong = trouble(row.load);
+  if (wrong) return <Dot kind={row.load!}>{t(wrong[1])}</Dot>;
+  if (row.load === "running") return <Dot kind="running">{t("running")}</Dot>;
+  if (row.load === "not_run") return <Dot kind="skip">{t("not_run")}</Dot>;
+  return row.load ? <Dot kind="ok">{t("careFine")}</Dot> : <span className="quiet">–</span>;
+}
+
+const when = (iso: string) => {
+  const at = new Date(iso);
+  return day(at) + " " + at.toLocaleTimeString(lang(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+};
+
 function Tables() {
-  const { rows, filter, tree } = page.store.use();
-  const needing = rows?.filter(r => r.status === "need").length ?? 0;
-  const shown = rows?.filter(r => filter === "all" || r.status === "need") ?? [];
+  const { rows, filter, mode, tree, search } = page.store.use();
+  const all: Listed[] | undefined = rows?.map(r => {
+    const found = tree?.tables.find(x => x.table === r.table);
+    return { ...r, load: found?.status ?? null, job: found?.job ?? null, good: found?.good ?? null };
+  });
+  const tidy = mode === "tidy";
+  const wanted = (r: Listed) => (tidy ? r.status === "need" : unloaded(r));
+  const needing = all?.filter(wanted).length ?? 0;
+  const text = search.trim().toLowerCase();
+  const shown = (all ?? [])
+    .filter(r => (filter === "all" || wanted(r)) && (r.table + " " + (r.job ?? "")).toLowerCase().includes(text))
+    .sort((a, b) => (tidy ? 0 : urgency(a.load) - urgency(b.load) || a.table.localeCompare(b.table)));
+  const columns = tidy ? 8 : 6;
+  const open = (row: Listed) => (
+    <td className="actions">
+      <a className="primary" href={page.tableHref(row.table, tidy ? "care" : "data")} aria-label={t("careOpen") + " " + row.table}>
+        {t("careOpen")}
+      </a>
+    </td>
+  );
   return (
     <>
       <div className="heading" data-bar="page">
         <h1 id="pageTitle">{t("railTables")}</h1>
-        {rows && (
+        <div id="mode" className="filters" role="group" aria-label={t("tablesView")}>
+          <button type="button" aria-pressed={!tidy} onClick={() => page.chooseMode("loads")}>{t("tablesLoads")}</button>
+          <button type="button" aria-pressed={tidy} onClick={() => page.chooseMode("tidy")}>{t("tablesCare")}</button>
+        </div>
+        {all && (
           <div id="count" className="filters" role="group" aria-label={t("careState")}>
             <button type="button" aria-pressed={filter === "all"} onClick={() => page.choose("all")}>
               {t("careAll")}
-              <b>{num(rows.length)}</b>
+              <b>{num(all.length)}</b>
             </button>
             <button type="button" id="attention" className="attention" hidden={!needing && filter === "all"} aria-pressed={filter === "need"} onClick={() => page.choose("need")}>
-              {t("careNeeds")}
+              {t(tidy ? "careNeeds" : "tablesFailedLoads")}
               <b>{num(needing)}</b>
             </button>
           </div>
         )}
+        <span className="sp" />
+        <input type="search" id="tableSearch" aria-label={t("tablesFind")} placeholder={t("tablesFind")} value={search} onChange={e => page.search(e.currentTarget.value)} />
       </div>
       <Failure />
-      <div className="wrap card">
-        <table className="tableList">
-          <colgroup>
-            <col className="cState" /><col className="cName" /><col className="cSize" /><col className="cSnapshots" />
-            <col className="cFiles" /><col className="cWorth" /><col className="cLast" /><col className="cOpen" />
-          </colgroup>
+      <div className="listWrap card">
+        <table className={"tableList " + mode}>
+          {tidy ? (
+            <colgroup>
+              <col className="cState" /><col className="cName" /><col className="cSize" /><col className="cSnapshots" />
+              <col className="cFiles" /><col className="cWorth" /><col className="cLast" /><col className="cOpen" />
+            </colgroup>
+          ) : (
+            <colgroup>
+              <col className="cState" /><col className="cName" /><col className="cJob" /><col className="cRows" /><col className="cGood" /><col className="cOpen" />
+            </colgroup>
+          )}
           <thead>
             <tr>
-              <th>{t("careState")}</th><th>{t("careTableCol")}</th><th className="num">{t("careSize")}</th>
-              <th className="num">{t("careSnapshots")}</th><th>{t("careFiles")}</th><th>{t("careWorth")}</th>
-              <th>{t("careLast")}</th><th><span className="sr">{t("careOpen")}</span></th>
+              <th>{t("careState")}</th><th>{t("careTableCol")}</th>
+              {tidy ? (
+                <>
+                  <th className="num">{t("careSize")}</th><th className="num">{t("careSnapshots")}</th><th>{t("careFiles")}</th>
+                  <th>{t("careWorth")}</th><th>{t("careLast")}</th>
+                </>
+              ) : (
+                <><th>{t("tablesJob")}</th><th className="num">{t("tableRowsColumn")}</th><th>{t("tablesLastGood")}</th></>
+              )}
+              <th><span className="sr">{t("careOpen")}</span></th>
             </tr>
           </thead>
           <tbody id="items">
-            {shown.map(row => {
-              const last = tree?.tables.find(x => x.table === row.table)?.status;
-              const failed = row.status !== "running" && loadFailed(last);
-              return (
-              <tr key={row.table} data-table={row.table} data-state={row.status}>
-                <td>
-                  <Dot kind={failed ? "failed" : row.status}>{failed ? t("filterAttention") : last === "not_run" ? t("not_run") : t(states[row.status])}</Dot>
-                </td>
-                <th scope="row">
-                  <a className="title" href={page.tableHref(row.table)}>{row.table}</a>
-                  {loadFailed(last) && <small className="loadFailed">{t("tablesLoadFailed")}</small>}
-                </th>
-                <td className="num">{bytes(row.size)}</td>
-                <td className="num">{row.published == null ? "–" : count(row.published)}</td>
-                <td className="files">
-                  {row.files == null ? "–" : row.small == null ? count(row.files) : words("careFilesSmall", { files: num(row.files), small: num(row.small) })}
-                </td>
-                <td><Worth row={row} /></td>
-                <td>{row.last ? since(new Date(row.last), lang()) : row.status === "skip" ? "–" : t("careNever")}</td>
-                <td className="actions">
-                  <a className="primary" href={page.tableHref(row.table)} aria-label={t("careOpen") + " " + row.table}>
-                    {t("careOpen")}
-                  </a>
-                </td>
+            {shown.map(row => (
+              <tr key={row.table} data-table={row.table} data-state={tidy ? row.status : row.load ?? "none"}>
+                <td>{tidy ? <Dot kind={row.status}>{t(states[row.status])}</Dot> : <LoadState row={row} />}</td>
+                <th scope="row"><a className="title" href={page.tableHref(row.table, tidy ? "care" : "data")}>{row.table}</a></th>
+                {tidy ? (
+                  <>
+                    <td className="num">{bytes(row.size)}</td>
+                    <td className="num">{row.published == null ? "–" : count(row.published)}</td>
+                    <td className="files">
+                      {row.files == null ? "–" : row.small == null ? count(row.files) : words("careFilesSmall", { files: num(row.files), small: num(row.small) })}
+                    </td>
+                    <td><Worth row={row} /></td>
+                    <td>{row.last ? since(new Date(row.last), lang()) : row.status === "skip" ? "–" : t("careNever")}</td>
+                  </>
+                ) : (
+                  <>
+                    <td className="job">{row.job ?? <span className="quiet">–</span>}</td>
+                    <td className="num">{number(row.rows)}</td>
+                    <td>{row.good ? when(row.good) : <span className="quiet">–</span>}</td>
+                  </>
+                )}
+                {open(row)}
               </tr>
-              );
-            })}
+            ))}
             {!shown.length && (
               <tr className="empty">
-                <td colSpan={8}>
-                  {rows ? (
+                <td colSpan={columns}>
+                  {all && !all.length ? (
                     <div className="blank">
                       <div className="shapes" aria-hidden="true">
                         <Shape kind="file" off /><i /><Shape kind="filt" off /><i /><Shape kind="load" off />
                       </div>
                       <p>{t("careEmpty")}</p>
                       <p>{t("tablesNoneNote")}</p>
-                      <div className="actions"><a className="bt p" href="/jobs">{t("historyToJobs")}</a></div>
+                      {mayOpen("/jobs") && <div className="actions"><a className="bt p" href="/jobs">{t("historyToJobs")}</a></div>}
                     </div>
+                  ) : all ? (
+                    <p className="inside">{t("tablesNoMatch")}</p>
                   ) : (
                     t("careLoading")
                   )}
@@ -202,13 +259,13 @@ function made(item: Made): string {
   return n ? words("careRemoved", { count: num(n) }) : t("careOrphanNone");
 }
 
-function Step({ part, index, preview, job, jobs, starting, short }: { part: Part; index: number; preview: Preview; job: Job | null; jobs: string[]; starting: boolean; short?: boolean }) {
+function Step({ part, index, preview, job, jobs, starting }: { part: Part; index: number; preview: Preview; job: Job | null; jobs: string[]; starting: boolean }) {
   const planned = preview[part];
   const stepN = words("careStepN", { n: num(index + 1) });
   let state: ReactNode = <Dot kind="todo">{stepN}</Dot>;
   let text = will(part, preview);
   let note: ReactNode = caution(part, preview);
-  let action: ReactNode = worth(planned) ? (
+  let action: ReactNode = worth(planned) && can("care_start") ? (
     <button type="button" className="primary" data-act={part} disabled={starting || !!job} onClick={() => page.act([part])}>
       {t(buttons[part])}
     </button>
@@ -226,7 +283,7 @@ function Step({ part, index, preview, job, jobs, starting, short }: { part: Part
       if (at?.total && part !== "expire")
         text = words(part === "compact" ? "careMergedN" : "careRemovedN", { done: num(at.done), total: num(at.total) });
       note = <span className="quiet">{jobs.length ? words("careJobWaits", { jobs: jobs.join(", ") }) : t("careJobsWait")}</span>;
-      action = (
+      action = can("care_stop") && (
         <button type="button" data-act="stop" onClick={page.stop}>
           {t("careStop")}
         </button>
@@ -237,18 +294,6 @@ function Step({ part, index, preview, job, jobs, starting, short }: { part: Part
       if (before) text = t(before === "expire" ? "careAfterExpire" : "careAfterCompact");
     }
   }
-  if (short)
-    return (
-      <tr data-part={part} className={job?.part === part ? "now" : ""}>
-        <td>{state}</td>
-        <th scope="row">
-          <span className="title">{t(names[part])}</span>
-          <span>{text}</span>
-          {note}
-        </th>
-        <td className="actions">{action}</td>
-      </tr>
-    );
   return (
     <tr data-part={part} className={job?.part === part ? "now" : ""}>
       <td>{state}</td>
@@ -326,9 +371,8 @@ function Past({ detail }: { detail: Detail }) {
   );
 }
 
-/** What care sees of the table and what it may do, short beside the
- * snapshots or in full on its own tab. */
-function Care({ short }: { short?: boolean }) {
+/** What care sees of the table and what it may do. */
+function Care() {
   const { detail, preview, seen, lost, starting } = page.store.use();
   const job = detail?.job ?? null;
   const running = job?.state === "running";
@@ -350,17 +394,17 @@ function Care({ short }: { short?: boolean }) {
   const steps = preview && (
     <tbody id="items">
       {PARTS.map((part, i) => (
-        <Step key={part} short={short} part={part} index={i} preview={preview} job={running ? job : null} jobs={detail?.writers ?? []} starting={starting || !!detail?.taken} />
+        <Step key={part} part={part} index={i} preview={preview} job={running ? job : null} jobs={detail?.writers ?? []} starting={starting || !!detail?.taken} />
       ))}
     </tbody>
   );
   return (
-    <section className={short ? "card care short" : "care"} aria-labelledby="careTitle">
+    <section className="care" aria-labelledby="careTitle">
       <div className="cardHead">
         <h2 id="careTitle">{t("tablesCare")}</h2>
         {preview && !preview.refused && !result && <span className="quiet" id="summary">{summary(preview)}</span>}
         <span className="sp" />
-        {detail && !detail.missing && !result && !running && !detail.taken && preview && !preview.refused && (
+        {detail && !detail.missing && !result && !running && !detail.taken && preview && !preview.refused && can("care_start") && (
           <button type="button" id="allAtOnce" className="bt p" disabled={starting || !all.length} onClick={() => page.act([...PARTS])}>
             {t("careAllAtOnce")}
           </button>
@@ -383,21 +427,15 @@ function Care({ short }: { short?: boolean }) {
           {preview?.refused ? (
             <p className="inside" id="refused">{say(preview.refused)}</p>
           ) : preview ? (
-            <div className={short ? "" : "wrap card"}>
+            <div className="wrap card">
               <table className="steps">
-                {short ? (
-                  <colgroup><col className="cState" /><col /><col className="cOpen" /></colgroup>
-                ) : (
-                  <>
-                    <colgroup><col className="cState" /><col className="cAction" /><col className="cPreview" /><col /><col className="cOpen" /></colgroup>
-                    <thead>
-                      <tr>
-                        <th>{t("careStepCol")}</th><th>{t("careActionCol")}</th><th>{t("carePreviewCol")}</th>
-                        <th>{t("careCaution")}</th><th />
-                      </tr>
-                    </thead>
-                  </>
-                )}
+                <colgroup><col className="cState" /><col className="cAction" /><col className="cPreview" /><col /><col className="cOpen" /></colgroup>
+                <thead>
+                  <tr>
+                    <th>{t("careStepCol")}</th><th>{t("careActionCol")}</th><th>{t("carePreviewCol")}</th>
+                    <th>{t("careCaution")}</th><th />
+                  </tr>
+                </thead>
                 {steps}
               </table>
             </div>
@@ -406,7 +444,7 @@ function Care({ short }: { short?: boolean }) {
           )}
         </>
       )}
-      {!short && detail && !detail.missing && !running && <Past detail={detail} />}
+      {detail && !detail.missing && !running && <Past detail={detail} />}
     </section>
   );
 }
@@ -414,30 +452,27 @@ function Care({ short }: { short?: boolean }) {
 function Table() {
   const { view, detail } = page.store.use();
   const gone = view?.missing || detail?.missing;
+  // The trace of a column reads the job which loads the table.
+  const tab = page.tab === "trace" && !can("table_lineage") ? "data" : page.tab;
   return (
     <>
       <Header />
       <Failure />
+      <Back />
       {gone ? (
         <p>{t("careGone")}</p>
-      ) : page.tab === "care" ? (
+      ) : tab === "care" ? (
         <Care />
-      ) : page.tab === "data" ? (
-        <Data />
-      ) : page.tab === "snapshots" ? (
+      ) : tab === "snapshots" ? (
         <Snapshots />
-      ) : page.tab === "trace" ? (
+      ) : tab === "trace" ? (
         <Trace />
-      ) : page.tab === "checks" ? (
+      ) : tab === "checks" ? (
         <Checks />
       ) : (
         <div className="overview">
+          <Data />
           <Flow />
-          <div className="pairCards">
-            <Snapshots short />
-            <Care short />
-          </div>
-          <Data short />
         </div>
       )}
     </>
@@ -445,11 +480,12 @@ function Table() {
 }
 
 export function Page() {
+  useMe();
   return (
-    <div className="tablesLayout">
+    <div className={"tablesLayout" + (page.table === null ? " list" : "")}>
       <RunDateDialog />
       <RangeDialog />
-      <Tree />
+      {page.table !== null && <Tree />}
       <div className="pane">{page.table === null ? <Tables /> : <Table />}</div>
     </div>
   );

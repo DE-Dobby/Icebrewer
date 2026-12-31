@@ -2,11 +2,16 @@
 // result in the drawer under the canvas (.resPane). Both stand inside #ins,
 // which has no box of its own (styles/work.css places the two).
 import { strayName } from "../core/store";
+import { has } from "../core/can";
+import { fetchPreview } from "./preview";
+import { ReadStep } from "./ReadStep";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../core/i18n";
 import { edit, remove, setTab, stepId, use } from "../core/store";
 import { FailNote, ErrorLine, PreviousError, Result, SampleSlot } from "./Result";
-import { finishInsert } from "../core/insert";
+import { finishStep } from "./frame";
+import { Aside } from "./Aside";
+import { hasRows, ReadButton, rowsReady, StepRows } from "./StepRows";
 import { phaseLabel } from "../core/outcome";
 import { reach } from "../core/graph";
 import { LinePanel } from "./LinePanel";
@@ -14,6 +19,7 @@ import { ColumnsBelow } from "../dialogs/assist/ColumnsBelow";
 import { Pieces } from "../search";
 import { SourceOptions } from "./SourceOptions";
 import { PlaceStep } from "../ui/PlaceStep";
+import { TakenTables } from "../steps/collect/Taken";
 import { stepDefs, searchTab } from "./registry";
 import { open as openPreview } from "../flow/state";
 import { useEditor } from "./useEditor";
@@ -46,6 +52,7 @@ export function Inspector() {
   // The step, with nothing to show, whose drawer was asked for all the same.
   const [asked, setAsked] = useState(0);
   const step = s.sel, n = step === null ? undefined : s.N[step];
+  const edits = has("jobs.edit");
   if (s.es !== null && s.E[s.es]) return <div className="setPane"><EditorPart><LinePanel index={s.es} /></EditorPart></div>;
   // Nothing is said of the steps before the job has been read.
   if (step === null || !n)
@@ -53,10 +60,11 @@ export function Inspector() {
       <div className="resPane shut">
         <div className="resHead">
           <b>{t("result")}</b>
-          <p className="mu">{s.baseline || s.unopened ? t("help") : ""}</p>
+          <p className="mu">{edits && (s.baseline || s.unopened) ? t("help") : ""}</p>
         </div>
       </div>
     );
+  if (!edits) return <EditorPart><ReadStep step={step} /></EditorPart>;
   const Search = searchTab.Panel;
   const searchable = !!Search && n.t === "load" && Object.keys(s.N).some((k) => s.N[k].t === "embed" && reach(s.E, k, step));
   const id = stepId(n), Panel = stepDefs[n.t]?.Panel;
@@ -65,7 +73,8 @@ export function Inspector() {
   const pieces = n.t === "split" ? <EditorPart key={"pieces " + id}><Pieces step={step} n={n} /></EditorPart> : null;
   // With nothing to show yet, the drawer waits shut until it is asked for.
   // A source which reads only changed rows offers to read them there.
-  const bare = s.tab === "main" && !(n.record || n.sn?.length || n.v || n.error || pieces || (n.t === "db" && n.incremental));
+  const sample = hasRows(n.t) && rowsReady(step);
+  const bare = s.tab === "main" && !sample && !(n.record || n.sn?.length || n.v || n.error || pieces || (n.t === "db" && n.incremental));
   const open = !shut && (!bare || asked === id);
   const show = (tab: "main" | "search") => {
     setShut(false);
@@ -104,12 +113,14 @@ export function Inspector() {
         <div key={"cfg " + id} style={{ display: "contents" }} onPointerDownCapture={use} onFocusCapture={use}>
           {parents.length > 0 && <p className="mu" id="stepInputs">{t("stepInputs", { names: parents.join(", ") })}</p>}
           {strayName(step) ? <p className="error" id="sqlName" role="alert">{strayName(step)}</p> : null}
+          <EditorPart><Aside step={step} /></EditorPart>
           <EditorPart><PlaceStep step={step} /></EditorPart>
+          <EditorPart><TakenTables step={step} /></EditorPart>
           {Panel ? <EditorPart><Panel step={step} n={n} /></EditorPart> : null}
           <EditorPart><SourceOptions step={step} n={n} /></EditorPart>
           {["agg", "dd", "chk"].includes(n.t) ? <EditorPart><ColumnsBelow step={step} n={n} /></EditorPart> : null}
           {n.insert ? (
-            <button id="applyInsertion" className="bt p" onClick={() => finishInsert(step)}>{t("beforeStep").replace("{name}", () => s.N[n.insert!.b]?.n || n.insert!.b)}</button>
+            <button id="applyInsertion" className="bt p" onClick={() => void finishStep()}>{t("beforeStep").replace("{name}", () => s.N[n.insert!.b]?.n || n.insert!.b)}</button>
           ) : null}
         </div>
       </div>
@@ -121,7 +132,7 @@ export function Inspector() {
           }}>
             {open ? "⌄" : "⌃"}
           </button>
-          <b className="resName">{n.n}</b>
+          <b className="resName" title={n.n}>{n.n}</b>
           <div className="tabs" role="tablist">
             <button role="tab" data-b="main" aria-selected={s.tab === "main"} onClick={() => show("main")}>
               {t(n.t === "load" ? "snapshot" : "result")}
@@ -129,14 +140,15 @@ export function Inspector() {
             {searchable ? <button role="tab" data-b="search" aria-selected={s.tab === "search"} onClick={() => show("search")}>{t("trySearch")}</button> : null}
           </div>
           <span className="sp"></span>
+          {s.tab === "main" && hasRows(n.t) ? <EditorPart><ReadButton step={step} open={() => show("main")} /></EditorPart> : null}
           {s.tab !== "search" ? <EditorPart><SampleSlot step={step} n={n} /></EditorPart> : null}
-          <button className="tx" id="previewStep" disabled={s.busy || !!s.rawConflict} onClick={() => openPreview(step)}>{t("preview")}</button>
+          <button className="tx" id="previewStep" disabled={s.busy || !!s.rawConflict} onPointerEnter={fetchPreview} onFocus={fetchPreview} onClick={() => openPreview(step)}>{t("preview")}</button>
         </div>
         <div className="resBody" hidden={!open}>
           {/* What was found goes with the table it was found in, and with a newer run, which builds the index anew. */}
           {s.tab === "search" && searchable
             ? <div key={JSON.stringify(["search", id, n.c[0][1], s.runs[0]?.run_id, s.runs[0]?.started, s.runs[0]?.status])} style={{ display: "contents" }}><EditorPart><Search step={step} n={n} /></EditorPart></div>
-            : <div key={"main " + id} style={{ display: "contents" }}><EditorPart><Result step={step} n={n} pieces={pieces} /></EditorPart></div>}
+            : <div key={"main " + id} style={{ display: "contents" }}>{hasRows(n.t) ? <EditorPart><StepRows step={step} type={n.t} /></EditorPart> : null}<EditorPart><Result step={step} n={n} pieces={pieces} sampled={sample} /></EditorPart></div>}
         </div>
       </div>
     </>

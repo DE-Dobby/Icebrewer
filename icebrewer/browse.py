@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 
+from . import own_files
 from .formats import extensions
 from .project_files import composed, literal, readable
 from .state import nfc
@@ -76,6 +77,8 @@ def listing(root, folder="", path="", query=""):
                     if not directory and not (
                         entry.is_file() and readable(entry.name)
                     ):
+                        continue
+                    if not directory and own_files.own(os.path.join(target, entry.name)):
                         continue
                 except OSError:
                     continue

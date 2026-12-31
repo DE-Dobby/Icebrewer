@@ -93,19 +93,21 @@ def test_python_step_from_the_step_bar(tmp_path, browser, monkeypatch):  # noqa:
     with editor(tmp_path, browser, "en") as page:
         page.locator(".n[data-k=orders]").click()
         page.click('#lbs [data-kind="py"]')
-        assert page.input_value('input[data-c="0"]') == "code/python.py"
+        # The server names it after the job, also one which was opened as a file.
+        named = 'input[data-c="0"]'
+        until(page, lambda: page.input_value(named) == "code/orders_python.py")
         area = page.locator('[data-f="pyStep:code"]')
         area.wait_for()
         until(page, lambda: area.input_value().startswith("def run("))
-        assert not (tmp_path / "code/python.py").exists()
+        assert not (tmp_path / "code/orders_python.py").exists()
         # One save: the job does not come to name a file which was not written.
         page.click("#applyInsertion")
         # Saving runs nothing, so it needs no switch: the panel says it is off.
         assert page.locator(".pyOff").count()
         page.locator("#save:not([disabled])").click()
-        made = tmp_path / "code/python.py"
+        made = tmp_path / "code/orders_python.py"
         until(page, lambda: made.exists())
-        until(page, lambda: "code/python.py" in (tmp_path / "orders.yaml").read_text())
+        until(page, lambda: "code/orders_python.py" in (tmp_path / "orders.yaml").read_text())
         assert made.read_text(encoding="utf-8") == area.input_value()
 
 
@@ -311,7 +313,7 @@ def test_the_error_of_a_run_and_what_it_did_with_the_tables(
         # The run can be resumed here, with the code written first.
         fixed = 'def run(orders):\n    return orders.select(["id"])\n'
         page.fill('[data-f="pyStep:code"]', fixed)
-        page.click("#goResume")
+        page.locator("#resumeRun:visible, #goResume:visible").first.click()
         page.locator(".sqlBig").wait_for(state="detached")
         until(page, lambda: page.locator("#go:not([disabled])").is_visible())
         assert (tmp_path / "code/kinds.py").read_text() == fixed
@@ -472,7 +474,7 @@ def test_a_failed_sql_step_is_resumed_from_the_wide_screen(
         page.click('[data-f="sqlStep:size"]')
         assert page.locator(".codeCard.now.bad").count() == 1
         page.fill('textarea[data-c="0"]', "select id from orders")
-        page.click("#goResume")
+        page.locator("#resumeRun:visible, #goResume:visible").first.click()
         page.locator(".sqlBig").wait_for(state="detached")
         until(page, lambda: page.locator("#go:not([disabled])").is_visible())
         assert page.locator("#outcome").is_hidden(), page.inner_text("body")
@@ -745,7 +747,7 @@ def test_both_resume_buttons_write_the_typed_code_and_resume(
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
-def test_a_file_changed_outside_is_allowed_with_one_button(
+def test_a_refused_try_offers_to_go_on_or_only_to_allow(
     tmp_path, browser, lang, monkeypatch  # noqa: F811
 ):
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
@@ -757,7 +759,8 @@ def test_a_file_changed_outside_is_allowed_with_one_button(
         (tmp_path / "code/kinds.py").write_text(CODE + "# outside\n", encoding="utf-8")
         page.click('[data-f="pyStep:run"]')
         page.locator('[data-f="pyStep:allow"]').wait_for()
-        assert page.get_by_role("button", name=t["pyAllow"]).count() == 1
+        assert page.get_by_role("button", name=t["pyAllowRun"]).count() == 1
+        assert page.get_by_role("button", name=t["pyAllowOnly"]).count() == 1
 
 
 def test_a_table_taken_away_before_the_code_is_read(

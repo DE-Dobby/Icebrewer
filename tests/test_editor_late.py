@@ -355,7 +355,7 @@ def test_pieces_are_read_again_after_another_window(tmp_path, browser):  # noqa:
         # A document is added while another window has the person.
         (tmp_path / "docs" / "b.txt").write_text("Bravo two.\n")
         page.evaluate("dispatchEvent(new Event('focus'))")
-        pieces.nth(1).wait_for(timeout=10000)
+        pieces.nth(1).wait_for(timeout=60_000)
 
 
 def test_a_late_past_run_leaves_the_list_alone(tmp_path, browser):  # noqa: F811
@@ -403,7 +403,7 @@ def test_a_load_reads_its_columns_again_after_a_run(tmp_path, browser):  # noqa:
         # This run fails at the table, and the page then offers Restart in place of Run.
         page.locator("#go:enabled").wait_for(state="attached")
         page.locator("#cv .n.sv").click()
-        page.locator("#tsStatus .tsWarn").first.wait_for(timeout=10000)
+        page.locator("#tsStatus .tsWarn").first.wait_for(timeout=60_000)
 
 
 def test_focus_save_and_preview_do_not_read_what_arrives(tmp_path, browser):  # noqa: F811
@@ -460,7 +460,7 @@ def test_focus_does_not_read_the_pieces_of_a_large_source(tmp_path, browser):  #
 
         page.on("request", note)
         page.evaluate("dispatchEvent(new Event('focus'))")
-        look.wait_for(timeout=10000)
+        look.wait_for(timeout=60_000)
         assert asked and not any(asked)
 
 
@@ -475,7 +475,7 @@ def test_the_wide_sample_names_the_types_of_the_chosen_step(tmp_path, browser): 
             open_step(page, key, "main")
             page.click("#expandSample")
             small = page.locator("#wideRows th small")
-            small.filter(has_text="Big integer").first.wait_for(timeout=10000)
+            small.filter(has_text="Big integer").first.wait_for(timeout=60_000)
             found = small.all_inner_texts()
             page.click("#closeDrawer")
             return found
@@ -542,7 +542,7 @@ def test_a_composition_does_not_change_the_text_of_a_file(tmp_path, browser):  #
         page.wait_for_function(
             "text => document.querySelector('.ptText').textContent.trim() === text",
             arg=text,
-            timeout=10000,
+            timeout=60_000,
         )
         assert area.evaluate("e => e === document.activeElement")
 
@@ -996,8 +996,11 @@ def test_a_late_kept_list_does_not_replace_a_newer_one(tmp_path, browser, lang):
         assert shown.is_visible()
 
 
+@pytest.mark.parametrize("switch", ["off", "on"])
 @pytest.mark.parametrize("lang", ["en", "ko"])
-def test_a_late_answering_model_is_not_the_one_shown(tmp_path, browser, lang):  # noqa: F811
+def test_a_late_answering_model_is_not_the_one_shown(tmp_path, browser, lang, switch, monkeypatch):  # noqa: F811
+    if switch == "on":
+        monkeypatch.setenv("ICEBREWER_AI", "on")
     (tmp_path / "orders.yaml").write_text(JOB, encoding="utf-8")
 
     def ai(model):
@@ -1009,10 +1012,18 @@ def test_a_late_answering_model_is_not_the_one_shown(tmp_path, browser, lang):  
         page.route("**/search", lambda r: r.fulfill(json={"hits": [hit], "words": []}))
         page.route("**/ai", lambda r: r.fulfill(json=ai("new-model")))
         page.route("**/connections", lambda r: r.fulfill(json={"items": []}))
+        if switch == "on":
+            # The talk of the AI asks too, once: after it, the next read is the tab's.
+            page.locator("#railAi").click()
+            page.locator("#aiTalk .aiSetUp, #aiText").first.wait_for()
+            page.locator("#railAi").click()
         held = Held(page, "**/ai")
         open_search(page)
         held.wait()
-        # The choice reads again, and opens.
+        # The list of kept questions is there first: its answer would draw the
+        # tab again and so hide a choice which does not.
+        page.locator("#keptList").wait_for(state="attached")
+        # The tab knows of no AI yet: the choice reads again, and opens.
         page.click('[data-mode="answer"]')
         page.locator("dialog[open]").wait_for()
         page.keyboard.press("Escape")

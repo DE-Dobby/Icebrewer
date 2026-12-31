@@ -56,6 +56,12 @@ def ref(step, name):
     return Flow(frozenset([(step, name)]))
 
 
+# What a column of a query holds, for whether its sum means something: nothing
+# to add, a fixed value, or (how, {(table, column)}): numbers of single rows
+# ("row"), a price of each times a count ("product"), sums and counts ("sum").
+NO, CONST = "no", "const"
+
+
 class Part:
     """One engine. ``sql`` may hold ``$run_date``, the only parameter, which is a
     date. A ``schemas`` argument maps each input name to its Arrow schema.
@@ -92,9 +98,21 @@ class Part:
         unknown = Flow(unknown=frozenset([sql]))
         return schema, dict.fromkeys(schema.names, unknown), unknown
 
+    def adds_up(self, schemas, column, expression, query):
+        """What the column ``column`` of a query holds: NO, CONST or (how, refs).
+        The query is ``query``, or selects ``expression`` from ``t``. This answer
+        adds nothing up."""
+        return NO
+
     def summarizes(self, sql, schemas):
         """Whether a value of the query needs all rows, as a sum or DISTINCT does.
         Raises where it cannot tell, and the editor then reads the SQL itself."""
+        raise NotImplementedError
+
+    def crossed(self, sql, schemas, counts, large):
+        """The rows of the largest join with no condition in a query: the product
+        of the ``counts`` of its inputs which hold ``large`` rows or more.
+        """
         raise NotImplementedError
 
     def functions(self):

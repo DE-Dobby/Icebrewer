@@ -6,7 +6,9 @@ import re
 import socket
 import ssl
 from contextlib import closing, contextmanager, suppress
+from contextvars import ContextVar
 from datetime import datetime
+from difflib import get_close_matches
 from urllib.parse import unquote, urlsplit
 
 import pyarrow as pa
@@ -15,6 +17,14 @@ from . import memory, run_date
 
 PREFIX = "ICEBREWER_CONNECTION_"
 NAME = r"[a-zA-Z_][a-zA-Z_0-9]*"
+# What no part of a table or column name may hold: marks which mean something in
+# SQL. Letters of any language, spaces, - and $ are quoted and read.
+_MARKS = frozenset("!\"#%&'()*+,./:;<=>?@[\\]^`{|}~")
+_DATABASES = ("postgresql", "postgres", "mysql", "mariadb")
+SCHEMES = (
+    "This database address is not supported. Start it with postgresql://, "
+    "postgres:// or mysql://"
+)
 # A SELECT or WITH, which comments may come before.
 SELECTS = re.compile(r"(?is)(?:\s|--[^\n]*\n|/\*(?:[^*]|\*(?!/))*\*/)*(select|with)\b")
 DEFAULT_LIMIT = 100_000
@@ -24,6 +34,17 @@ TIMEOUT = 30  # seconds to wait for each answer of a server
 # Sockets of the reads under way, and how often stop() has shut them.
 _sockets = set()
 _stops = 0
+# Where a caller also keeps the sockets of its own reads, to end only those.
+_own = ContextVar("database_sockets", default=None)
+
+
+@contextmanager
+def sockets(found):
+    token = _own.set(found)
+    try:
+        yield
+    finally:
+        _own.reset(token)
 
 
 class SourceError(ValueError):
@@ -130,7 +151,7 @@ def failure(alias, reason, table=None):
 def localized_failure(message, lang="en"):
     match = re.fullmatch(rf"Database read failed \(({NAME})\)\. (.+)", message)
     if match:
-        pattern = re.escape(TABLE[0]).replace(r"\{table\}", r"([\w.]+)")
+        pattern = re.escape(TABLE[0]).replace(r"\{table\}", r"(.+?)")
         if table := re.fullmatch(pattern, match[2]):
             if lang != "ko":
                 return message
@@ -146,7 +167,45 @@ def localized_failure(message, lang="en"):
     return None
 
 
+def name_part(part):
+    """Whether this is the name of a schema, table or column which can be read."""
+    return (
+        bool(part)
+        and part == part.strip()
+        and part.isprintable()
+        and not _MARKS & set(part)
+    )
+
+
+def table_name(text):
+    parts = text.split(".") if isinstance(text, str) else []
+    return len(parts) in (1, 2) and all(map(name_part, parts))
+
+
+def scheme(name):
+    """``postgres``, ``mysql`` or ``api`` for what an environment variable
+    holds. A key or an address of a service is for the code, not a database."""
+    text = os.environ.get(PREFIX + name.upper(), "").strip()
+    start, found, _ = text.partition("://")
+    start = start.lower() if found else text.partition(":")[0].lower()
+    if start.startswith(("mysql", "mariadb")):
+        return "mysql"
+    # An address of a database which is not supported, or whose start is
+    # mistyped, stays a database: a test says which starts are.
+    meant = found and (
+        start.startswith(("jdbc", "sqlite", "mssql", "sqlserver", "oracle"))
+        or get_close_matches(start.partition("+")[0], _DATABASES, cutoff=0.75)
+    )
+    return "postgres" if meant or start.startswith("postgres") else "api"
+
+
 def connections():
+    """The names of the databases which the environment holds."""
+    return [name for name in variables() if scheme(name) != "api"]
+
+
+def variables():
+    """Every connection name which the environment holds."""
     return sorted(
         k[len(PREFIX) :].lower()
         for k in os.environ
@@ -162,10 +221,7 @@ def validate(step):
         raise SourceError("Expected a connection name")
     if ("table" in step) == ("query" in step):
         raise SourceError("Choose one table or SELECT query")
-    if "table" in step and not (
-        isinstance(step["table"], str)
-        and re.fullmatch(rf"{NAME}(?:\.{NAME})?", step["table"])
-    ):
+    if "table" in step and not table_name(step["table"]):
         raise SourceError("Expected table or schema.table")
     if "query" in step:
         q = step["query"]
@@ -181,7 +237,7 @@ def validate(step):
         column = step["date_column"]
         if "query" in step:
             raise SourceError("date_column needs a table. In a query, use $run_date")
-        if not isinstance(column, str) or not re.fullmatch(NAME, column):
+        if not isinstance(column, str) or not name_part(column):
             raise SourceError("Expected a column name for date_column")
     limit = step.get("row_limit", DEFAULT_LIMIT)
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
@@ -499,6 +555,8 @@ def stoppable(db, name, started):
     sock = getattr(db, name, None)
     if sock:
         _sockets.add(sock)
+        if (own := _own.get()) is not None:
+            own.add(sock)
     try:
         if _stops != started:  # stopped while this read was connecting
             raise InterruptedError("Interrupted")
@@ -778,9 +836,10 @@ def connection_url(value):
         port = url.port
     except ValueError:
         raise SourceError("Expected a PostgreSQL or MySQL connection URL") from None
+    if url.scheme not in ("postgresql", "postgres", "mysql"):
+        raise SourceError(SCHEMES)
     if (
-        url.scheme not in ("postgresql", "postgres", "mysql")
-        or not url.hostname
+        not url.hostname
         or not url.username
         or not url.path.strip("/")
         or url.fragment

@@ -34,8 +34,15 @@ export function Trace() {
   const chosen = columns ? firstColumn(column, columns) : "";
   const info = columns?.[chosen];
   const nodes = leading(writer.flow, view.table).map(s => ({ ...s, off: !!info && !info.path.includes(s.key) }));
+  const version = view.version;
+  const said = !version ? ""
+    : !version.known ? t("tablesTraceUnknown")
+    : version.registered && version.loaded
+      ? t("tablesTraceVersions").replace("{registered}", String(version.registered)).replace("{loaded}", String(version.loaded))
+      : t("tablesTraceOlder");
   return (
     <>
+      {said && <p className="warn versions" id="versions" role="status">{said}</p>}
       <section className="card trace" id="lineage">
         {found.error ? (
           <p className="inside" role="alert">

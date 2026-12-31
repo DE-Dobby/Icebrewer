@@ -72,6 +72,7 @@ select:not([multiple], [size]) {
 .chip.ver { padding: 0 6px; color: var(--mu); font-size: 12px; }
 .ident + .chip.ver { margin-left: 6px; }
 .chip.r { background: var(--reds); color: var(--red); }
+.chip.w { background: #faf0d2; color: #8a6100; }
 
 /* ---- dialogs ---- */
 :where(dialog) { border: 0; border-radius: 14px; padding: 1em; color: var(--tx); box-shadow: 0 18px 50px #4a2a1433; }
@@ -91,19 +92,20 @@ body:has(> #rail) { padding-left: var(--rail); }
 #rail a:hover, .railButton:hover:not(:disabled) { background: var(--bg); color: var(--tx); }
 #rail [aria-current=page] { background: var(--o1); color: var(--od); }
 #rail .home { min-height: 44px; margin-bottom: 8px; }
+#rail a[hidden] { display: none; }
 #rail svg, .railButton svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 /* The editor's own buttons which stand on the rail. */
 .railButton { position: fixed; left: 3px; z-index: 26; }
 /* The editor's own button, #railLogs, stands where the other pages link to the run history. */
 body:has(> #root) #rail .runs { visibility: hidden; }
-body:has(> #root) #rail .gear { display: none; }
 #railLogs { top: 178px; }
-#rail .gear { margin-top: auto; }
 .app #gear.railButton, #rail #gear.railButton { bottom: 12px; }
 @media (max-width: 900px) {
   body:has(> #rail) { padding-left: 0; }
   #rail { position: static; width: auto; flex-direction: row; justify-content: flex-start; padding: 4px 8px; border-right: 0; border-bottom: 1px solid var(--ln); overflow: auto; }
   #rail .home { margin: 0; }
   #rail a { flex-direction: row; min-height: 40px; width: auto; padding: 4px 10px; }
+  /* The editor's history button is of the bar here, so no place is kept for it. */
+  body:has(> #root) #rail .runs { display: none; }
   .railButton, .app #gear.railButton, #rail #gear.railButton { position: static; flex-direction: row; min-height: 34px; width: auto; min-width: 40px; }
 }

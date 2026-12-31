@@ -17,6 +17,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 
 from . import (
+    access,
     calculation,
     catalog_browse,
     combine,
@@ -32,6 +33,7 @@ from . import (
     pipeline,
     preview,
     run_date,
+    run_numbers,
     snapshots,
     source_schema,
     step_action,
@@ -71,7 +73,9 @@ def tab_of(root, name, make=False):
         for key, tab in list(_tabs.items()):
             if now - tab.used > IDLE and not tab.running:
                 del _tabs[key]
-        key = (str(root), str(name))
+        # A tab is its person's: another's of the same name is another tab.
+        person = access.person()
+        key = (str(root), person and person.id, str(name))
         if make:
             _tabs.setdefault(key, Tab())
         if tab := _tabs.get(key):
@@ -130,10 +134,22 @@ def compiles(steps):
         return False
 
 
-def alone(k, step):
+def alone(k, step, steps):
     """One step with files in place of its inputs."""
-    stub = dict(type="file", path="rows.csv")
-    found = {**{d: stub for d in step.get("inputs", [])}, k: step}
+
+    def stub(d):
+        # A collect step gives names which no file step may have.
+        if d in steps and steps[d]["type"] == "collect":
+            return steps[d]
+        if step.get("mode") == "replace_from":
+            # Which only a collect step may stand above.
+            return dict(
+                type="collect", collect=d, output=None, tables=[], code="rows.py",
+                connections=[], settings={}, inputs=[],
+            )
+        return dict(type="file", path="rows.csv")
+
+    found = {**{d: stub(d) for d in step.get("inputs", [])}, k: step}
     if step["type"] == "check":  # Which is only a part of a table.
         found["to"] = dict(type="load", inputs=[k], table="a.b", mode="overwrite")
     return found
@@ -147,7 +163,7 @@ def unfinished(steps):
         k
         for k, s in steps.items()
         if any(d not in steps for d in s.get("inputs", []))
-        or not compiles(alone(k, s))
+        or not compiles(alone(k, s, steps))
     }
 
 
@@ -368,6 +384,10 @@ class Work:
             result["taken"] = len(table)
             if not self.values.get(k, True):
                 result["columns_only"] = True
+        if "collect" in record:
+            result.update(collect=record["collect"], account=record.get("account", {}))
+            if output := record.get("output"):
+                result["output"] = output
         if k in self.cut and k in self.sizes:
             result["bytes"] = self.sizes[k]
         if k in self.partner:
@@ -427,7 +447,11 @@ class Work:
 
     def show(self, k, name, table, total, **more):
         rows = cells(table.slice(0, SHOWN))
-        self.put(k, name, columns_of(table), rows, total, **more)
+        columns = columns_of(table)
+        if name != "changes":
+            for column, said in zip(columns, facts(table)):
+                column["facts"] = said
+        self.put(k, name, columns, rows, total, **more)
 
     def put(self, k, name, columns, rows, total, whole=True, **more):
         self.room -= sum(len(v) for row in rows for v in row if v is not None)
@@ -518,6 +542,42 @@ def cells(table):
             ]
             table = table.set_column(i, field.name, pa.array(texts, pa.string()))
     return step_action.cells(table, TEXT)
+
+
+def facts(table):
+    """Of each column: how many values are empty, and the range of numbers and
+    times or else the value which stands most often."""
+    found = []
+    for column, field in zip(table.columns, table.schema):
+        said, kind = dict(empty=column.null_count), field.type
+        found.append(said)
+        if pa.types.is_dictionary(kind):
+            kind, column = kind.value_type, column.cast(kind.value_type)
+        try:
+            if (
+                pa.types.is_integer(kind)
+                or pa.types.is_floating(kind)
+                or pa.types.is_decimal(kind)
+                or pa.types.is_temporal(kind)
+            ):
+                ends = pc.min_max(column)
+                if ends["min"].is_valid:
+                    pair = pa.concat_arrays(
+                        [pa.array([ends[n].as_py()], kind) for n in ("min", "max")]
+                    )
+                    said["range"] = [r[0] for r in cells(pa.table({"v": pair}))]
+            elif pa.types.is_string(kind) or pa.types.is_large_string(kind) or pa.types.is_boolean(kind):
+                counts = pc.value_counts(column.drop_null())
+                if len(counts):
+                    times = counts.field("counts")
+                    at = pc.index(times, pc.max(times)).as_py()
+                    value = counts.field("values").slice(at, 1)
+                    if times[at].as_py() > 1:
+                        said["top"] = [cells(pa.table({"v": value}))[0][0], times[at].as_py()]
+                    said["distinct"] = len(counts)
+        except (pa.ArrowException, ValueError, OverflowError):
+            pass  # A kind with no order or no count says only what is empty.
+    return found
 
 
 def columns_of(table):
@@ -618,6 +678,8 @@ def calculate(root, base, body, running, observed):
         if k in cut and s.get("only_new"):
             steps[k] = {n: v for n, v in s.items() if n != "only_new"}
     scope = "head" if cut else "all"
+    # Before anything is read: a file which changes meanwhile is another one.
+    read_from = run_numbers.stamp(steps, base)
     work = Work(steps, cut, sizes, scope, running)
     work.only_new = only_new
     running["work"] = work
@@ -631,7 +693,7 @@ def calculate(root, base, body, running, observed):
         if s["type"] != "load" or k in wanted:
             continue
         s = dict(s, inputs=steps[check]["inputs"] if (check := gate(steps, k)) else s.get("inputs", []))
-        if wanted.issuperset(s["inputs"]) and compiles(alone(k, s)):
+        if wanted.issuperset(s["inputs"]) and compiles(alone(k, s, steps)):
             able[k] = s
     needed = step_input.with_loads(able, wanted)
     chosen = {k: s for k, s in able.items() if k in needed}
@@ -707,7 +769,7 @@ def calculate(root, base, body, running, observed):
     for k in results:
         if found := work.listed(k):
             results[k]["views"] = found
-    answer = dict(scope=scope, results=results)
+    answer = dict(scope=scope, results=results, stamp=read_from)
     if left := [e for e in report["errors"] if e not in said]:
         answer["errors"] = left
     if any(results[k]["state"] != "ok" for k in loads):
@@ -806,6 +868,15 @@ def request(root, base, body, observed=None):
                     return work()
                 return catalog_browse.guarded(root, submitted, work)
 
+        if asked := body.get("check"):
+            # While a run has the memory, no rows are counted.
+            with (
+                memory.until(stop),
+                connections.project(root),
+                memory.monitor(root, job=True),
+            ):
+                found = run_numbers.counts(root, base, asked, not memory.busy())
+            return dict(seq=seq, numbers=found)
         if memory.busy() and read != "all" and light(root, base, submitted, read):
             return guarded()
         with memory.yielding():

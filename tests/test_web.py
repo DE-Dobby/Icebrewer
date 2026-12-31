@@ -110,16 +110,20 @@ def test_the_built_files_are_packaged():
         kept = (ROOT / ".dockerignore").read_text().splitlines()
         assert "!icebrewer/web/*" in kept
         # The image is built from the files named there, so none may be missing.
-        for path in (ROOT / "icebrewer").glob("*.*"):
-            assert f"!icebrewer/{path.name}" in kept
+        found = (ROOT / "icebrewer").glob("*.*")
+        missing = [p.name for p in found if f"!icebrewer/{p.name}" not in kept]
+        assert not missing, "Not in .dockerignore: " + ", ".join(sorted(missing))
 
 
 # Bytes of a page as served, raw and gzipped; fonts and pictures are not in it.
 # The editor's limit is the plan's for the stages with old and new code in it.
 LIMITS = {
-    "/jobs": (300_000, 95_000),
+    # The list of 0.5.0 says more in each row; before it, 266 bytes were left.
+    "/jobs": (310_000, 98_000),
     "/connections": (300_000, 95_000),
-    "/?file=orders.yaml": (1_000_000, None),
+    # 0.5.0 adds the question before a run, the rows of a step and the AI talk's
+    # place to it: 1,011,198 bytes in Korean when all its parts were joined.
+    "/?file=orders.yaml": (1_030_000, None),
 }
 
 

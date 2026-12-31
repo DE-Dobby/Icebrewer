@@ -226,10 +226,12 @@ def test_reads_no_contents_and_scans_only_that_folder(tmp_path, monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("A listing opened a file")
 
-    monkeypatch.setattr(browse.os, "scandir", watched)
-    monkeypatch.setattr(builtins, "open", forbidden)
-    monkeypatch.setattr(Path, "open", forbidden)
-    assert names(browse.listing(tmp_path)) == ["sub", "a.csv"]
+    # Undone here: a fixture of every test writes a file when it ends.
+    with monkeypatch.context() as patch:
+        patch.setattr(browse.os, "scandir", watched)
+        patch.setattr(builtins, "open", forbidden)
+        patch.setattr(Path, "open", forbidden)
+        assert names(browse.listing(tmp_path)) == ["sub", "a.csv"]
     assert scanned == [tmp_path.resolve()]
 
 

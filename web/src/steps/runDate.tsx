@@ -12,7 +12,6 @@ import type { Step } from "../core/types";
 import { ensureRunDate } from "../editor/RunDate";
 import { useEditor } from "../editor/useEditor";
 import { ColumnButton, ColumnList } from "../ui/ColumnPicker";
-import "../styles/step-fields.css";
 
 const Hint = ({ text, strong }: { text: string; strong: string }) => <p className="rdHint">{text} <b>{strong}</b></p>;
 

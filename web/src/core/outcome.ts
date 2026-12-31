@@ -1,5 +1,7 @@
 // How a run ended: the words for it, whether it can be resumed, and what a
 // reply of the server puts on the cards. A port of parts of studio.html and index.html.
+import { foldSteps } from "./fold.ts";
+import { cardOf, nodesOf } from "./model.ts";
 import { codeFiles } from "./code-files.ts";
 import { t } from "./i18n.ts";
 import { incomplete } from "./checks.ts";
@@ -15,16 +17,24 @@ export function statusText(status: string): string {
   const text: Record<string, () => string> = {
     success: () => t("success"), done: () => t("success"), partial: () => t("partialRun"), blocked: () => t("blockedStep"),
     failed: () => t("failed"), running: () => t("running"), interrupted: () => t("interrupted"), skipped: () => t("skipped"),
-    stopped: () => t("runStopped"),
+    stopped: () => t("runStopped"), held: () => t("held"),
     waiting: () => t("waiting"), not_run: () => t("not_run"), no_new_files: () => t("noNewFiles"), unchanged: () => t("sameRows"), already_loaded: () => t("already_loaded"),
   };
   return text[status]?.() ?? "";
 }
 /** A run which somebody stopped did not fail, whatever it is kept as. */
 export const runText = (run: any) => (run.stopped ? t("runStopped") : statusText(run.status));
-/** What is said of it: the tables which it had loaded before. */
-export const stoppedSaid = (run: any): string =>
-  run.stopped_loaded?.length ? t("runStoppedAfter").replace("{tables}", () => run.stopped_loaded.join(", ")) : t("runStoppedNone");
+/** What is said of it: the tables which it had loaded before, and of a catch-up
+ * the rounds which stay and how far they read. */
+export function stoppedSaid(run: any, records: any[] = Object.values(run.steps ?? {})): string {
+  if (!run.stopped_loaded?.length) return t("runStoppedNone");
+  const rounds: any[] = records.find((r) => r?.rounds?.length)?.rounds ?? [];
+  const saved = rounds.filter((r) => r.state === "saved");
+  const label = saved.at(-1)?.label;
+  const said = !saved.length ? t("runStoppedAfter") : t(label ? "runStoppedKeptTo" : "runStoppedKept");
+  return said.replace("{count}", num(saved.length)).replace("{label}", () => label)
+    .replace("{tables}", () => run.stopped_loaded.join(", "));
+}
 export const rowLabel = (n: unknown) => (n === 1 ? t("row") : t("rows"));
 export const numRows = (n: number) => num(n) + rowLabel(n);
 // A final check also validates the whole staged table. Its graph output remains
@@ -33,13 +43,17 @@ export const stepRows = (r: any) => (r?.lineage?.length ? r.rows : r?.account?.o
 export function phaseLabel(step: any): string {
   if (step.stopped) return t("runStopped");
   if (step.outcome === "no_new_files") return statusText("no_new_files");
+  if (step.outcome === "nothing_new") return t("colNothingNew");
   // Only a resumed run skips a step as done. A stopped one never reached it.
   if (step.status === "skipped") return step.outcome === "already_loaded" ? t("stepAlreadyDone") : t("notStarted");
   if (step.status === "blocked" && step.blocked_by) return t("blockedByStep").replace("{step}", () => state.N[step.blocked_by]?.n || step.blocked_by);
   return statusText(step.status) || "";
 }
 export function tableSummary(run: any) {
-  if (!run?.tables_total || run.tables_loaded == null || (run.status === "success" && run.tables_loaded >= run.tables_total)) return "";
+  if (!run?.tables_total || run.tables_loaded == null) return "";
+  // A run which succeeded misses no table: one which was not written already
+  // holds what there was.
+  if (run.status === "success") return run.tables_loaded ? "" : t("nothingNewRead");
   const summary = t("loadedSummary").replace("{loaded}", num(run.tables_loaded)).replace("{total}", num(run.tables_total));
   return run.published_tables?.length && run.tables_loaded === run.tables_total ? summary + " · " + run.published_tables.join(", ") : summary;
 }
@@ -63,16 +77,18 @@ export const canResume = () => resumeOffered() && !codeFiles.dirty();
 
 export function inputsFor(key: string) {
   const all = serialize(), seen = new Set<string>();
-  (function visit(k: string) {
+  function visit(k: string) {
     if (!all[k] || seen.has(k)) return;
     seen.add(k);
     all[k].inputs.forEach(visit);
-  })(key);
+  }
+  nodesOf(key, state.N[key]).forEach(visit);
   const signature = JSON.stringify([state.runDate, ...[...seen].map((k) => {
     const { x, y, name, ...data } = all[k];
     return [k, data];
   })]);
-  return { signature, valid: [...seen].every((k) => !incomplete(k)) };
+  // The job file has a node for each table of a collect step: the card is what can be incomplete.
+  return { signature, valid: [...seen].every((k) => !incomplete(cardOf(state.N, k))) };
 }
 
 export const rawNote = (r: any) => {
@@ -112,6 +128,9 @@ export const rowCount = (n: number) => num(n) + rowLabel(n);
 export function applyResults(d: any, op: string, finished = op === "run") {
   const { N, S } = state;
   stepStale(finished);
+  foldSteps(N, d.results);
+  foldSteps(N, d.last_load?.steps);
+  if (d.failure?.step) d.failure.step = cardOf(N, d.failure.step);
   state.pick = null;
   state.written = new Set();
   state.receipt = finished && !d.counts_version && d.status === "success" ? d.results : null;

@@ -99,8 +99,10 @@ function LoadColumns({ step, info }: { step: string; info: { error?: string } })
 
 function Join({ step: key, n }: { step: string; n: Step }) {
   const parents = parentsOf(key), two = parents.length >= 2;
+  // One input on both sides: its name says nothing of which side is meant.
+  const itself = two && parents[0] === parents[1];
   const names = [0, 1].map((i) =>
-    two || parents[i] ? stepName(parents[i]) : i ? t("combineSecond") : t("combineFirst"),
+    two || parents[i] ? stepName(parents[i]) + (itself ? " (" + t(i ? "combineRightSide" : "combineLeftSide") + ")" : "") : i ? t("combineSecond") : t("combineFirst"),
   );
   const values = { left: names[0], right: names[1] }, how = n.c[0][1] || "inner";
   const texts: Record<string, string> = {
@@ -159,7 +161,8 @@ function Join({ step: key, n }: { step: string; n: Step }) {
   const suggestion = left && right ? suggest(left, right) : undefined;
   const memo = JSON.stringify([state.job, key, parents]);
   useEffect(() => {
-    if (!untouched || !suggestion || suggested.has(memo)) return;
+    // Of a step joined with itself, the person says what matches what.
+    if (!untouched || !suggestion || itself || suggested.has(memo)) return;
     suggested.add(memo);
     if (state.N[key] !== n || state.sel !== key || state.busy) return;
     // The key belongs to the choice of the second input, when that was just made.

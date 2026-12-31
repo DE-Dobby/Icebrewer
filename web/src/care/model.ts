@@ -128,7 +128,7 @@ export const clock = (iso: string, lang: string) =>
 export const worth = (planned: Planned | undefined) => !!planned && !planned.refused && !!planned.count;
 
 export interface Tree {
-  tables: { table: string; status: string | null }[];
+  tables: { table: string; status: string | null; job: string | null; good: string | null }[];
   capped: boolean;
   error?: string;
 }
@@ -139,6 +139,14 @@ export interface Snapshot {
   rows: number | null;
   /** How many rows it added or took away. */
   change: number | null;
+  /** Null where files were only merged. */
+  added: number | null;
+  updated: number | null;
+  deleted: number | null;
+  tidied: boolean;
+  run_id: string | null;
+  job?: string;
+  position: string | null;
   run_date?: string;
   current: boolean;
 }
@@ -149,6 +157,68 @@ export interface CheckResult {
   ok: boolean;
 }
 
+/** Rows of one snapshot, and what of the table was read for them. */
+export interface Rows {
+  columns: { name: string; type: string }[];
+  values: (string | null)[][];
+  snapshot: string | null;
+  read: number;
+  total: number | null;
+  /** Null where nothing was filtered or ordered. */
+  matched: number | null;
+  complete: boolean;
+  stopped: "person" | "time" | "rows" | null;
+  error?: string;
+}
+
+export interface Filter {
+  column: string;
+  op: "eq" | "contains" | "gt" | "ge" | "lt" | "le" | "null" | "notnull";
+  value: string;
+}
+
+export interface Sort {
+  column: string;
+  desc: boolean;
+}
+
+export interface Plan {
+  snapshot: string;
+  tables: { table: string; current: string | null; target: string; rows: number | null; then: number | null; time: number }[];
+  missing: string[];
+  gone: string[];
+  stays: string[];
+  positions: { step: string; now: string | null; then: string | null }[];
+  /** Tables of the job which came after this point: it is refused. */
+  added: { table: string; time: number }[];
+  /** The earlier points which work, the oldest first, where this one does not. */
+  works: { snapshot: string; time: number }[];
+  /** Saved otherwise then than now: the next run asks once how to read on. */
+  asks: boolean;
+  /** Collect steps which have another name now. */
+  renamed: { step: string; was: string }[];
+  /** Loads of other jobs which leave too. */
+  others: { table: string; job: string | null; time: number; rows: number }[];
+  pauses: string[];
+  airflow: boolean;
+  error?: string;
+}
+
+export interface Dropped {
+  columns?: string[];
+  types?: string[];
+  values?: (string | null)[][];
+  count?: number;
+  too_many?: number;
+  error?: string;
+}
+
+export interface Version {
+  registered: number | null;
+  loaded: number | null;
+  known: boolean;
+}
+
 export interface View {
   missing?: boolean;
   error?: string;
@@ -157,13 +227,21 @@ export interface View {
   values: (string | null)[][];
   rows: number | null;
   snapshots?: Snapshot[];
+  /** The present one. */
+  snapshot?: string | null;
   total: number;
+  /** The tables which are loaded together with this one. */
+  partners: string[];
+  /** Whether they stand at different batches. */
+  apart: boolean;
+  version?: Version | null;
   /** The job which loads it, where one does. */
   writer: {
     job: string;
     name: string;
     names: string[];
-    last: { run_id: string; started: string; status: string } | null;
+    last: { run_id: string; started: string; status: string; reason: string | null } | null;
+    good: { run_id: string; started: string } | null;
     flow: { key: string; kind: string; name: string; inputs: string[]; table?: string; rules?: { rule: string; columns: string[] }[] }[];
     steps: Record<string, { rows?: number | null; status?: string; outcome?: string | null; checks?: CheckResult[]; account?: { output?: number | null } }>;
   } | null;

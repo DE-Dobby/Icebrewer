@@ -2,7 +2,7 @@
 // (stations.svg): a bean for what is read, a dripper for what changes rows and
 // an ice cube for a table.
 export const band = (kind: string) =>
-  kind === "file" || kind === "db" || kind === "ice" ? "source" : kind === "load" ? "table" : "change";
+  kind === "file" || kind === "db" || kind === "ice" || kind === "collect" ? "source" : kind === "load" ? "table" : "change";
 
 const shapes = { source: "co", change: "tr", table: "sv" } as const;
 

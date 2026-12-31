@@ -7,7 +7,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from . import browse, formats, preview, storage
+from . import browse, formats, own_files, preview, storage
 from .project_files import composed, literal
 
 # What the file step reads as documents, and the word the dialog counts by.
@@ -58,7 +58,7 @@ def folder(root, base, named, table=""):
                     raise ValueError(
                         "This folder has too many files. Choose a smaller one"
                     )
-                if entry.name.startswith("."):
+                if entry.name.startswith(".") or own_files.own(entry.path):
                     continue
                 if entry.is_dir():
                     result["folders"] += 1

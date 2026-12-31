@@ -96,6 +96,6 @@ With a file for the 12th in place, this prints `Already run, skipped` for the 10
 
 ## Every morning
 
-Icebrewer has no scheduler. Have cron or another tool call `icebrewer run daily.yaml`, and each run takes the date from the rule. See [running on a server](docs/operations.md).
+Icebrewer has no scheduler. Have cron or another tool call `icebrewer run daily.yaml`, and each run takes the date from the rule. See [running on a server](docs/operations.md). *Added later: 0.5.0 has [schedules](docs/schedule.md).*
 
 The guide has the rest: [run dates](docs/guide.md#run-date) in SQL, databases and checks, and [several days](docs/guide.md#run-several-days).

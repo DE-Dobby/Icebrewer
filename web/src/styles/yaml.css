@@ -2,7 +2,7 @@
 #yaml{display:flex;flex-direction:column;min-height:0;height:100%}
 #yaml header{display:flex;align-items:center;gap:8px;min-height:42px;padding:0 10px 0 14px;border-bottom:1px solid var(--ln)}
 #yaml header b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#yaml header .mu{flex:1;font-size:12px}
+#yaml header .mu{flex:1;font-size:12px;white-space:nowrap}
 #yaml .error{margin:0;padding:6px 14px;overflow-wrap:anywhere}
 .yamlText{flex:1;min-height:0;overflow:auto;padding:8px 0;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre}
 .yamlText>div{padding:0 14px;width:max-content;min-width:100%;box-sizing:border-box;border-left:3px solid transparent}

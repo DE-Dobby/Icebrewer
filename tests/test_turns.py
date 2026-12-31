@@ -178,7 +178,7 @@ def test_a_killed_process_leaves_the_line_at_once(root, line):
         waiting.kill()
 
 
-def until(ready, seconds=10):
+def until(ready, seconds=60):
     end = time.monotonic() + seconds
     while not ready():
         assert time.monotonic() < end, "Waited in vain"

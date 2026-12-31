@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lengthText, markText } from "./incremental.ts";
+import { lengthText, markText, saysWhenChanged } from "./incremental.ts";
 
 const year = new Date().getFullYear();
 
@@ -19,4 +19,11 @@ test("an overlap is counted in its largest whole unit", () => {
   assert.equal(lengthText(3600), "1 hour");
   assert.equal(lengthText(90), "90 seconds");
   assert.equal(lengthText(172800), "2 days");
+});
+
+test("only a whole name of a time of change says when a row was changed", () => {
+  for (const name of ["updated_at", "updated", "update_time", "modified_at", "modified", "last_modified", "last_updated",
+    "UPDATED_AT", "updatedAt", "LastModifiedDate", "updated_on"]) assert.ok(saysWhenChanged(name), name);
+  for (const name of ["password_changed_at", "status_changed_at", "email_updated_at", "exchanged_at", "unchanged_since",
+    "changed_at", "updated_by", "update", "created_at", "id"]) assert.ok(!saysWhenChanged(name), name);
 });

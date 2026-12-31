@@ -38,6 +38,35 @@ class RefusedError(Exception):
         self.returned = returned  # the type name, where no table came back
 
 
+class Position:
+    """How far a collect step has read, after all the rows yielded before it."""
+
+    def __init__(self, value, label=None, more=False):
+        self.value, self.label, self.more = value, label, more
+
+
+class ReplaceFrom:
+    """From which value of the column on a replace_from table is replaced."""
+
+    def __init__(self, value):
+        self.value = value
+
+
+class TryLater(Exception):
+    """The service cannot answer now. The run may be tried again."""
+
+
+# Every secret part of the connections of a collect step. It is replaced in
+# whatever is told about an error before that is cut to length.
+_HIDDEN = []
+
+
+def _redact(text):
+    for part in _HIDDEN:
+        text = text.replace(part, "[redacted]")
+    return text
+
+
 def _watch(parent):
     """Leave with everything started here once nobody waits for the result."""
     while os.getppid() == parent:
@@ -82,7 +111,7 @@ def _below(root):
 
 
 def _short(text, size=_TEXT):
-    text = str(text)
+    text = _redact(str(text))
     return text if len(text) <= size else text[:size] + "…"
 
 
@@ -170,7 +199,7 @@ def _print(exc, folder, project):
     # Installed packages and Python itself are named from their own folders.
     text = re.sub(r'File "[^"\n]*?[\\/](?:site-packages|lib[\\/]python[\d.]+)[\\/]', 'File "', text)
     text = text.replace(project + os.sep, "")
-    sys.stderr.write(text)
+    sys.stderr.write(_redact(text))
 
 
 def _setting(pa, kind, value):
@@ -576,7 +605,8 @@ def _range(pc, columns):
     return (min(values), max(values)) if values else (None, None)
 
 
-def _run(request, reply):
+def _load(request, function):
+    """The function of the user's file, run as a module of its own."""
     try:
         import pyarrow as pa
     except ImportError as exc:
@@ -584,6 +614,7 @@ def _run(request, reply):
 
     stub = types.ModuleType("icebrewer")
     stub.Column = Column
+    stub.Position, stub.ReplaceFrom, stub.TryLater = Position, ReplaceFrom, TryLater
     sys.modules["icebrewer"] = stub
     path, folder = request["path"], os.path.dirname(request["path"])
     sys.path.insert(0, folder)
@@ -597,7 +628,11 @@ def _run(request, reply):
     module.__file__ = path
     sys.modules[module.__name__] = module
     exec(code, module.__dict__)
-    function = module.__dict__["run"]
+    return pa, module.__dict__[function]
+
+
+def _run(request, reply):
+    pa, function = _load(request, "run")
 
     inputs = []
     for item in request["inputs"]:
@@ -633,6 +668,236 @@ def _run(request, reply):
             writer.write_table(result)
 
 
+_MOST_POSITION = 4096
+
+
+def _plain(value):
+    """Whether a position can be kept as JSON and read back as it is."""
+    if value is None or type(value) in (bool, str, int):
+        return True
+    if isinstance(value, float):
+        return value - value == 0  # neither NaN nor infinity
+    if isinstance(value, (list, tuple)):
+        return all(map(_plain, value))
+    return isinstance(value, dict) and all(
+        isinstance(k, str) and _plain(v) for k, v in value.items()
+    )
+
+
+def _holder(text, hidden):
+    """The connection of which a text holds a secret part, or None."""
+    for name, parts in hidden.items():
+        if any(part in text for part in parts):
+            return name
+    return None
+
+
+def _position(item, hidden, step):
+    # None is how the next run is told to start from the beginning.
+    if item.value is None:
+        raise RefusedError(
+            f"{step}: Position(None) would read everything again on the next run. "
+            "Yield the last position which is not None"
+        )
+    try:
+        ok = _plain(item.value)
+    except RecursionError:
+        ok = False
+    if not ok:
+        raise RefusedError(
+            f"{step}: the position must be text, numbers, true, false, lists and "
+            "mappings"
+        )
+    value = json.dumps(item.value, ensure_ascii=False, separators=(",", ":"))
+    label = item.label
+    if label is not None and not isinstance(label, str):
+        raise RefusedError(f"{step}: the label of a Position is text")
+    if len(value.encode("utf-8", "replace")) > _MOST_POSITION:
+        raise RefusedError(
+            f"{step}: the position is larger than 4 KB. Keep less in it"
+        )
+    if name := _holder(value, hidden) or _holder(label or "", hidden):
+        raise RefusedError(
+            f"{step}: the position holds part of the connection {name}. Leave "
+            "secrets out of it"
+        )
+    if label is not None:
+        label = " ".join(label.splitlines())[:200] or None
+    return dict(value=value, label=label, more=bool(item.more))
+
+
+def _replace_from(item, step):
+    from datetime import date, datetime
+
+    value = item.value
+    if isinstance(value, datetime):
+        return dict(type="timestamp", value=value.isoformat())
+    if isinstance(value, date):
+        return dict(type="date", value=value.isoformat())
+    if not isinstance(value, bool) and hasattr(value, "__index__"):
+        return dict(type="int", value=value.__index__())
+    raise RefusedError(
+        f"{step}: ReplaceFrom takes a whole number, a date or a time, not "
+        + type(value).__name__
+    )
+
+
+def _rows_of(pa, value, step):
+    """One batch of rows as an Arrow table, or None where it has no columns."""
+    if isinstance(value, pa.RecordBatch):
+        value = pa.Table.from_batches([value])
+    if isinstance(value, list):
+        if not all(isinstance(row, dict) for row in value):
+            raise RefusedError(f"{step}: a list of rows holds one mapping for each")
+        names = list(dict.fromkeys(name for row in value for name in row))
+        if any(not isinstance(name, str) or not name for name in names):
+            raise RefusedError(f"{step}: every column needs a name which is text")
+        columns = []
+        for name in names:
+            try:
+                columns.append(pa.array([row.get(name) for row in value]))
+            except (pa.ArrowException, TypeError, ValueError, OverflowError) as exc:
+                raise RefusedError(
+                    f"{step}: the column {name} holds values which one type cannot "
+                    f"keep ({_short(exc, 200)}). Keep large numbers as text or "
+                    "give a schema"
+                ) from exc
+        value = pa.Table.from_arrays(columns, names=names) if names else None
+    elif not isinstance(value, pa.Table):
+        pandas = sys.modules.get("pandas")
+        if pandas is None or not isinstance(value, pandas.DataFrame):
+            raise RefusedError(
+                f"{step}: rows are a pyarrow Table, a pandas DataFrame or a list "
+                f"of mappings, not {type(value).__name__}"
+            )
+        value = _table(pa, value, [], [], [])
+    if value is None or not value.num_columns:
+        return None
+    if len(set(value.column_names)) != value.num_columns:
+        raise RefusedError(f"{step}: a column name is given twice")
+    return value.replace_schema_metadata(None)
+
+
+def _collect(request, reply):
+    given = json.loads(sys.stdin.buffer.read())
+    # The code gets no standard input.
+    empty = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(empty, 0)
+    os.close(empty)
+    hidden = given["hidden"]
+    _HIDDEN[:] = sorted(
+        {part for parts in hidden.values() for part in parts if part},
+        key=len,
+        reverse=True,
+    )
+    pa, function = _load(request, "collect")
+    step, tables = request["step"], request["tables"]
+    named = {
+        name: _setting(pa, kind, value)
+        for name, (kind, value) in request["settings"].items()
+    }
+    named.update(given["values"])
+    if request["takes_position"]:
+        text = request["position"]
+        named["position"] = None if text is None else json.loads(text)
+    items = function(**named)
+    batches = reply["batches"] = {name: [] for name in tables or [""]}
+    reply.update(position=None, replace_from=None, after=0, stopped=False)
+    if items is None:
+        return
+    if not hasattr(items, "__next__"):
+        raise RefusedError(
+            f"{step}: collect() yields its rows and a Position. It returned "
+            f"{type(items).__name__}"
+        )
+    count, written = 0, 0
+    try:
+        for item in items:
+            if isinstance(item, ReplaceFrom):
+                if reply["replace_from"] or written:
+                    raise RefusedError(
+                        f"{step}: ReplaceFrom comes once, before the rows"
+                    )
+                reply["replace_from"] = _replace_from(item, step)
+                continue
+            if isinstance(item, Position):
+                reply["position"] = _position(item, hidden, step)
+                reply["after"] = 0
+                continue
+            if tables is None:
+                if isinstance(item, dict) and item and all(
+                    hasattr(value, "__len__") and not isinstance(value, str)
+                    for value in item.values()
+                ):
+                    names = ", ".join(map(str, item))
+                    raise RefusedError(
+                        f"{step}: collect() gave several tables. Name them under "
+                        f"Tables it gives (tables in the job file): {names}"
+                    )
+                given_tables = {"": item}
+            elif isinstance(item, dict):
+                given_tables = item
+            else:
+                raise RefusedError(
+                    f"{step}: with tables, collect() yields a mapping of table "
+                    "names to rows"
+                )
+            for name, value in given_tables.items():
+                if name not in batches:
+                    raise RefusedError(
+                        f"{step}: collect gave the table {name}, which is not in "
+                        "tables"
+                    )
+                if (table := _rows_of(pa, value, step)) is None:
+                    continue
+                written += 1
+                file = os.path.join(request["out"], f"{written}.arrow")
+                with pa.OSFile(file, "wb") as out:
+                    with pa.ipc.new_stream(out, table.schema) as writer:
+                        writer.write_table(table)
+                batches[name].append(file)
+                count += len(table)
+                reply["after"] += len(table)
+            if request["limit"] and count >= request["limit"]:
+                reply["stopped"] = True
+                break
+    finally:
+        if hasattr(items, "close"):
+            items.close()
+    if reply["position"] is None:
+        reply["after"] = count
+
+
+def _passes(exc):
+    """Whether an error of a service may pass, so that a run is tried again."""
+    import http.client
+    import socket
+    import ssl
+    import urllib.error
+
+    if isinstance(exc, TryLater):
+        return True
+    names = {kind.__name__ for kind in type(exc).__mro__}
+    if isinstance(exc, ssl.SSLError) or "SSLError" in names:
+        return False
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(exc, urllib.error.HTTPError):
+        status = exc.code
+    if status is not None:
+        return status in (429, 500, 502, 503)
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        return isinstance(reason, OSError) and not isinstance(reason, ssl.SSLError)
+    if isinstance(
+        exc,
+        (ConnectionError, TimeoutError, socket.timeout, http.client.IncompleteRead),
+    ):
+        return True
+    return bool(
+        names & {"ConnectionError", "ConnectError", "Timeout", "TimeoutException"}
+    )
+
+
 def _flush():
     """Write out what every open file still holds."""
     for found in gc.get_objects():
@@ -659,10 +924,12 @@ def _finish(folder):
 
 def _failed(exc, folder, project, reply):
     reply["error"] = dict(
-        type=type(exc).__name__,
+        # A class can be named after anything, a secret too.
+        type=_redact(type(exc).__name__),
         message=_short(exc),
         module=exc.name if isinstance(exc, ModuleNotFoundError) else None,
         column=_missing_column(exc, folder),
+        passes=_passes(exc),
         **_place(exc, folder),
     )
     _print(exc, folder, project)
@@ -676,10 +943,10 @@ def main():
     project = os.getcwd()  # before the code may change it
     reply = {}
     try:
-        _run(request, reply)
+        (_collect if request.get("kind") == "collect" else _run)(request, reply)
         reply["ok"] = True
     except RefusedError as exc:
-        reply["refused"] = str(exc)
+        reply["refused"] = _redact(str(exc))
         reply["returned"] = exc.returned
     except BaseException as exc:  # exit() in the code is an error of the step too
         _failed(exc, folder, project, reply)

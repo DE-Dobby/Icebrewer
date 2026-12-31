@@ -282,7 +282,8 @@ def test_order_filters_search_and_semantics(tmp_path, browser, lang):  # noqa: F
             "Order import",
         ]
         assert page.get_by_role("table", name=t["jobs"]).count() == 1
-        assert page.get_by_role("columnheader").count() == 7
+        # The tables and their counts stand under the job's name.
+        assert page.get_by_role("columnheader").count() == 6
         # The six jobs, and over them what runs and the rest.
         assert page.get_by_role("rowheader").count() == 8
         chips = page.locator("#count button:visible")
@@ -304,7 +305,7 @@ def test_order_filters_search_and_semantics(tmp_path, browser, lang):  # noqa: F
         assert rows_count in apple
         assert t["rowsAdded"].format(count=t["rowsCount"].format(count="1,198")) in apple
         assert t["runsNext"].format(jobs="Mango stock") in apple
-        assert row(page, "mango").locator(".rows").inner_text() == "–"
+        assert row(page, "mango").locator(".rows").inner_text() == "shop.stock"
         assert t["notRunYet"] in row(page, "mango").inner_text()
         assert t["notSaved"] in page.inner_text("#items")
         running = row(page, "yak").inner_text()
@@ -385,7 +386,7 @@ def test_change_belongs_to_the_run_that_loaded(tmp_path, browser, lang):  # noqa
     with editor(tmp_path, browser, lang) as page:
         open_jobs(page)
         added = t["rowsAdded"].format(count="5" + t["rows"])
-        since = t["keptFrom"].split("{time}")[-1 if lang == "ko" else 0].strip()
+        since = t["keptRows"].split("{rows}")[-1 if lang == "ko" else 0].strip()
         for key in ("part", "lost"):
             text = row(page, key).locator(".rows").inner_text()
             assert added not in text and since in text, text
@@ -434,24 +435,19 @@ def test_newest_failure_and_run_come_first(tmp_path, browser):  # noqa: F811
 
 
 @pytest.mark.parametrize("lang", ["en", "ko"])
-def test_table_names_line_up_with_their_counts(tmp_path, browser, lang):  # noqa: F811
+def test_each_table_stands_with_its_own_count(tmp_path, browser, lang):  # noqa: F811
+    t = i18n.strings(lang)
     both = ["shop.daily", "shop.a_rather_long_audit_table_name_that_wraps"]
     define(tmp_path, "pair", both)
-    record(tmp_path, "pair", tables=both, rows=9, added=5, minutes=3000)
-    record(tmp_path, "pair", "partial", 1, tables=both, rows=12, added=3, loaded=1)
+    record(tmp_path, "pair", tables=both, rows=9, added=5, minutes=1)
     with editor(tmp_path, browser, lang) as page:
         open_jobs(page)
-        # The first line of each name and of its count, as drawn.
-        lines = """() => ['.tables .pair', '.rows .pair > span:not(.tname)'].map(part =>
-            [...document.querySelectorAll('tr[data-id=pair] ' + part)].map(e => {
-              const range = document.createRange(); range.selectNodeContents(e);
-              return Math.round(range.getClientRects()[0].y); }))"""
-        for width in (1440, 1280, 1000, 880):
+        for width in (1440, 1280, 1000, 880, 720):
             page.set_viewport_size({"width": width, "height": 720})
-            page.wait_for_function(
-                f"() => {{ const [a, b] = ({lines})(); return String(a) === String(b); }}"
-            )
-            assert len(page.evaluate(lines)[0]) == 2
+            pairs = row(page, "pair").locator(".rows .pair").all_inner_texts()
+            for name, text in zip(both, pairs):
+                assert text.startswith(name) and t["rowsCount"].format(count="9") in text
+            assert no_sideways_scroll(page), width
 
 
 def test_list_reasons_are_plain():
@@ -527,7 +523,7 @@ def test_run_a_file_registers_it_in_one_click(tmp_path, browser):  # noqa: F811
         fresh = row(page, "fresh")
         assert t["notRunYet"] in fresh.inner_text()
         fresh.locator(".run").click()
-        fresh.locator(".state.success").wait_for(timeout=15000)
+        fresh.locator(".state.success").wait_for(timeout=60_000)
         assert t["rowsCount"].format(count=2) in fresh.inner_text()
         assert storage.catalog(tmp_path).load_table("d.fresh").scan().count() == 2
 
@@ -581,7 +577,7 @@ def test_columns_drop_in_order_and_long_content_fits(tmp_path, browser):  # noqa
         def shown():
             return tuple(
                 item.locator(selector).first.is_visible()
-                for selector in (".history", ".duration", ".tables")
+                for selector in (".history", ".duration", ".rows")
             )
 
         for width, expected in (
@@ -590,9 +586,9 @@ def test_columns_drop_in_order_and_long_content_fits(tmp_path, browser):  # noqa
             (1024, (False, True, True)),  # 1040 less a scrollbar
             (1009, (False, True, True)),  # 1024 less one, as on Linux
             (900, (False, False, True)),
-            (780, (False, False, False)),
-            (720, (False, False, False)),
-            (390, (False, True, False)),
+            (780, (False, False, True)),
+            (720, (False, False, True)),
+            (390, (False, True, True)),
         ):
             page.set_viewport_size({"width": width, "height": 720})
             assert shown() == expected, width
@@ -600,12 +596,11 @@ def test_columns_drop_in_order_and_long_content_fits(tmp_path, browser):  # noqa
             assert item.locator(".state").is_visible()
             assert item.locator(".run").is_visible()
         page.set_viewport_size({"width": 1280, "height": 720})
-        assert item.locator(".tables .pair").count() == 3
-        fold = item.locator(".tables .fold")
+        assert item.locator(".rows .pair").count() == 3
+        fold = item.locator(".rows .fold")
         assert "27" in fold.inner_text()
         fold.focus()
         page.keyboard.press("Enter")
-        assert item.locator(".tables .pair").count() == 30
         assert item.locator(".rows .pair").count() == 30
         assert fold.get_attribute("aria-expanded") == "true"
         assert fold.evaluate("e => e === document.activeElement")
@@ -711,7 +706,7 @@ def test_with_wider_letters_columns_drop_in_order_and_nothing_is_cut(
             assert taken == 15 * bar, width
             shown = tuple(
                 row(page, "wide").locator(selector).first.is_visible()
-                for selector in (".history", ".duration", ".tables")
+                for selector in (".history", ".duration", ".rows")
             )
             seen.append((page.evaluate("document.querySelector('.wrap').clientWidth"), shown))
             assert no_sideways_scroll(page), width

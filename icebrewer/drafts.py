@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from . import access, accounts
 from .secret_forms import (
     COLUMN_MAPS,
     PRIVATE,
@@ -24,7 +25,7 @@ from .secret_forms import (
     blind_job,
     blind_sql,
 )
-from .state import Changed, digest, state_path
+from .state import Changed, content, digest, state_path
 
 LIMIT = 4 * 1024 * 1024
 # Version 1 omitted inactive fields. Restoring it could silently change a load.
@@ -32,7 +33,7 @@ VERSION = 2
 ERROR_CODES = {"draft_changed", "draft_secret", "draft_unavailable"}
 ID = re.compile("[0-9a-f]{64}")
 # What a job file holds that the editor's cards do not.
-LOSABLE = ("name", "after", "notify", "retry")
+LOSABLE = ("name", "after", "notify", "retry", "hold")
 OUTPUT = {"results", "samples", "sample", "preview", "history", "runs"}
 
 
@@ -67,6 +68,14 @@ def path_id(path):
     return digest(path.encode())
 
 
+def plain_names(value):
+    """A list of connection names, none of which can be an address or a key."""
+    return isinstance(value, list) and all(
+        isinstance(name, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", name)
+        for name in value
+    )
+
+
 def inspect(value, field="state", step=None, depth=1, *, identifiers=False, sql=None):
     require(depth <= 64)
     if isinstance(value, dict):
@@ -76,9 +85,11 @@ def inspect(value, field="state", step=None, depth=1, *, identifiers=False, sql=
             normalized = (
                 "" if identifiers else key.lower().replace("_", "").replace("-", "")
             )
+            # A collect step names the connections which its code is given.
+            names = normalized == "connections" and plain_names(item)
             if (
                 SECRET.search(key)
-                or normalized in PRIVATE
+                or normalized in PRIVATE and not names
                 or (
                     normalized == "connection"
                     and item
@@ -126,9 +137,16 @@ def inspect(value, field="state", step=None, depth=1, *, identifiers=False, sql=
 def validate(item):
     require(
         isinstance(item, dict)
-        and item.keys()
+        and item.keys() - {"by"}
         == {"version", "id", "path", "token", "saved_at", "revision", "name", "state"}
     )
+    # Only a draft of a signed-in person says whose it is.
+    if "by" in item:
+        require(
+            isinstance(item["by"], dict)
+            and item["by"].keys() == {"id", "name"}
+            and all(isinstance(value, str) for value in item["by"].values())
+        )
     require(isinstance(item["id"], str) and ID.fullmatch(item["id"]))
     require(item["path"] is None or path_id(item["path"]) == item["id"])
     require(isinstance(item["name"], str) and isinstance(item["state"], dict))
@@ -145,6 +163,22 @@ def validate(item):
 def file(root, key):
     require(isinstance(key, str) and ID.fullmatch(key))
     return state_path(root, "drafts", key + ".json")
+
+
+def me():
+    """Who a draft or a save is by. None without sign-in."""
+    person = access.person()
+    return person and {"id": person.id, "name": person.name}
+
+
+def someone_else(by):
+    person = me()
+    return bool(by and person and by["id"] != person["id"])
+
+
+def shown(by):
+    """What a page is told of whose a draft is."""
+    return {"name": by["name"], "other": someone_else(by)}
 
 
 class Damaged(Error):
@@ -231,12 +265,24 @@ def discover(root, key, aside):
         return None
 
 
-def compare(root, key, token, *, missing_ok=False):
+def refused(old):
+    """That a draft is not what the page takes it for, and whose it is where
+    that is somebody else."""
+    by = old and old.get("by")
+    whose = {"by": by["name"]} if someone_else(by) else {}
+    return Error("draft_changed", saved_at=old["saved_at"] if old else None, **whose)
+
+
+def compare(root, key, token, *, missing_ok=False, over=False):
+    """``over``: the person has said that another's draft may be changed. Having
+    its token is not enough, since whoever opens the job is given that."""
     old = read(root, key)
     if old is None and missing_ok:
         return None
     if token != (old["token"] if old else None):
-        raise Error("draft_changed", saved_at=old["saved_at"] if old else None)
+        raise refused(old)
+    if old and over is not True and someone_else(old.get("by")):
+        raise refused(old)
     return old
 
 
@@ -252,19 +298,40 @@ STARTED = time.time()
 
 
 def wrote(token, client):
-    saved_by[token] = (datetime.now(timezone.utc).isoformat(), str(client or "")[:80])
+    at = datetime.now(timezone.utc).isoformat()
+    saved_by[token] = (at, str(client or "")[:80], me())
     while len(saved_by) > 200:
         saved_by.popitem(last=False)
 
 
-def writer(path, token):
+def version(root, path, data, layout):
+    """A job file and its layout as the record knows them."""
+    return digest(
+        json.dumps([location(root, path), digest(data), digest(layout)]).encode()
+    )
+
+
+def writer(root, path, token):
     """Who made the version of a job file, as far as it is known."""
     if found := saved_by.get(token):
-        return dict(at=found[0], client=found[1], outside=False)
+        at, client, by = found
+        name = {"name": by["name"]} if someone_else(by) else {}
+        return dict(at=at, client=client, outside=False, **name)
     try:
         written = path.stat().st_mtime
     except OSError:
         return dict(at=None, client="", outside=False)
+    if access.person():
+        # A save before the server was started again is in the record. One
+        # older than the file is not what made it.
+        from .pipeline import layout_file
+
+        layout = content(layout_file(path))
+        made = version(root, path, content(path), layout)
+        if saved := accounts.Store(root).saver(made, written):
+            at = datetime.fromtimestamp(saved["time"], timezone.utc).isoformat()
+            name = {"name": saved["name"]} if someone_else(saved) else {}
+            return dict(at=at, client="", outside=False, **name)
     at = datetime.fromtimestamp(written, timezone.utc).isoformat()
     # Before this server began, an editor of an earlier one may have saved it.
     return dict(at=at, client="", outside=written > STARTED)
@@ -300,7 +367,7 @@ def put(root, body):
     )
     require(body.get("id") in (None, key))
     with locked(root) as fd:
-        old = compare(root, key, body.get("token"))
+        old = compare(root, key, body.get("token"), over=body.get("over"))
         if old is None and body.get("id") is not None:
             raise Error("draft_changed", saved_at=None)
         if old:
@@ -322,6 +389,8 @@ def put(root, body):
             name=body.get("name"),
             state=body.get("state"),
         )
+        if person := me():
+            item["by"] = person
         validate(item)
         data = json.dumps(
             item, ensure_ascii=False, allow_nan=False, separators=(",", ":")
@@ -360,7 +429,7 @@ def saving(root, reference, path, revision, replace, *, fresh=False):
     result = {}
     with locked(root) as fd:
         try:
-            item = compare(root, key, reference["token"])
+            item = compare(root, key, reference["token"], over=reference.get("over"))
         except OSError as exc:
             raise Error(reason=reason(exc)) from exc
         if item["path"] != location(root, path) and path.exists():
@@ -422,12 +491,13 @@ def listing(root):
             try:
                 item = discover(root, path.stem, aside)
                 if item:
-                    items.append(
-                        dict(
-                            {k: item[k] for k in ("id", "path", "name", "saved_at")},
-                            tables=tables(item["state"]),
-                        )
+                    found = dict(
+                        {k: item[k] for k in ("id", "path", "name", "saved_at")},
+                        tables=tables(item["state"]),
                     )
+                    if by := item.get("by"):
+                        found["by"] = shown(by)
+                    items.append(found)
             except (ValueError, OSError) as exc:
                 ignored.append(reason(exc))
     except FileNotFoundError:
@@ -455,6 +525,8 @@ def request(root, action, body):
                 item = discover(root, key, aside) if key is not None else None
                 if item:
                     item.pop("version")
+                    if by := item.get("by"):
+                        item["by"] = shown(by)
                 return dict(draft=item, ignored=None, aside=aside[0] if aside else None)
             except (ValueError, OSError) as exc:
                 return dict(
@@ -462,7 +534,13 @@ def request(root, action, body):
                 )
         if action == "draft_drop":
             with locked(root) as fd:
-                if compare(root, key, body.get("token"), missing_ok=True):
+                if compare(
+                    root,
+                    key,
+                    body.get("token"),
+                    missing_ok=True,
+                    over=body.get("over"),
+                ):
                     remove(root, key, fd)
             return {"ok": True}
         raise Error(reason="Unknown draft action.")

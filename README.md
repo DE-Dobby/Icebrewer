@@ -19,14 +19,15 @@ You build a job from steps, in the editor or in YAML, with SQL or Python where t
 steps are not enough. DataFusion runs the built-in transforms and SQL, and
 PyIceberg writes the tables.
 
-0.4.0 is an Alpha release. The command line, output formats, editor and behaviour can change
+0.5.0 is an Alpha release. The command line, output formats, editor and behaviour can change
 between 0.x versions, while version 1 YAML stays readable ([compatibility](docs/maintenance.md)).
 Feedback in [GitHub issues](https://github.com/DE-Dobby/Icebrewer/issues/new/choose) is welcome.
 
 - One YAML file for the whole job, edited as a graph in the browser or as text.
-- Read local files, PostgreSQL, MySQL, S3 or Iceberg snapshots.
+- Read local files, PostgreSQL, MySQL, S3 or Iceberg snapshots, or [collect rows with Python](https://de-dobby.github.io/Icebrewer/docs/collect/).
 - Transform with built-in steps, SQL or [your own Python function](docs/python.md).
 - Read and replace one day at a time with a [run date](docs/guide.md#run-date).
+- Run jobs [on a schedule](https://de-dobby.github.io/Icebrewer/docs/schedule/) or [from Airflow](https://de-dobby.github.io/Icebrewer/docs/airflow/).
 - Check before publishing: a table that fails its checks is not updated.
 - Preview row changes and trace a column back to its source.
 - [Resume failed runs](https://de-dobby.github.io/Icebrewer/docs/guide/#resume-a-failed-run), try again by itself, or run every job with one command.
@@ -69,14 +70,17 @@ Open the address printed in the terminal, and stop the server with Ctrl+C.
 
 ## When to use it
 
-Use Icebrewer for local, single-user work where the data fits in memory.
+Use Icebrewer for work on one machine, by one person or a few, where the data fits in memory.
 Jobs share 25% of the computer's memory by default: see the [memory limit](https://de-dobby.github.io/Icebrewer/docs/guide/#memory-limit).
 
 Look elsewhere, or plan around it, when you need one of these.
 
 - Atomic loads across tables. Each table commits on its own, so a run can stop part way.
-- Scheduling. There is no scheduler: [start runs from outside](https://de-dobby.github.io/Icebrewer/docs/operations/).
-- Several users. The editor has no login and listens on your own computer only.
+  Only the tables of one collect step are saved together.
+- A scheduling service. A [schedule](https://de-dobby.github.io/Icebrewer/docs/schedule/) runs only while the computer is on.
+- Separate work areas for several users. The editor can ask for a
+  [sign-in and give each person a role](docs/sign-in.md), but everyone works in one project, and whoever may see
+  tables sees all of them.
 - Windows. Job locking requires POSIX `fcntl`.
 - To run projects you do not trust. Read the [security notes](SECURITY.md) first.
 - Rollbacks from other tools while publishing to a [REST catalog](docs/catalog.md). One in the final write window can go undetected.

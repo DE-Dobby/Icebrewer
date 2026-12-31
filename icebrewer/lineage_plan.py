@@ -5,7 +5,7 @@ import re
 import pyarrow as pa
 from datafusion import SessionContext, SQLOptions
 
-from . import dates
+from . import dates, step_keys
 from .calculation import Flow, merge, ref
 
 
@@ -125,7 +125,9 @@ def walk(plan, schemas):
 def query(sql, schemas):
     ctx = SessionContext()
     for key, schema in schemas.items():
-        ctx.from_arrow(pa.Table.from_batches([], schema=schema), name=key)
+        ctx.from_arrow(
+            pa.Table.from_batches([], schema=schema), name=step_keys.quote(key)
+        )
     options = (
         SQLOptions()
         .with_allow_ddl(False)

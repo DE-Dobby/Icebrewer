@@ -1,9 +1,11 @@
 """Plan the same key match for preview and staged copy-on-write."""
 
 import math
+from contextlib import suppress
 import re
 from bisect import bisect_left
 from dataclasses import dataclass
+from datetime import date
 from fractions import Fraction
 from io import StringIO
 
@@ -12,7 +14,12 @@ import pyarrow.compute as pc
 
 from pyiceberg.catalog import Catalog
 from pyiceberg.exceptions import ResolveError
-from pyiceberg.expressions import AlwaysTrue
+from pyiceberg.expressions import (
+    AlwaysTrue,
+    And,
+    GreaterThanOrEqual,
+    LessThanOrEqual,
+)
 from pyiceberg.schema import Schema, promote
 from pyiceberg.io.pyarrow import (
     ArrowScan,
@@ -140,6 +147,12 @@ def index(data, columns, side):
     return frame.append_column(side, pa.array(range(len(frame)), type=pa.int64()))
 
 
+def surplus(data, columns):
+    """How many rows share their key with a row before them."""
+    frame = validate_keys(data, columns, "incoming")
+    return len(frame) - len(frame.group_by(frame.column_names).aggregate([]))
+
+
 def same(a, b):
     if (
         isinstance(a, float)
@@ -157,6 +170,17 @@ def same(a, b):
     return a == b
 
 
+def drop_dead_manifests(op):
+    """A rewrite in PyIceberg 0.12 carries manifests which hold no file any more,
+    so that they grow with every run. Leave them out."""
+    inner = op._existing_manifests
+
+    def alive():
+        return [m for m in inner() if m.added_files_count or m.existing_files_count]
+
+    op._existing_manifests = alive
+
+
 @dataclass
 class Plan:
     full: pa.Table
@@ -165,6 +189,7 @@ class Plan:
     counts: dict
     changes: list
     documents: dict | None = None
+    rewrite: bool = False  # Leave dead manifests behind, for a collect step.
 
     def stage(self, table, tx, branch, props):
         if not self.remove:
@@ -179,6 +204,8 @@ class Plan:
         with tx.update_snapshot(
             branch=branch, snapshot_properties=props
         ).overwrite() as op:
+            if self.rewrite:
+                drop_dead_manifests(op)
             for file in self.remove:
                 op.delete_data_file(file)
             # Removing whole files may leave nothing to write.
@@ -271,7 +298,47 @@ def check_types(schema, incoming, **options):
         raise ValueError("; ".join(differences)) from exc
 
 
-def plan(table, step, incoming):
+def candidates(table, step, incoming):
+    """The files which hold a key of the incoming rows. Only the key columns of
+    a file whose bounds may hold one are read."""
+    if not table or not table.current_snapshot() or not len(incoming):
+        return []
+    columns = list(keys(step))
+    schema = table.schema()
+    wanted = schema_to_pyarrow(
+        schema.select(*columns), include_field_ids=False
+    )
+    found = incoming.select(wanted.names).cast(wanted)
+    expression = AlwaysTrue()
+    for name in columns:
+        try:
+            bounds = pc.min_max(found[name]).as_py()
+            low, high = bounds["min"], bounds["max"]
+            low, high = (
+                v.isoformat() if isinstance(v, date) else v for v in (low, high)
+            )
+            expression = And(
+                expression,
+                And(GreaterThanOrEqual(name, low), LessThanOrEqual(name, high)),
+            )
+        except Exception:  # noqa: BLE001 - no range: the file is read instead
+            pass
+    reader = ArrowScan(table.metadata, table.io, schema.select(*columns), AlwaysTrue())
+    matching = []
+    for task in table.scan(row_filter=expression).plan_files():
+        memory.check(extra_bytes=task.file.file_size_in_bytes)
+        held = reader.to_table([task]).cast(wanted)
+        try:
+            if not len(held.join(found, keys=wanted.names, join_type="left semi")):
+                continue
+        except pa.ArrowException:
+            pass  # A type Arrow cannot join: read the whole file.
+        matching.append(task)
+    return matching
+
+
+def plan(table, step, incoming, tasks=None):
+    """``tasks`` limits the files of the table which are read and rewritten."""
     columns = keys(step)
     # Report all-null keys before Iceberg rejects an untyped null column.
     validate_keys(incoming, columns, "incoming")
@@ -290,12 +357,24 @@ def plan(table, step, incoming):
             schema, incoming.schema, format_version=table.metadata.format_version
         )
     incoming = incoming.select(dest.names).cast(dest)
-    fresh = index(incoming, columns, "incoming")
+    try:
+        fresh = index(incoming, columns, "incoming")
+    except ValueError as e:
+        if str(e).startswith("Duplicate key"):
+            # What the editor says beside the message: the rows which keeping one
+            # per key would drop, and whether the table has the same trouble,
+            # which no step before it can repair.
+            held = False
+            if table and table.current_snapshot():
+                with suppress(Exception):
+                    held = surplus(table.scan(selected_fields=tuple(columns)).to_arrow(), columns) > 0
+            e.duplicate = dict(extra=surplus(incoming, columns), table=held)
+        raise
     parts = []
     views = set()
     if table and table.current_snapshot():
         scan = ArrowScan(table.metadata, table.io, schema, AlwaysTrue())
-        for task in table.scan().plan_files():
+        for task in table.scan().plan_files() if tasks is None else tasks:
             memory.check(extra_bytes=task.file.file_size_in_bytes)
             part = scan.to_table([task])
             views.update(
@@ -305,7 +384,12 @@ def plan(table, step, incoming):
             )
             parts.append((task.file, part.cast(dest)))
     old = pa.concat_tables([part for _, part in parts]) if parts else dest.empty_table()
-    existing = index(old, columns, "existing")
+    try:
+        existing = index(old, columns, "existing")
+    except ValueError as e:
+        if str(e).startswith("Duplicate key"):
+            e.duplicate = dict(extra=0, table=True)
+        raise
     matches = {}
     if len(old) and len(incoming):
         # Our own key matching, not the user's engine: see compare.matched.

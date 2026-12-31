@@ -15,6 +15,8 @@ ERRORS = Errors(
     position=r"Line: (\d+), Column: (\d+)",
     missing_table=r"table '(?:datafusion\.public\.)?([^']+)' not found",
     cast=r"Failed to cast field '([^']+)' from \w+ to (\w+)",
+    planning=r"(?:^|: )(?:DataFusion error: )?(?:Error during planning|Schema error|"
+    r"This feature is not implemented): ([^\n]+)",
     diagnostics=(
         (
             r"DataFusion error: Failed to cast field '(?P<column>[^']+)' from \w+ to "

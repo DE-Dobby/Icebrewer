@@ -38,7 +38,7 @@ def test_the_append_question_is_answered(tmp_path, browser):  # noqa: F811
         page.locator("#st", has_text="Succeeded").wait_for()
         page.locator("#go").click()
         page.locator("#appendConfirm[open]").wait_for()
-        with page.expect_request("**/run", timeout=10000):
+        with page.expect_request("**/run", timeout=60_000):
             page.locator("#confirmRestart").click()
 
 
@@ -166,7 +166,7 @@ def test_focus_goes_to_what_has_just_appeared(tmp_path, browser):  # noqa: F811
         page.locator("#rawTable:focus").wait_for()
         page.locator("#saveSource").click()
         page.locator("#addLoad").click()
-        page.locator('#ins [data-c="0"]:focus').wait_for()
+        page.locator("#ins #newSchema:focus").wait_for()
 
 
 def test_fix_step_goes_to_the_setting(tmp_path, browser):  # noqa: F811

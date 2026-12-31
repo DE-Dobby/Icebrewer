@@ -42,6 +42,7 @@
 .sqlBig .codeArea textarea{position:absolute;inset:0;display:block;width:100%;height:100%!important;min-height:0;margin:0;resize:none;border:0;border-radius:0;box-shadow:none;outline:0;
   padding:12px 12px 12px var(--gutter);background:transparent;color:transparent;caret-color:var(--tx);white-space:pre;overflow:auto;
   font:13.5px/22px var(--mono)!important;letter-spacing:0!important;tab-size:4}
+.codeArea textarea:focus-visible,.sqlBig .codeArea textarea:focus-visible,.pyStep:not(.sqlBig) .codeArea textarea:focus-visible{outline:2px solid var(--o);outline-offset:-2px}
 .codeArea textarea::selection{background:#f6a67b55;color:transparent}
 .codePaint,.codeNumbers{position:absolute;top:0;bottom:0;overflow:hidden;pointer-events:none;font:13.5px/22px var(--mono);letter-spacing:0;tab-size:4}
 .codePaint{left:var(--gutter);right:0;color:var(--tx);white-space:pre}
@@ -75,6 +76,9 @@
 .pyFile{display:block;margin-top:10px}
 .pyFile input{width:100%;font-family:var(--mono)}
 .pyUnsaved{color:#8a4b00;font-weight:600}
+.pyAllowBoth{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.pyUsers{margin:6px 0 0;font-size:12.5px;color:#8a4b00;overflow-wrap:anywhere}
+.pyFoot .pyUsers{margin:0 0 0 10px;min-width:0}
 .pySample{display:inline-flex;flex:none;gap:2px;padding:2px;border-radius:9px;background:#f3efec}
 .app .pySample button{border:0;background:none;padding:3px 9px;font-size:13px;white-space:nowrap}
 .app .pySample button[aria-pressed=true]{background:#fff;box-shadow:0 1px 2px #0000001c;font-weight:700}

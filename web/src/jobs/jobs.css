@@ -11,8 +11,28 @@
     main .heading[data-scrolled] { border-bottom-color: var(--ln); }
     h1 { font-size: 22px; margin: 0; }
     #jobSearch { width: 240px; max-width: 100%; }
+    /* One line of the heading at 1024, with all of its buttons. */
+    /* One line from 1024 up, whatever the buttons say: the search box takes what
+       is left, from room for its placeholder to its full width. */
+    @media (min-width: 1024px) {
+      #jobSearch { flex: 1 1 140px; width: auto; min-width: 140px; max-width: 240px; }
+    }
+    /* Only where the line is full (state.ts): everything stands closer. */
+    @media (min-width: 1024px) {
+      main .heading[data-tight] { gap: 4px; }
+      main .heading[data-tight] :is(.bt, #count button, .tabs button) { padding-inline: 5px; font-size: 13px; }
+      main .heading[data-tight] :is(#count button, .tabs button) { padding-inline: 4px; }
+      main .heading[data-tight] h1 { font-size: 19px; }
+      main .heading[data-tight] #count { gap: 2px; }
+      main .heading[data-tight] #notices { gap: 4px; }
+      main .heading[data-tight="more"] :is(.bt, #count button, .tabs button) { padding-inline: 3px; font-size: 12px; }
+    }
     #runAll { margin-left: auto; }
     #runAll[hidden] + #newJob { margin-left: auto; }
+    /* The notices stand before the buttons which run and make jobs. */
+    #notices { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+    #notices ~ #runAll, #notices ~ #runAll[hidden] + #newJob, #notices ~ #runAll[hidden] + #stopAll { margin-left: 0; }
+    #notices i { width: 8px; height: 8px; border-radius: 50%; background: #1d7a45; }
     form { background: #fff6f0; padding: 16px; border-radius: 12px; margin-bottom: 8px; }
     form label { flex: 1; min-width: 160px; max-width: 360px; font-weight: 600; }
     form input { display: block; width: 100%; margin-top: 6px; }
@@ -24,12 +44,33 @@
       border-radius: 12px; background: var(--reds); }
     #held b { color: var(--red); }
     #held .sp { flex: 1; }
+    #cut { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 0 0 14px; padding: 12px 18px;
+      border-radius: 12px; background: #fff6e0; border: 1px solid #f0dcae; }
+    #cut .sp { flex: 1; }
+    .sub.warn { color: #8a4b00; }
+    .sub.halt { color: #8a4b00; }
+    /* One line under the name where it fits: why, then the table and its rows. */
+    .jobCell > .said, .jobCell > .rows:is(.one, .bare), .jobCell > .rows:is(.one, .bare) > .pair,
+    .jobCell > .rows:is(.one, .bare) :is(.ran, .count, .pair small) { display: inline; }
+    .jobCell > .said::before { content: "\A"; white-space: pre; }
+    /* Without a why, the tables do not go on where the name and its ID end. */
+    .jobCell > :is(.title, .ident, .ver) + .rows:is(.one, .bare) { display: block; }
+    .jobCell > .rows:is(.one, .bare) .pair small::before { content: " · "; }
+    /* As far apart as the other buttons of a row. */
+    .actions .run + .primary { margin-left: 4px; }
+    .jobCell > .said + .rows:is(.one, .bare)::before { content: " · "; }
+    .sub.halt { display: flex; gap: 8px; }
+    .sub.halt > span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .sub.halt button { flex: none; position: relative; z-index: 1; margin: 0; border: 0; background: none; padding: 0; color: var(--od); font: inherit;
+      text-decoration: underline; cursor: pointer; }
+    .actions .run.again, .actions .check { color: var(--od); border-color: #e0784a; }
 
     .wrap { container-type: inline-size; }
     .wrap.card { padding: 0; }
     table { border-collapse: separate; border-spacing: 0; width: 100%; table-layout: fixed; }
-    col.cState { width: 126px; } col.cFlow { width: 190px; } col.cTables { width: 15%; } col.cRows { width: 148px; }
+    col.cState { width: 126px; } col.cFlow { width: 190px; }
     col.cLast { width: 130px; } col.cHistory { width: 108px; } col.cActions { width: 204px; }
+    table:has(.actions .again) col.cActions { width: 250px; }
     table.saved col.cActions, table:has([data-line=first]) col.cActions { width: 220px; }
     th, td { text-align: left; padding: 12px 10px; vertical-align: middle; overflow-wrap: anywhere; }
     thead th:first-child { border-top-left-radius: 14px; padding-left: 20px; }
@@ -39,11 +80,12 @@
     thead th { position: sticky; top: var(--bar, 56px); z-index: 10; background: var(--bg);
       font-weight: 600; color: var(--tx); font-size: 13px; padding-block: 10px;
       border-bottom: 1px solid var(--ln); }
-    tbody th, tbody td { border-bottom: 1px solid var(--ln); height: 72px; font-weight: 400; }
+    tbody th, tbody td { border-bottom: 1px solid var(--ln); height: 62px; font-weight: 400; }
     th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
     small, .sub { color: var(--mu); font-size: 12.5px; display: block; line-height: 18px; }
     .title { font-weight: 600; font-size: 15px; margin-right: 6px; }
     th.jobCell { position: relative; }
+    th.jobCell:lang(ko) { word-break: keep-all; }
     a.title::after { content: ""; position: absolute; inset: 0; }
     .sub.line { position: relative; z-index: 1; }
     .title:hover { color: var(--od); text-decoration: underline; }
@@ -72,17 +114,18 @@
     .state.running i svg { width: 100%; height: 100%; }
     .jobCell .rangeLink { position: relative; z-index: 1; display: block; border: 0; padding: 0; background: none; font-size: 13px; color: var(--od); text-decoration: underline; cursor: pointer; }
 
-    .pair { min-height: 40px; display: flex; flex-direction: column; justify-content: center; }
-    .pair + .pair { margin-top: 3px; }
-    /* Both cells start at the same line, whatever follows their tables. */
-    tr.multi :is(td.tables, td.rows) { vertical-align: top; }
-    /* A name reads on the line of its count, above the change. */
-    tr.multi .pair { justify-content: flex-start; line-height: 20px; }
-    tr.multi .pair small { line-height: 18px; }
-    .tname { display: none; }
+    /* The tables of a job and their counts, under its name. */
+    .rows { font-size: 12.5px; color: var(--mu); line-height: 18px; }
+    .pair { display: flex; flex-wrap: wrap; column-gap: 6px; }
+    .pair .tname { color: #4d4540; overflow-wrap: anywhere; }
+    .pair .count { font-variant-numeric: tabular-nums; }
+    .pair small::before { content: "· "; }
+    .rows.bare .pair, .rows.bare .ran { display: inline; }
+    .rows.bare .pair + .pair::before { content: ", "; }
+    .rows.bare .ran::before { content: " · "; }
+    .rows small a, .fold, .sub.halt button { position: relative; z-index: 1; }
     .fold { border: 0; background: none; padding: 0; color: var(--od); font-size: 12.5px;
       text-decoration: underline; text-align: left; }
-    td.rows .fold { display: none; }
     time { cursor: default; }
     .duration { min-height: 18px; font-variant-numeric: tabular-nums; }
     /* A run with no length leaves no empty line under its time. */
@@ -95,8 +138,10 @@
     .history .none i, .history [data-run=not_run] i, .history [data-run=retrying] i { height: 3px; background: #ddd5d1; }
     .history [data-run=retrying] i { background: #8a807a; }
     .history [data-run=success] i { background: #b9d6c4; }
+    .history [data-run=stopped] i { height: 9px; width: 9px; border-radius: 1px; background: #8a807a; }
     .history [data-run=partial] i { border: 1.5px solid #9a5b00;
       background: linear-gradient(#fff 50%, #c98214 50%); }
+    .history [data-run=held] i { border-radius: 2px; background: #c98214; }
     .history [data-run=failed] i { height: 9px; width: 9px; border-radius: 1px; background: var(--red); }
     .history [data-run=interrupted] i { height: 9px; width: 9px; border: 2px solid var(--red);
       border-radius: 50%; }
@@ -112,6 +157,8 @@
     .actions .primary:not([hidden]) + .run { margin-left: 4px; }
     .actions .fix { border-radius: 8px; background: var(--red); border-color: var(--red); color: white; }
     .actions .fix:hover { text-decoration: underline; }
+    /* Beside "resume" the way to repair steps back. */
+    .actions .run.again ~ .fix { background: white; border-color: var(--ln2); color: inherit; }
     .actions .view:hover, .actions .primary:not(.fix):hover { color: var(--od); border-color: #c9bdb6; }
     .more { min-width: 36px; min-height: 32px; padding: 3px 8px; margin-left: 4px; vertical-align: middle; }
     .more.none { visibility: hidden; }
@@ -142,7 +189,6 @@
       color: white; font-size: 12.5px; padding: 6px 10px; border-radius: 7px;
       pointer-events: none; white-space: pre-line; overflow-wrap: anywhere; }
 
-    @container (min-width: 1420px) { table:has([data-night]) col.cActions { width: 290px; } }
     @container (max-width: 1179px) { .cFlow, .flowCell { display: none; } }
     @container (max-width: 1059px) { .cHistory, .history-col { display: none; } }
     /* A window of 1024 keeps the durations. The table has 112px less than the
@@ -150,7 +196,7 @@
     @container (max-width: 879px) { tr:not([data-state=running]) .duration { display: none; } }
     @container (max-width: 899px) {
       /* The job column gets the room the others leave empty. */
-      col.cRows { width: 158px; } col.cLast { width: 118px; }
+      col.cLast { width: 118px; }
       col.cActions { width: 136px; } table.saved col.cActions, table:has([data-line=first]) col.cActions { width: 176px; }
       table:has(.actions .view) col.cActions { width: 190px; }
       .actions .view { padding-inline: 9px; }
@@ -159,11 +205,18 @@
       th.jobCell { overflow-wrap: break-word; }
       .ident { display: block; margin: 0; }
     }
+    /* A job of a run of all has the long word which stops it all, beside "show"
+       while it runs and "cancel" while it waits. A window of 1024 keeps them on
+       one line, also where a scrollbar takes room. After the narrow widths above,
+       which it overrules. */
+    @container (min-width: 880px) {
+      table:has(.actions [data-night]) col.cActions { width: 300px; }
+      /* In English "run first" does not fit there too. */
+      table:has(.actions [data-night] ~ [data-line=first]):lang(en) col.cActions { width: 380px; }
+      .actions .run:is([data-night], [data-night] ~ .run) { max-width: none; white-space: nowrap; }
+    }
     @container (max-width: 799px) {
-      .cTables, .tables { display: none; }
-      .tname { display: block; color: #4d4540; font-size: 12.5px; }
-      td.rows .fold { display: inline; }
-      col.cState { width: 134px; } col.cRows { width: 150px; } col.cLast { width: 112px; }
+      col.cState { width: 134px; } col.cLast { width: 112px; }
       col.cActions { width: 144px; } table.saved col.cActions, table:has([data-line=first]) col.cActions { width: 176px; }
       /* Stop, Show and the menu of a running job stand side by side. */
       table:has([data-line=first]):lang(en) col.cActions { width: 206px; }
@@ -175,16 +228,14 @@
       colgroup { display: none; }
       thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
       tbody tr { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,auto);
-        grid-template-areas: "state actions" "job job" "rows last";
+        grid-template-areas: "state actions" "job job" "last last";
         gap: 2px 10px; padding: 10px 4px; border-bottom: 1px solid var(--ln); }
       tbody th, tbody td { border: 0; height: auto; padding: 2px 4px; }
       td.stateCell { grid-area: state; align-self: center; }
       th.jobCell { grid-area: job; }
-      td.rows { grid-area: rows; text-align: left; }
       td.last { grid-area: last; text-align: right; }
       td.actions { grid-area: actions; }
-      td.tables, td.history-col, td.flowCell { display: none; }
-      .pair { min-height: 0; }
+      td.history-col, td.flowCell { display: none; }
       tr:not([data-state=running]) .duration { display: block; }
       .ident { display: inline; }
       .actions .primary, .actions .run { max-width: none; }
@@ -206,3 +257,15 @@
       main .heading, thead th { position: static; }
     }
   
+.tabs { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: #f3efeb; }
+.tabs button { border: 0; border-radius: 8px; background: none; padding: 4px 16px; font: inherit; font-weight: 600; color: var(--mu); cursor: pointer; }
+.tabs button[aria-pressed=true] { background: #fff; color: var(--od); box-shadow: 0 1px 3px #27160722; }
+.heading[data-tab=schedule] > :is(#count, #runAll, #newJob, #notices), .heading[data-tab=schedule] ~ :is(#create, #held, #cut, .listed) { display: none; }
+col.cPlan { width: 150px; }
+/* A project without a schedule has no column for one, nor has a narrow page. */
+table.noPlan :is(col.cPlan, .plan) { display: none; }
+@container (max-width: 959px) { col.cPlan, .plan { display: none; } }
+td.plan small { display: block; color: var(--mu); }
+td.plan small.bad { color: var(--red); }
+td.plan small.busy { color: var(--od); }
+    small.warnText { color: var(--red); }

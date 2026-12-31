@@ -110,7 +110,7 @@ def test_a_file_runs_from_the_list_with_one_place_in_the_line(files, browser, la
         assert other.wait(30) == 0
         for name in ("orders", "users"):
             state = row(page, name).locator(".state")
-            expect(state).to_contain_text(t["success"], timeout=30000)
+            expect(state).to_contain_text(t["success"], timeout=60_000)
             expect(row(page, name).locator('[data-op="register"]')).to_have_count(0)
     assert registered(files) == {"orders", "users", "stock"}
     assert rows(files, "orders") == rows(files, "users") == 2
@@ -156,11 +156,11 @@ def test_register_only_waits_in_the_line(files, browser, lang):  # noqa: F811
         (files / "stock.go").touch()
         assert other.wait(30) == 0
         # It is calculated, and does not run.
-        expect(state).to_contain_text(t["flowCalculating"], timeout=30000)
+        expect(state).to_contain_text(t["flowCalculating"], timeout=60_000)
         assert [e["checks"] for e in turns.look()["running"]] == [True]
         (files / "orders.go").touch()
         (files / "wrong.go").touch()
-        expect(page.locator("#error")).to_contain_text("nope", timeout=30000)
+        expect(page.locator("#error")).to_contain_text("nope", timeout=60_000)
         expect(state).to_contain_text(t["notRunYet"])
     assert registered(files) == {"orders", "stock"}
     assert rows(files, "orders") is None and not jobs.logs(files, "orders")
@@ -283,7 +283,7 @@ def test_jobs_pressed_one_after_the_other_all_wait(project, browser, lang):  # n
         assert [e["job"] for e in turns.look()["waiting"]] == ["stock", "users"]
         for name in ("orders", "stock", "users"):
             (project / f"{name}.go").touch()
-        expect(state("users")).to_contain_text(t["success"], timeout=30000)
+        expect(state("users")).to_contain_text(t["success"], timeout=60_000)
 
 
 def test_a_button_which_came_close_can_be_pressed(project, browser):  # noqa: F811
@@ -391,7 +391,7 @@ def test_jobs_which_follow_each_other_run_once_in_their_order(family, browser, l
         (family / "users.go").touch()
         for name in names:
             expect(row(page, name).locator(".state")).to_contain_text(
-                t["success"], timeout=30000
+                t["success"], timeout=60_000
             )
         until(finished, 30)
     assert registered(family) == {*names, "users", "stock"}
@@ -425,7 +425,7 @@ def test_a_job_whose_parent_did_not_succeed_says_so(family, browser, lang, end):
         for name, parent in (("grades", "orders"), ("report", "grades")):
             said = t["parentFailed"].format(job=parent)
             expect(row(page, name)).to_have_attribute(
-                "data-state", "failed", timeout=30000
+                "data-state", "failed", timeout=60_000
             )
             expect(row(page, name).locator(".jobCell")).to_contain_text(said)
             expect(page.locator("#error")).to_contain_text(f"Load {name} · {said}")

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { beforeEach } from "node:test";
-import { arrange, inputsOf, placesFor, unwired } from "./graph.ts";
+import { arrange, codeName, inputsOf, newStep, placesFor, unwired } from "./graph.ts";
 import { useStrings } from "./i18n.ts";
 import { addAfter, choosePlace, placesOf } from "./places.ts";
 import { link, remove, resetHistory, selectLine, serialize, state, undoEdit } from "./store.ts";
@@ -153,4 +153,25 @@ test("arranging keeps a chain in one straight row, the tables behind the last st
   assert.equal(column("a"), column("b"));
   assert.ok(column("a") > column("joined") && column("joined") > column("paid"));
   assert.notEqual(row("orders"), row("users"));
+});
+
+test("a table of collected rows appends, so that a run which finds only the new ones keeps the old", () => {
+  graph("orders a");
+  state.N.code = { t: "collect", n: "code", x: 0, y: 18, rules: [], s: "", c: [["", "code/a.py"]] } as unknown as Step;
+  const added = newStep(state, "load", 0, 0, "code", 100, 900).step;
+  assert.equal(added.c[1][1], "append");
+  assert.equal(newStep(state, "load", 0, 0, "orders", 100, 900).step.c[1][1], "overwrite");
+  // A table which stood alone takes it when the line comes, unless it was set.
+  state.N.b = added;
+  added.c[1][1] = "overwrite";
+  added.c[0][1] = "";
+  link("code", "b");
+  assert.equal(state.N.b.c[1][1], "append");
+});
+
+test("a new code step takes a file of its own, numbered when the name is taken", () => {
+  assert.equal(codeName("refunds.yaml", "collect", []), "code/refunds_collect.py");
+  assert.equal(codeName("daily", "python", ["code/daily_python.py", "code/Daily_Python_2.py"]), "code/daily_python_3.py");
+  assert.equal(codeName("주문 현황.yaml", "collect", []), "code/주문_현황_collect.py");
+  assert.equal(codeName("", "collect", ["code/collect.py"]), "code/collect_2.py");
 });

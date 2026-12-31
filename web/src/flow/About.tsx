@@ -12,6 +12,23 @@ function Table({ head, rows, right = [] }: { head: string[]; rows: string[][]; r
   return <table><tbody>{row(head, "th", -1)}{rows.map((v, i) => row(v, "td", i))}</tbody></table>;
 }
 
+/** How the columns which arrive differ from those of the table, by what becomes of them. */
+function Differences({ step }: { step: FlowStep }) {
+  const added = (step.new_columns ?? []).map((c) => c.name);
+  const found = Object.entries(step.differences ?? {}).filter(([column]) => !added.includes(column));
+  const lines: [string, string[]][] = [
+    [t("columnNulls"), found.filter(([, v]) => v.incoming === null).map(([column]) => column)],
+    [t("columnNotLoaded"), found.filter(([, v]) => v.target === null || v.target === undefined).map(([column]) => column)],
+    [t("columnAdded"), added],
+    [t("columnTypes"), found.filter(([, v]) => v.incoming !== null && v.target != null).map(([column, v]) => `${column} ${v.incoming} → ${v.target}`)],
+  ];
+  return (
+    <>
+      {lines.map(([label, columns]) => columns.length ? <p key={label} className="differences"><b>{label}</b> · {columns.join(", ")}</p> : null)}
+    </>
+  );
+}
+
 export function About({ step }: { step: FlowStep }) {
   const files = Object.values(step.files || {}).flat();
   const stats: [string, number | undefined][] = [[t("now"), step.current], [t("incoming"), step.incoming], [t("afterLoad"), step.after], [t("replaced"), step.replaced || undefined]];
@@ -32,9 +49,7 @@ export function About({ step }: { step: FlowStep }) {
         </section>
       ))}
       <p className="stats">{stats.filter(([, v]) => v != null).map(([label, v]) => `${label} ${numRows(v!)}`).join(" · ")}</p>
-      {Object.keys(step.differences || {}).length ? (
-        <p className="differences">{t("differences")} · {Object.entries(step.differences!).map(([column, v]) => `${column} ${v.incoming ?? "—"} → ${v.target ?? "—"}`).join(", ")}</p>
-      ) : null}
+      <Differences step={step} />
       {files.length ? <details><summary>{t("selectedFiles")} ({num(files.length)})</summary>{files.map((path) => <div key={path}>{path}</div>)}</details> : null}
       {refused ? null : <form className="options" onSubmit={(e) => {
         e.preventDefault();

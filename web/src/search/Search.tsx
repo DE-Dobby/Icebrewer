@@ -3,12 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { fill, t } from "../core/i18n";
+import { can, useMe } from "../core/can";
 import { readData, request } from "../core/server";
 import type { PanelProps } from "../editor/registry";
 import { useEditor } from "../editor/useEditor";
 import { answers as checkAnswers } from "../steps/checks/state";
-import { answering, loadAi, post, wanted, where } from "./ai";
-import { pick } from "./AiPick";
+import { answering, loadAi, post, wanted, where } from "../ai/pick/state";
+import { pick } from "../ai/pick/Pick";
+import { redraw, state } from "../core/store";
 import { AiTools } from "./AiTools";
 import { keptAsk, keptFile, keptMake, keptRule } from "./kept";
 import { blocks, marked, type Block, type Inline } from "./text";
@@ -23,6 +25,7 @@ type List = { error?: string; data?: any; more?: string[] } | null;
 
 export function Search({ step: load, n }: PanelProps) {
   useEditor();
+  useMe();
   const [found, setFound] = useState<{ question: string; hits: any[]; words: [string, boolean][] } | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
@@ -47,6 +50,7 @@ export function Search({ step: load, n }: PanelProps) {
   const keptChanged = () => alive.current && setKeptVersion((v) => v + 1);
   // Said on a card as soon as it is there, before anyone presses its button.
   const keptMark = async (question: string, hits: any[]) => {
+    if (!can("kept_list")) return;
     let data: any;
     const cards = kept.current;
     // What is wrong with the list is said under the results.
@@ -65,6 +69,7 @@ export function Search({ step: load, n }: PanelProps) {
   };
   const listed = useRef(0);
   const keptList = async () => {
+    if (!can("kept_list")) return;
     const mine = ++listed.current;
     let data: any, failed: string | undefined;
     try { data = await keptAsk("kept_list", { file: keptFile(load) }); }
@@ -76,7 +81,7 @@ export function Search({ step: load, n }: PanelProps) {
   useEffect(() => {
     alive.current = true;
     addEventListener("pagehide", stop);
-    loadAi().catch(() => {});
+    if (can("ai")) loadAi().then(redraw, () => {});
     keptList();
     return () => {
       alive.current = false;
@@ -86,11 +91,11 @@ export function Search({ step: load, n }: PanelProps) {
   }, []);
 
   const writeAnswer = async (question: string, pieces: any[]) => {
-    if (!wanted() || !pieces.length) return;
+    if (!can("answer") || !wanted() || !pieces.length) return;
     const mine = (current.current = { id: Math.random().toString(36).slice(2), control: new AbortController() });
     setAnswer({ state: "writing" });
     try {
-      const got = await post("/answer", { id: mine.id, question, pieces }, mine.control.signal);
+      const got = await post("/answer", { id: mine.id, question, pieces, job: state.job, table: n.c[0][1] }, mine.control.signal);
       if (current.current === mine) setAnswer({ state: "shown", got });
     } catch (e: any) {
       if (current.current === mine) setAnswer({ state: "failed", message: e.message });
@@ -162,17 +167,22 @@ export function Search({ step: load, n }: PanelProps) {
     }
   };
 
-  const on = wanted();
+  // The dialog reads which AI there is before it opens, and may be closed with
+  // nothing saved: the tab shows what was read either way.
+  const choose = () => pick(redraw).then(redraw);
+  const on = can("answer") && wanted();
+  // Without an AI only who may connect one is offered answers.
+  const asks = can("answer") && (!!answering.ai || (can("ai_models") && can("ai")));
   const sources = answer?.state === "shown" && !!answer.got.found;
   return (
     <>
-      <div>
+      {asks && <div>
         <div className="ansSeg" role="group" aria-label={t("ansMode")}>
           <button type="button" data-mode="answer" aria-pressed={on}
             onClick={() => {
-              if (!answering.ai) return void pick();
+              if (!answering.ai) return void choose();
               drop("localStorage", "answers");
-              loadAi().catch(() => {});
+              loadAi().then(redraw, () => {});
               flushSync(() => setKeptVersion((v) => v + 1));
             }}>
             {t("ansWithAnswer")}
@@ -189,9 +199,9 @@ export function Search({ step: load, n }: PanelProps) {
         </div>
         <p className="ansAt" hidden={!on}>
           <span>{on ? where(answering.ai!) : ""}</span>
-          <button type="button" className="tx" onClick={() => pick()}>{t("ansChange")}</button>
+          {can("ai_models") && can("ai") && <button type="button" className="tx" onClick={choose}>{t("ansChange")}</button>}
         </p>
-      </div>
+      </div>}
       <form id="searchForm" onSubmit={search}>
         <input required aria-label={t("searchQuery")} placeholder={t("searchQuery")} />
         <button className="bt p" disabled={searching}>{t(on ? "ansAskButton" : "findText")}</button>
@@ -216,7 +226,7 @@ export function Search({ step: load, n }: PanelProps) {
                 <div className="hitFoot">
                   {h.places && <span>{fill(t("searchMeaning"), { place: h.places.meaning })}</span>}
                   {h.places?.words ? <span>{fill(t("searchWords"), { place: h.places.words })}</span> : null}
-                  {h.path && (
+                  {h.path && can("keep") && (
                     <button type="button" className="bt keepRight" aria-disabled={card.disabled || undefined}
                       data-document={h.path} data-saved={card.file === undefined ? undefined : "1"} onClick={() => keep(i)}>
                       {t(card.label)}
@@ -229,7 +239,7 @@ export function Search({ step: load, n }: PanelProps) {
           );
         })}
       </div>
-      <KeptList load={load} list={list} more={(message) => setList((old) => ({ ...old, more: [...(old?.more ?? []), message] }))} />
+      {can("kept_list") && <KeptList load={load} list={list} more={(message) => setList((old) => ({ ...old, more: [...(old?.more ?? []), message] }))} />}
       <AiTools step={load} n={n} />
     </>
   );
@@ -248,7 +258,7 @@ function KeptList({ load, list, more }: { load: string; list: List; more: (messa
           {keptRule(load) ? <p className="mu">{t("keptListChecked")}</p> : (
             <>
               <p className="mu">{t("keptMakeHint")}</p>
-              <button type="button" className="bt" id="keptMake" aria-disabled={making || undefined}
+              {can("eval") && <button type="button" className="bt" id="keptMake" aria-disabled={making || undefined}
                 onClick={async () => {
                   if (making) return;
                   setMaking(true);
@@ -258,7 +268,7 @@ function KeptList({ load, list, more }: { load: string; list: List; more: (messa
                   finally { setMaking(false); }
                 }}>
                 {t("keptMake")}
-              </button>
+              </button>}
             </>
           )}
           {list.more?.map((message, i) => <p key={i} className="bad">{message}</p>)}

@@ -150,7 +150,7 @@ def ui(root, file, lang, browser):  # noqa: F811
     try:
         context = browser.new_context()
         page = context.new_page()
-        page.set_default_timeout(20000)
+        page.set_default_timeout(60_000)
         page.goto(proc.stdout.readline().strip())
         yield page
     finally:

@@ -1,6 +1,8 @@
 """The run history by day and the page of a table: what the server answers."""
 
 import json
+import subprocess
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.request import Request, urlopen
@@ -9,7 +11,7 @@ import pytest
 from editor_core import browser, editor  # noqa: F401
 from test_jobs_table import define, record
 
-from icebrewer import day_history, jobs, storage, table_view
+from icebrewer import day_history, jobs, overview, project_files, storage, table_view
 
 # Midnight in Seoul, so that no day of the page is a day of the server.
 FIRST = datetime(2026, 12, 21, 15, tzinfo=timezone.utc)
@@ -162,7 +164,7 @@ def test_a_table_and_its_rollback(tmp_path, monkeypatch):
     ran(tmp_path, monkeypatch)
     (tmp_path / "orders.csv").write_text("id,amount\n4,1\n")
     jobs.run(tmp_path, "orders", run_id="b" * 32)
-    found = table_view.view(tmp_path, "shop.orders")
+    found = table_view.view(tmp_path, "shop.orders", "en")
     assert [c["name"] for c in found["columns"]] == ["id", "amount"]
     assert found["values"] == [["4", "1"]]
     assert [(s["rows"], s["change"], s["current"]) for s in found["snapshots"]] == [
@@ -171,12 +173,11 @@ def test_a_table_and_its_rollback(tmp_path, monkeypatch):
     ]
     assert found["total"] == 2 and found["rows"] == 1
     writer = found["writer"]
-    assert writer["name"] == "주문 가져오기" and writer["last"]["status"] == "success"
+    assert writer["name"] == "주문 가져오기" and writer["last"]["status"] == "ok"
     assert writer["steps"]["paid"]["rows"] == 1
-    assert table_view.tree(tmp_path)["tables"] == [
-        dict(table="shop.orders", status="success")
-    ]
-    assert table_view.view(tmp_path, "shop.none") == dict(missing=True)
+    [listed] = table_view.tree(tmp_path)["tables"]
+    assert (listed["table"], listed["status"]) == ("shop.orders", "ok")
+    assert table_view.view(tmp_path, "shop.none", "en") == dict(missing=True)
 
     new, old = found["snapshots"]
     with pytest.raises(ValueError):
@@ -217,7 +218,7 @@ def test_the_server_answers_in_the_words_of_the_page(tmp_path, monkeypatch):
         assert "orders.csv" in one["steps"]["orders"]["reason"]
         assert one["resume"]["available"]
         tables = ask(url, "table_tree", {})["tables"]
-        assert tables == [dict(table="shop.orders", status="failed")]
+        assert [(t["table"], t["status"]) for t in tables] == [("shop.orders", "failed")]
 
         # The file is there now, and the run goes on where it stopped.
         (tmp_path / "orders.csv").write_text("id,amount\n1,5\n2,8\n")
@@ -326,3 +327,65 @@ def test_a_day_which_cannot_be_read_shows_no_other_day(tmp_path, browser):  # no
         page.unroute("**/history_week")
         rows.first.wait_for()
         assert rows.count() == 1
+
+
+def test_a_job_which_only_has_a_file_is_called_by_its_name(tmp_path):
+    (tmp_path / "매출.yaml").write_text(
+        "collect:\n  a: in.csv\nserve:\n  d.t: {from: a, mode: overwrite}\n",
+        encoding="utf-8",
+    )
+    key = project_files.job_id(tmp_path / "매출.yaml")
+    run_id = at(tmp_path, key, FIRST)
+    found = day_history.week(tmp_path, EDGES, 0)
+    assert [r["name"] for r in found["runs"]] == ["매출.yaml"]
+    assert found["choices"] == [dict(id=key, name="매출.yaml")]
+    assert day_history.run(tmp_path, key, run_id)["name"] == "매출.yaml"
+
+
+def test_a_day_of_a_narrow_window_holds_its_words(tmp_path, browser):  # noqa: F811
+    define(tmp_path, "orders")
+    at(tmp_path, "orders", datetime.now(timezone.utc))
+    with editor(tmp_path, browser, "en") as page:
+        page.set_viewport_size(dict(width=700, height=800))
+        page.goto(page.url.split("?")[0].rstrip("/") + "/history")
+        page.locator(".days em.good").first.wait_for()
+        assert page.locator(".days em").evaluate_all(
+            """all => all.filter(e => e.getBoundingClientRect().right
+                > e.closest('button').getBoundingClientRect().right - 1).length"""
+        ) == 0
+
+
+def test_a_registered_job_without_a_name_is_called_by_its_file(tmp_path):
+    (tmp_path / "in.csv").write_text("id\n1\n")
+    file = tmp_path / "매출.yaml"
+    file.write_text(
+        "collect:\n  a: in.csv\nserve:\n  d.t: {from: a, mode: overwrite}\n",
+        encoding="utf-8",
+    )
+    jobs.apply(tmp_path, file)
+    key = project_files.job_id(file)
+    assert [(j["id"], j["name"]) for j in overview.listing(tmp_path)] == [
+        (key, "매출.yaml")
+    ]
+    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0)
+    edges = [(today + timedelta(days=i)).isoformat() for i in range(8)]
+    at(tmp_path, key, today)
+    assert day_history.week(tmp_path, edges, 0)["runs"][0]["name"] == "매출.yaml"
+    assert jobs.called(tmp_path, key) == "매출.yaml"
+
+
+def test_the_command_line_calls_such_a_job_by_its_file(tmp_path):
+    (tmp_path / "매출.yaml").write_text(
+        "collect:\n  a: missing.csv\nserve:\n  d.t: {from: a, mode: overwrite}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "missing.csv").write_text("id\n1\n")
+    jobs.apply(tmp_path, tmp_path / "매출.yaml")
+    (tmp_path / "missing.csv").unlink()
+    said = subprocess.run(
+        [sys.executable, "-c", "from icebrewer.entry import main; main()",
+         "run", "--all", "--root", str(tmp_path), "--lang", "en"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=240,
+    )
+    assert "매출.yaml" in said.stdout + said.stderr
+    assert "job_" not in said.stdout + said.stderr

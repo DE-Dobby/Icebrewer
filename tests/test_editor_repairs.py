@@ -282,7 +282,7 @@ def test_the_head_colours_how_the_last_run_ended(tmp_path, browser, lang):  # no
         page.set_viewport_size({"width": 1280, "height": 800})
         head = page.locator("#st")
         page.click("#go")
-        expect(head).to_have_text(words["success"], timeout=20000)  # the run
+        expect(head).to_have_text(words["success"], timeout=60_000)  # the run
         expect(head).to_have_css("color", GREEN)
         # An interrupted run has no failed step, so there is no repair card,
         # which would colour the head itself.

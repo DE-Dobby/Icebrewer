@@ -1,4 +1,5 @@
 // The icon view: a job too large to read as cards (studio.html). No page.
+import { took } from "../core/took.ts";
 import { fill, t } from "../core/i18n.ts";
 import { phase, station, type Band, type CardStep, type Progress, type Station } from "./cards.ts";
 import { num } from "../core/values.ts";
@@ -36,7 +37,7 @@ export function findSteps(steps: Record<string, { n: string }>, search: string) 
 
 export interface OverviewInput {
   steps: Record<string, CardStep & { record?: { duration?: number; title?: string } }>;
-  edges: [string, string][];
+  edges: [string, string, string?][];
   bandOf: (key: string) => Band;
   states: Record<string, string | undefined>;
   selected: string | null;
@@ -169,8 +170,7 @@ export function overview(o: OverviewInput) {
         " · " +
         (longest[1]!.title || o.steps[longest[0]]?.n || longest[0]) +
         " · " +
-        num(longest[1]!.duration!.toFixed(2)) +
-        t("sec")
+        (longest[1]!.duration! < 59.5 ? num(longest[1]!.duration!.toFixed(2)) + t("sec") : took(longest[1]!.duration))
       : "",
   };
 }

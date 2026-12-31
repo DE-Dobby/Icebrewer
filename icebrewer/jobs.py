@@ -9,7 +9,7 @@ import sys
 import time
 from threading import Condition
 from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
 from pathlib import Path
@@ -22,11 +22,14 @@ from . import (
     connections,
     engine,
     files,
+    hold as holding,
+    incremental,
     job_versions,
     memory,
     notify,
     reasons,
     run_date,
+    schedule_state,
     turns,
 )
 from . import resume as recovery
@@ -36,6 +39,7 @@ from .job_versions import revision
 from .pipeline import compile_graph, parse, require
 from .schema import check_schema
 from .state import (
+    shown_name,
     Changed,
     StoreError,
     content,
@@ -81,6 +85,10 @@ def identifier(name):
     return name
 
 
+# A scheduled run which starts this long after its time is said to be late.
+LATE = timedelta(minutes=5)
+
+
 class AlreadyRunning(RuntimeError):
     pass
 
@@ -89,6 +97,44 @@ class AlreadyRunning(RuntimeError):
 REFUSALS = frozenset(
     "source_changed newer_run upstream_changed kept_data_missing expired not_kept".split()
 )
+
+
+def ran_nothing(exc):
+    """Whether a run or resume was refused before any job of it began."""
+    said = str(exc)
+    return (
+        isinstance(exc, AlreadyRunning)
+        or said in REFUSALS
+        or said == "No failed run to resume"
+    )
+
+
+# Who pressed, in the process of a run which a page started.
+pressed_by = None
+
+
+def beginning(chain):
+    """How this attempt of a job began: by the schedule, on the command line or
+    from a page, and from a page with sign-in by whom."""
+    from . import access
+
+    if chain.scheduled:
+        return dict(by="schedule")
+    if chain.source != "app":
+        return dict(by="cli")
+    user = pressed_by or getattr(access.person(), "id", None)
+    return dict(by="page", user=user) if user else dict(by="page")
+
+
+def began(root, name, run_id):
+    """How the newest attempt of this run began, None for a run of before."""
+    with database(root) as db:
+        row = db.execute(
+            "SELECT sources FROM runs WHERE job=? AND run_id=?"
+            " ORDER BY rowid DESC LIMIT 1",
+            (name, run_id),
+        ).fetchone()
+    return row and json.loads(row["sources"]).get(recovery.KEY, {}).get("began")
 
 
 @contextmanager
@@ -239,6 +285,20 @@ def lookup(root, name):
         item = definitions(db).get(name)
         require(item, f"Unknown job {name}")
         return item
+
+
+def called(root, job):
+    """shown_name of a job of which only the ID is at hand."""
+    if not job.startswith("job_") or not (root / ".icebrewer" / "jobs.db").exists():
+        return job
+    with database(root) as db:
+        item = definitions(db).get(job)
+    if not item:
+        return job
+    title = None
+    with suppress(Exception):
+        title = parse(item["version"]).get("name")
+    return shown_name(job, item["path"], title if job.startswith("job_") else None)
 
 
 def file_id(root, path):
@@ -496,7 +556,7 @@ def in_turn(root, item, work, tell=None, source=None, turn=None):
     from . import memory
 
     name = item["id"]
-    called = turns.title(item["version"], name)
+    called = turns.title(item["version"], shown_name(name, item["path"]))
     with (
         nullcontext(turn)
         if turn
@@ -534,7 +594,9 @@ def register(root, target, *, candidate, expected, on_wait=None, source=None):
         ):
             raise Changed("stateChanged")
 
-    called = turns.title(candidate["version"], target)
+    called = turns.title(
+        candidate["version"], shown_name(target, candidate.get("path"))
+    )
     with turns.take(root, target, called, source=source, checks=True) as turn:
         if missing := follow(root, candidate, turn, tell=on_wait):
             raise needs(missing[0])
@@ -572,6 +634,8 @@ def history_error(step, error, rule, checks=(), differ=None):
         ):
             name = re.split(r"[/\\]", found[1])[-1]
             return f"No file for run date {rule[1]}: {name}"
+    if holding.own(error):
+        return error
     # Some sentences of safe_error are kept as they are.
     category = safe_error(error)
     if category.startswith(
@@ -636,6 +700,7 @@ def notify_not_started(root, target, date=None):
         doc = compile_graph(parse(text))
         rule = doc.get("run_date")
         chain = notify.Chain()
+        chain.root = root
         day = rule and (date or run_date.today(rule).isoformat())
         chain.record(name, doc, {}, day)
         chain.finish(False)
@@ -658,7 +723,8 @@ def delete(root, name, *, expected=None):
             raise Changed("stateChanged")
 
         def called(job):
-            return parse(jobs[job]["version"]).get("name", job)
+            title = parse(jobs[job]["version"]).get("name")
+            return shown_name(job, jobs[job]["path"], title)
 
         for k, parents in graph(jobs).items():
             if name in parents:
@@ -666,6 +732,11 @@ def delete(root, name, *, expected=None):
                     f"Cannot delete {called(name)}. Job {called(k)} depends on it"
                 )
         db.execute("DELETE FROM jobs WHERE id=?", (name,))
+    # What was asked of the AI about it goes with it, of everybody.
+    from . import ai_choices, ai_history
+
+    path = Path(jobs[name]["path"]).resolve()
+    ai_history.forget(root, ai_choices.job_key(Path(root).resolve(), path))
 
 
 def stop_said(state):
@@ -832,6 +903,8 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
             query += " LIMIT 1"
         rows = db.execute(query, (name, run_id) if run_id else (name,))
 
+        missed = schedule_state.read(root).get("missed", {}).get(name, [])
+
         def summary(row):
             r = dict(row)
             r["memory"] = json.loads(r["memory"]) if r["memory"] else None
@@ -841,13 +914,19 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
             held = sources.pop("icebrewer:not_run", None)
             if held:
                 r["blocked_by"] = dict(job=held["job"], name=held["name"])
+                if held.get("held"):
+                    r["blocked_by"]["held"] = True
             if state:
                 if attempts := state.get("attempts"):
-                    r["attempts"] = attempts
+                    # Who began each is told by the page of the run, not here.
+                    r["attempts"] = [
+                        {k: v for k, v in a.items() if k != "began"} for a in attempts
+                    ]
                 if state.get("night") or (held or {}).get("night"):
                     r["night"] = True
                 if state.get("run_date"):
                     r["run_date"] = state["run_date"]
+                r.update(scheduled_said(r, state, missed))
             elif (held or {}).get("night"):
                 r["night"] = True
             older = r.pop("rowid") != newest
@@ -859,6 +938,10 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                         recorded[k].setdefault("table", table)
                 if (called := step_names(recorded).get(peak, peak)) != peak:
                     r["memory"]["peak_name"] = called
+            scheduled = "scheduled" in r
+            # The ID which the printed DAG file gives its runs.
+            if str(r.get("run_id", "")).startswith("af-"):
+                r["airflow"] = True
             r.update(
                 tables_loaded=len(state.get("loaded", ())) if state else 0,
                 tables_total=len(state.get("targets", ())) if state else 0,
@@ -866,6 +949,13 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
             if r["status"] == "running" and state and state.get("retry"):
                 r["retry"] = state["retry"]
             reason = None
+            on_hold = r["status"] == "held" and state and state.get("held")
+            if on_hold:
+                r["held"] = state["held"]
+                if state.get("refused"):
+                    r["held_refused"] = state["refused"]
+            if state and state.get("accepted"):
+                r["accepted"] = state["accepted"]
             failed = r["status"] in ("failed", "partial", "interrupted")
             if failed and state:
                 r["loaded_appends"] = loaded_appends(state, editor_steps or {})
@@ -878,7 +968,7 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                         state["targets"][k] for k in state["uncertain"]
                     ]
                 r.update(stop_said(state))
-            if failed:
+            if failed or on_hold:
                 reason = "newer_run" if older else recovery.reason(root, state)
                 if not reason:
                     item = db.execute(
@@ -911,11 +1001,30 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                                 )
                     except (OSError, ValueError):
                         pass
+            if on_hold:
+                why = reason
+                if not why and "replay" in state:
+                    # Said before the press: a table loaded since stays as it is.
+                    try:
+                        with connections.project(root):
+                            holding.refuse(
+                                engine.storage.catalog(root),
+                                state["replay"],
+                                r["run_id"],
+                            )
+                    except ValueError:
+                        why = "table_moved"
+                    except Exception:
+                        pass  # The catalog cannot be asked now. The press will.
+                r["accept"] = dict(available=not why, reason=why)
             if failed and state and editor_path and reason in (None, "source_changed"):
                 here = recovery.job_file(root, editor_path)
                 if state.get("job_file") not in (None, here):
                     reason = "different_file"
-            r["resume"] = dict(available=failed and not reason, reason=reason)
+            refused = bool(state and state.get("no_resume"))
+            r["resume"] = dict(
+                available=failed and not reason and not refused, reason=reason
+            )
             errors = {s.get("error") for s in json.loads(raw or "{}").values()}
             # A stop after the last step leaves no step to carry the reason.
             errors -= {None}
@@ -924,6 +1033,8 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                 or not errors
                 and bool(state and state.get("interrupted"))
             )
+            if raw and any(s.get("more") for s in json.loads(raw).values()):
+                r["more"] = True
             if raw and (
                 run_id or latest or editor_steps is not None or r["status"] == "running"
             ):
@@ -956,6 +1067,8 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                                 "added",
                                 "updated",
                                 "deleted",
+                                "replaced",
+                                "more",
                                 "status",
                                 "outcome",
                             )
@@ -975,7 +1088,9 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                     (k for k, v in steps.items() if v.get("status") == "running"), None
                 )
                 for value in steps.values():
-                    if value.get("status") == "running":
+                    # History written before this, and a run which was
+                    # killed, hold running steps without a start.
+                    if value.get("status") == "running" and value.get("started"):
                         value["duration"] = (
                             datetime.now(timezone.utc)
                             - datetime.fromisoformat(value["started"])
@@ -993,6 +1108,8 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
                 for step in r["steps"].values():
                     if step.get("status") == "running":
                         step["status"] = "interrupted"
+            if scheduled and quiet_run(r["status"], raw):
+                r["quiet"] = dict(runs=1, first=r["scheduled"], last=r["scheduled"])
             return r
 
         if run_id:
@@ -1000,7 +1117,50 @@ def logs(root, name, run_id=None, *, latest=False, editor_steps=None, editor_pat
             if not row:
                 raise ValueError(f"Unknown run {run_id} for {name}")
             return summary(row)
-        return [summary(r) for r in rows]
+        return folded([summary(r) for r in rows])
+
+
+def wrote(step):
+    """Whether a load changed its table, or for one which is not of a collect
+    step, holds rows. Of a collect step the record also says what the table
+    holds, which says nothing about this run."""
+    return step.get("rows") if "table_rows" in step else step.get("committed")
+
+
+def quiet_run(status, steps):
+    """Whether a run changed no table and has nothing to say."""
+    return status == "success" and not any(
+        wrote(step)
+        or step.get("account", {}).get("warnings")
+        or step.get("error")
+        for step in json.loads(steps or "{}").values()
+    )
+
+
+def folded(records):
+    """Scheduled runs which found nothing, one after another, as one line: the
+    newest of them, with how many they are."""
+    found = []
+    for record in records:
+        if found and "quiet" in record and "quiet" in found[-1]:
+            line = found[-1]["quiet"]
+            line["runs"] += 1
+            line["first"] = record["scheduled"]
+            continue
+        found.append(record)
+    return found
+
+
+def scheduled_said(run, state, missed):
+    """What history adds to a run which a schedule started, or which loaded a
+    date that the schedule had missed."""
+    if due := state.get("scheduled"):
+        first = (state.get("attempts") or [run])[0]["started"]
+        late = datetime.fromisoformat(first) - datetime.fromisoformat(due) > LATE
+        return dict(scheduled=due, late=True) if late else dict(scheduled=due)
+    if run["status"] == "success" and state.get("run_date") in missed:
+        return dict(filled=True)
+    return {}
 
 
 def last_load(root, name, targets):
@@ -1074,7 +1234,9 @@ def listing(root):
             dict(
                 **dated,
                 id=name,
-                name=parse(item["version"]).get("name", name),
+                name=shown_name(
+                    name, item["path"], parse(item["version"]).get("name")
+                ),
                 changed=changed,
                 last=last,
                 next=runs_next(deps, name),
@@ -1159,6 +1321,12 @@ def mark_checks(steps, results):
                 results[parent]["check_of"] = step["table"]
 
 
+def _fingerprint(base, code):
+    from . import python_step
+
+    return python_step.fingerprint(base, code)
+
+
 def step_record(step, value, rule, observed=None):
     """What history keeps of one step, while the run goes on and after it."""
     error = value.get("error")
@@ -1168,7 +1336,10 @@ def step_record(step, value, rule, observed=None):
         account["warnings"] = [
             {
                 f: w[f]
-                for f in ("kind", "columns", "table", "rows", "snapshot", "step")
+                for f in (
+                    *("kind", "columns", "table", "rows", "snapshot", "step"),
+                    *("date", "job", "twice"),
+                )
                 if f in w
             }
             for w in account["warnings"]
@@ -1219,7 +1390,17 @@ def step_record(step, value, rule, observed=None):
         "check_of",
         "missing",
         "documents",
+        "replaced",
+        "table_rows",
         "unreadable",
+        "collect",
+        "rounds",
+        "more",
+        "repeated",
+        "position",
+        "new_tables",
+        "gap",
+        "gets",
     ):
         if field in value:
             record[field] = value[field]
@@ -1238,6 +1419,40 @@ def unneeded_steps(steps, results):
             if v.get("outcome") in ("no_new_files", "already_loaded") and k in steps
         )
     ) - set(results)
+
+
+def date_guard(root, name, run_id, chain):
+    """What keeps a scheduled run from appending a date which a table holds.
+    A run by hand and a date which was asked for load as they always did."""
+    if chain.chosen or not files.scheduled_run(run_id):
+        return None
+
+    def day_of(other):
+        with database(root) as db:
+            row = db.execute(
+                f"SELECT {STORED_DATE} AS day FROM runs WHERE job=? AND run_id=?"
+                f" ORDER BY {STORED_DATE} IS NULL, rowid LIMIT 1",
+                (name, other),
+            ).fetchone()
+        return (row["day"] or "") if row else None
+
+    def stored(table, day, current):
+        with database(root) as db:
+            rows = db.execute(
+                f"SELECT run_id, sources FROM runs WHERE job=? AND {STORED_DATE}=?",
+                (name, day),
+            ).fetchall()
+        for row in rows:
+            if row["run_id"] != current and files.scheduled_run(row["run_id"]):
+                state = json.loads(row["sources"])[recovery.KEY]
+                if any(
+                    engine.storage.name(state["targets"][k]) == ".".join(table[-2:])
+                    for k in state.get("loaded", {})
+                ):
+                    return True
+        return False
+
+    return files.DateGuard(name, day_of, stored, chain.on_date)
 
 
 def fixed_date(db, name, doc, run_id, chain, *, state=None):
@@ -1267,6 +1482,16 @@ def fixed_date(db, name, doc, run_id, chain, *, state=None):
             return None
         return dict(rule, timezone=state["run_timezone"]), stored
     # A date goes along the after edges, when the jobs waited for agree.
+    if chain.only and chain.requested:
+        # Run one at a time, as another tool does, they agree by the run ID.
+        for parent in doc.get("after", []):
+            found = db.execute(
+                f"SELECT COALESCE({STORED_DATE},{HANDED_DATE}) AS day FROM runs"
+                " WHERE job=? AND run_id=? AND day IS NOT NULL ORDER BY rowid LIMIT 1",
+                (parent, chain.requested),
+            ).fetchone()
+            if found:
+                chain.handed.setdefault(parent, found["day"])
     dates = {chain.handed.get(parent) for parent in doc.get("after", [])}
     inherited = dates.pop() if len(dates) == 1 else None
     if not rule:
@@ -1371,7 +1596,7 @@ def left_out(jobs, deps, missed, failed, chain):
     )
 
 
-def earlier(row):
+def earlier(row, began):
     """What history keeps of a run of a row which is about to go on."""
     failed = next(
         (
@@ -1387,7 +1612,42 @@ def earlier(row):
         duration=row["duration"],
         step=failed[0],
         error=failed[1],
+        **({"began": began} if began else {}),
     )
+
+
+def fold_attempts(root, db, name, run_id, state):
+    """A scheduled run which was ended before it was done runs again under its
+    own ID. It stays one run of history, which tells of the earlier tries."""
+    rows = db.execute(
+        "SELECT rowid,started,status,duration,steps,sources FROM runs WHERE job=?"
+        " AND run_id=? AND status NOT IN ('success','not_run','running')"
+        " ORDER BY rowid",
+        (name, run_id),
+    ).fetchall()
+    for old in rows:
+        before = json.loads(old["sources"]).get(recovery.KEY, {})
+        state.setdefault("attempts", []).extend(before.get("attempts", []))
+        state["attempts"].append(earlier(old, before.get("began")))
+        # What it kept to be resumed with is for this run no longer.
+        for entry in before.get("inputs", {}).values():
+            if "file" in entry:
+                recovery.discard(root, entry)
+        db.execute("DELETE FROM runs WHERE rowid=?", (old["rowid"],))
+
+
+def drop_repeat(root, name, run_id, row, steps):
+    """A run which ended and runs again, because its end was not noted, adds
+    nothing and no line."""
+    if any(wrote(step) for step in steps.values()):
+        return
+    with suppress(sqlite3.Error, StoreError), database(root) as db:
+        db.execute(
+            "DELETE FROM runs WHERE rowid=? AND EXISTS (SELECT 1 FROM runs"
+            " WHERE job=? AND run_id=? AND status='success' AND rowid<?)",
+            (row, name, run_id, row),
+        )
+        db.commit()
 
 
 def _say_stopped(root, name):
@@ -1416,8 +1676,8 @@ def _say_stopped(root, name):
 def _execute_noting_stop(root, item, run_id, results, chain, turn, **more):
     try:
         return _execute(root, item, run_id, results, chain, turn, **more)
-    except (SystemExit, KeyboardInterrupt, InterruptedError):
-        if turn.stopped():
+    except (SystemExit, KeyboardInterrupt, InterruptedError) as exc:
+        if turn.stopped() or turns.by_hand(exc):
             _say_stopped(root, item["id"])
         raise
 
@@ -1477,6 +1737,26 @@ def keep_first(results, first):
             said += [note for note in notes if note not in said]
 
 
+def unchanged_job(state, steps, base):
+    """Whether the steps are those which the run of ``state`` was made of."""
+    return set(state["signatures"]) == set(steps) and all(
+        state["signatures"][k] == recovery.signature(steps, k, base) for k in steps
+    )
+
+
+def read_again(db, job, run_id):
+    """How often a run of this ID has been held, which its raw copies count."""
+    row = db.execute(
+        "SELECT status,sources FROM runs WHERE job=? AND run_id=?"
+        " AND status!='not_run' ORDER BY rowid DESC LIMIT 1",
+        (job, run_id),
+    ).fetchone()
+    if not row:
+        return 0
+    state = json.loads(row["sources"]).get(recovery.KEY) or {}
+    return state.get("again", 0) + (row["status"] == "held")
+
+
 def _execute(root, item, run_id, results, chain, turn, again=None):
     from . import memory
 
@@ -1491,6 +1771,14 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
         failure.memory = None
         raise failure from exc
     # Before the row which names it, and without the lock of the history.
+    if chain.scheduled and (refused := incremental.schedule_refusals(doc["steps"])):
+        step, table = refused[0]
+        incremental.require(
+            False,
+            f"only new files reach this step, so {table} can miss or repeat rows, "
+            "and a scheduled run refuses this job",
+            step,
+        )
     definition = job_versions.keep(root, item["version"])
     if definition == "failed":
         if chain.on_unkept:
@@ -1501,7 +1789,11 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
     turn.start(chain.deadline, chain.tell)
     with database(root) as live:
         started = datetime.now(timezone.utc).isoformat()
-        resuming = again is not None or chain.resume and name == chain.target
+        accepting = chain.accept and name == chain.target and again is None
+        held_steps = None  # Of the held run which is being loaded.
+        resuming = (
+            again is not None or accepting or chain.resume and name == chain.target
+        )
         policy = retries.policy(doc["retry"], chain.retry)
         with live:
             recover(live, name, root)
@@ -1510,7 +1802,9 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                     "SELECT rowid,* FROM runs WHERE job=? ORDER BY rowid DESC LIMIT 1",
                     (name,),
                 ).fetchone()
-                require(previous, "No failed run to resume")
+                require(
+                    previous, holding.ACCEPT_NONE if accepting else "No failed run to resume"
+                )
                 requested = chain.requested if again is None else run_id
                 if requested and previous["run_id"] != requested:
                     older = live.execute(
@@ -1519,10 +1813,23 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                     ).fetchone()
                     require(older, f"Unknown run {requested} for {name}")
                     raise ValueError("newer_run")
-                require(
-                    previous["status"] in ("partial", "failed", "interrupted"),
-                    "No failed run to resume",
-                )
+                before = json.loads(previous["sources"]).get(recovery.KEY) or {}
+                if accepting:
+                    require(
+                        before.get("held")
+                        and previous["status"]
+                        in ("held", "partial", "failed", "interrupted"),
+                        holding.ACCEPT_NONE,
+                    )
+                    require(
+                        unchanged_job(before, doc["steps"], Path(item["path"]).parent),
+                        holding.ACCEPT_CHANGED,
+                    )
+                else:
+                    require(
+                        previous["status"] in ("partial", "failed", "interrupted", "held"),
+                        "No failed run to resume",
+                    )
                 run_id = previous["run_id"]
                 row = previous["rowid"]
                 state = json.loads(previous["sources"]).get(recovery.KEY)
@@ -1542,6 +1849,30 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                     "Resume it without --transform-only",
                 )
                 chain.transform_only = state["transform_only"]
+                chain.chose = chain.chose or bool(state.get("chosen_date"))
+                if accepting:
+                    require("replay" in state, holding.ACCEPT_GONE)
+                    require(
+                        recovery.reason(root, state) != "not_kept", holding.ACCEPT_BIG
+                    )
+                    with connections.project(root):
+                        holding.refuse(
+                            engine.storage.catalog(root), state["replay"], run_id
+                        )
+                    state["accepted"] = dict(at=started)
+                    state.pop("refused", None)
+                    # What its steps said stays, should it be refused yet.
+                    held_steps = previous["steps"]
+                elif previous["status"] == "held":
+                    # Nothing of it was loaded, and what it read may have been
+                    # put right since: all of it is read again.
+                    for entry in state["inputs"].values():
+                        if "file" in entry:
+                            recovery.discard(root, entry)
+                    state.update(inputs={}, receipts=[], created=time.time())
+                    state["again"] = state.get("again", 0) + 1
+                    for key in ("held", "replay", "refused"):
+                        state.pop(key, None)
                 rule = fixed_date(live, name, doc, run_id, chain, state=state)
             else:
                 rule = fixed_date(live, name, doc, run_id, chain)
@@ -1549,16 +1880,28 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                     doc["steps"], chain.transform_only, Path(item["path"]).parent
                 )
                 state["job_file"] = recovery.job_file(root, Path(item["path"]))
+                state["began"] = beginning(chain)
                 state["append_targets"] = append_targets(doc["steps"])
                 if chain.from_start and name == chain.target:
                     state["from_start"] = True
+                # Only a job with a date rule takes a chosen date.
+                if rule and (chain.chosen or chain.chose) and not chain.scheduled:
+                    # Kept, for a resume does not ask for the date again.
+                    state["chosen_date"] = True
                 state["definition"] = definition
+                if chain.requested:
+                    if again_of := read_again(live, name, run_id):
+                        state["again"] = again_of
                 if rule:
                     state.update(run_date=rule[1], run_timezone=rule[0]["timezone"])
                 elif day := chain.handed.get(name):
                     state["handed_date"] = day
                 if chain.night:
                     state["night"] = True
+                if chain.scheduled:
+                    state["scheduled"] = chain.scheduled.isoformat()
+                if chain.scheduled and chain.requested:
+                    fold_attempts(root, live, name, run_id, state)
                 # The row which said that the job was held back becomes the
                 # first attempt of this one.
                 held = live.execute(
@@ -1568,9 +1911,9 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                 ).fetchone()
                 if held:
                     said = json.loads(held["sources"]).get("icebrewer:not_run", {})
-                    state["attempts"] = [
+                    state.setdefault("attempts", []).append(
                         dict(said, started=held["started"], status="not_run")
-                    ]
+                    )
                     live.execute("DELETE FROM runs WHERE rowid=?", (held["rowid"],))
                 row = live.execute(
                     "INSERT INTO runs(job,run_id,started,status,duration,steps,sources,revision) VALUES (?,?,?,'running',0,'{}',?,?)",
@@ -1584,7 +1927,10 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                 ).lastrowid
         if not resuming:
             recovery.sweep(root, live, name)
-        with run_date.bound(*(rule or (None,))):
+        with (
+            run_date.bound(*(rule or (None,))),
+            files.settled(chain.scheduled) as unsettled,
+        ):
             start = time.monotonic()
 
             def save():
@@ -1611,7 +1957,10 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                 prepare(journal)
                 # A run which goes on only for want of memory is no new attempt.
                 if again is None:
-                    state.setdefault("attempts", []).append(earlier(previous))
+                    state.setdefault("attempts", []).append(
+                        earlier(previous, state.get("began"))
+                    )
+                    state["began"] = beginning(chain)
                 if chain.night:
                     state["night"] = True
                 state["definition"] = definition
@@ -1624,6 +1973,15 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                         "UPDATE runs SET status='running',started=?,revision=?,sources=? WHERE rowid=?",
                         (started, now, json.dumps({recovery.KEY: state}), row),
                     )
+
+            # What the code of each step was, which the file does not say.
+            codes = {
+                k: dict(code_sha=found)
+                for k, s in doc["steps"].items()
+                if s.get("type") in ("python", "collect")
+                and s.get("code")
+                and (found := _fingerprint(Path(item["path"]).parent, s["code"]))
+            }
 
             def progress(key, steps, execution_order):
                 # Do not replace a signal exception already unwinding the CLI.
@@ -1640,6 +1998,7 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                     plan[k] = dict(
                         title=step.get("name") or step.get("table") or k,
                         **step_record(step, value, rule, observations.get(k)),
+                        **codes.get(k, {}),
                     )
                     if step.get("save_raw") and not plan[k].get("raw"):
                         # The raw table to show while the step runs. What
@@ -1664,6 +2023,7 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
             observations = {}
             meter = None
             report = None
+            gate = None
             status = "failed"
 
             def record():
@@ -1682,7 +2042,9 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                         value = dict(outcome="already_loaded")
                     steps[k] = step_record(
                         doc["steps"].get(k, {}), value, rule, observations.get(k)
-                    )
+                    ) | codes.get(k, {})
+                if held_steps and state.get("refused") and status == "held":
+                    steps = json.loads(held_steps)
                 chain_steps.update(steps)
                 # A Stop which comes now waits for how the run ended.
                 with turns.writing(note=True), database(root) as db:
@@ -1706,6 +2068,7 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                 for k, value in results.items():
                     if not value.pop("publishing", False):
                         continue
+                    refused = "Publication conflict" in str(value.get("error"))
                     if "committed" in value:
                         state["loaded"][k] = value["committed"]
                     else:
@@ -1719,6 +2082,12 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                             value["outcome"] = "needs_reconciliation"
                     if k in state["loaded"]:
                         value["committed"] = state["loaded"][k]
+                    # A commit which was refused and arrived all the same, or
+                    # cannot be looked for, is no race which was plainly lost.
+                    if refused and (
+                        k in state["loaded"] or k in state.get("uncertain", [])
+                    ):
+                        state["arrived"] = True
 
             # What the last attempt made of the steps, and what it used.
             last_results = {}
@@ -1728,7 +2097,7 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
             attempt_start = start
 
             def attempt(previous):
-                nonlocal journal, meter, report, started, attempt_start
+                nonlocal journal, meter, report, started, attempt_start, gate
                 if previous is not None:
                     last_results.clear()
                     last_results.update(results)
@@ -1758,6 +2127,17 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                     for k, value in last_results.items():
                         if k in results and value.get("committed") is not None:
                             results[k] = value
+                gate = holding.Gate(
+                    root,
+                    name,
+                    doc,
+                    revision(item["version"]),
+                    Path(item["path"]).parent,
+                    # A date which somebody chose, or a read from the start,
+                    # is not what the job usually does.
+                    skip=bool(state.get("chosen_date") or state.get("from_start")),
+                    replay=state["replay"] if state.get("accepted") else None,
+                )
                 try:
                     with (
                         connections.project(root),
@@ -1778,18 +2158,24 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                             doc,
                             Path(item["path"]).parent,
                             run_id,
+                            date_guard=date_guard(root, name, run_id, chain),
                             results=results,
                             catalog_root=root,
                             progress=progress,
                             published_rows=chain.published,
                             transform_only=chain.transform_only,
                             from_start=state.get("from_start", False),
+                            same_source=chain.same_source and name == chain.target,
+                            new_tables=chain.new_tables if name == chain.target else None,
+                            was=chain.was if name == chain.target else None,
+                            shown=chain.shown if name == chain.target else None,
                             observations=observations,
                             journal=journal,
                             retry=resuming or previous is not None,
                             job=state["job_file"],
                             parallel=chain.parallel,
                             on_repeat=chain.on_repeat,
+                            gate=gate,
                         )
                 finally:
                     if meter is not None:
@@ -1828,7 +2214,8 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                         status="partial" if state["loaded"] else "failed",
                         duration=time.monotonic() - attempt_start,
                         steps=json.dumps(chain_steps, default=str),
-                    )
+                    ),
+                    state.get("began"),
                 )
                 if chain.on_retry:
                     chain.on_retry(name, waiting, str(exc))
@@ -1857,16 +2244,27 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                 )
                 if rule:
                     result["run_date"] = rule[1]
+                if unsettled:
+                    result["files_left"] = len(unsettled)
+                    left = strings("en")["scheduleLeft"]
+                    print(left.format(count=len(unsettled)), file=sys.stderr)
                 status = "success"
                 # A success which cannot be written is reported like a
                 # failure, with the tables which are loaded.
                 record()
+                if chain.scheduled and chain.requested:
+                    drop_repeat(root, name, run_id, row, chain_steps)
                 return result
             except (Exception, SystemExit, KeyboardInterrupt) as exc:
                 status = "failed"
                 settle()
                 if state["loaded"]:
                     status = "partial"
+                if isinstance(exc, holding.Held):
+                    status = "held"
+                    state.pop("accepted", None)
+                    state["held"], state["replay"] = exc.held, gate.kept
+                    chain.on_hold[name] = exc.held
                 if isinstance(exc, (KeyboardInterrupt, SystemExit, InterruptedError)):
                     for k, value in results.items():
                         if value.get("status") == "running":
@@ -1882,7 +2280,7 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                                 )
                     name_interruption(results)
                     state["interrupted"] = True
-                    if turn.stopped():
+                    if turn.stopped() or turns.by_hand(exc):
                         # Somebody pressed Stop: nothing failed or has to be put
                         # right.
                         state["stopped"] = True
@@ -1907,11 +2305,52 @@ def _execute(root, item, run_id, results, chain, turn, again=None):
                 text = f"{exc}{suffix}"
                 if not isinstance(exc, engine.Several) and not chain.missing:
                     text = f"{loc}: {text}"
-                failure = ValueError(text)
+                if isinstance(exc, holding.Held):
+                    failure = holding.Held(exc.held)
+                    failure.transient, failure.passes = False, True
+                else:
+                    failure = ValueError(text)
                 failure.status = status
+                # What a schedule decides by, and what it says of the failure:
+                # this exception takes the place of the one which knew.
+                failure.needs_person = getattr(exc, "needs_person", False)
+                if not isinstance(exc, holding.Held):
+                    if isinstance(said := getattr(exc, "transient", None), bool):
+                        failure.transient = said
+                    failure.passes = not state.get("arrived") and getattr(
+                        exc, "passes", retries.passes(exc)
+                    )
+                key, step_error = next(
+                    ((k, v["error"]) for k, v in results.items() if v.get("error")),
+                    (None, str(exc)),
+                )
+                failure.kept = (
+                    str(exc)  # A table and two counts, which history may keep.
+                    if isinstance(exc, holding.Held)
+                    else history_error(
+                        doc["steps"].get(key, {}),
+                        step_error,
+                        rule,
+                        differ=results.get(key, {}).get("columns_differ"),
+                    )
+                )
+                if (
+                    state.get("accepted")
+                    and not state["loaded"]
+                    and not state.get("uncertain")
+                    and not state.get("interrupted")
+                    and not isinstance(exc, holding.Held)
+                ):
+                    # Nothing was loaded, so it is held as before, and says why.
+                    status = failure.status = "held"
+                    state["refused"] = holding.why(failure.kept)
+                    del state["accepted"]
                 failure.resume_target = name if name != chain.target else None
                 reason = recovery.reason(root, state)
                 failure.resume = dict(available=reason is None, reason=reason)
+                if getattr(exc, "no_resume", False):
+                    state["no_resume"] = True
+                    failure.resume = dict(available=False, reason=None)
                 failure.loaded = [state["targets"][k] for k in state["loaded"]]
                 failure.appended = loaded_appends(state, doc["steps"])
                 failure.needs_reconciliation = [
@@ -1960,6 +2399,8 @@ def active_run():
     global _running
     with _activity:
         check_stop()
+        if not _running:
+            turns.asked_by_hand = turns.left_by_hand = False
         _running += 1
     try:
         yield
@@ -1993,6 +2434,7 @@ def run(
     candidate=None,
     on_wait=None,
     on_repeat=None,
+    on_date=None,
     on_unused_date=None,
     on_unkept=None,
     date=None,
@@ -2004,6 +2446,14 @@ def run(
     now=None,
     source=None,
     from_start=False,
+    scheduled=None,
+    leave_out=(),
+    hold=None,
+    same_source=False,
+    new_tables=None,
+    was=None,
+    shown=None,
+    accept=False,
 ):
     """Run a job and those which wait for it, each in its turn.
 
@@ -2019,6 +2469,11 @@ def run(
             "--from-start cannot be used with --resume. A resumed run reads as it "
             "first did. Run without --resume"
         )
+    if accept and (resume or from_start or date is not None or transform_only):
+        raise ValueError(
+            "--accept loads the held run as it was read. "
+            "It cannot be used with --resume, --from-start, --date or --transform-only"
+        )
     if date is not None:
         date = run_date.parse_date(date).isoformat()
     if parallel is not None:
@@ -2028,11 +2483,14 @@ def run(
     # Editor counts give way until this run and the ones after it have ended.
     with memory.running():
         chain = notify.Chain()
+        chain.root = root
         chain.retry = retry
         chain.on_retry = on_retry
         chain.resume = resume
+        chain.accept = accept
         chain.parallel = parallel
         chain.on_repeat = on_repeat
+        chain.on_date = on_date
         chain.on_unkept = on_unkept
         chain.requested = run_id
         # One instant, so that jobs which run next agree about today.
@@ -2045,6 +2503,12 @@ def run(
         chain.target = file_id(root, target) if isinstance(target, Path) else target
         chain.transform_only = transform_only
         chain.from_start = from_start
+        chain.scheduled, chain.hold, chain.only = scheduled, hold, only
+        chain.leave_out = frozenset(leave_out)
+        chain.same_source = same_source
+        chain.new_tables = new_tables
+        chain.was = was
+        chain.shown = shown
         chain.missing = None
         if date_unused(root, target, date, downstream=not only):
             chain.unused_date = date
@@ -2098,11 +2562,21 @@ def run(
                         )
             success = started = True
             return result
+        except ValueError as exc:
+            started = True
+            if accept and not isinstance(exc, (AlreadyRunning, holding.Held)):
+                said = history_error({}, holding.why(str(exc)), None)
+                holding.note_refusal(root, chain.target, said)
+            raise
         except turns.NotStarted:
             # Nothing ran, so there is no failure to tell anyone about.
             raise
-        except BaseException:
+        except BaseException as exc:
             started = True
+            # A Stop which a person asked for is news to nobody.
+            chain.stopped = isinstance(
+                exc, (InterruptedError, KeyboardInterrupt, SystemExit)
+            ) and (turns.by_hand(exc) or turns.left_by_hand)
             raise
         finally:
             if started:
@@ -2163,7 +2637,7 @@ def _run(root, target, run_id, only, results, chain, expected, candidate, held):
     name = file_id(root, target) if isinstance(target, Path) else target
     if candidate:
         text = candidate["version"]
-        called = turns.title(text, name)
+        called = turns.title(text, shown_name(name, target))
     else:
         _, called, text = turns.named(root, target) or (name, name, "")
     asks = turns.asks(
@@ -2214,6 +2688,7 @@ def _run(root, target, run_id, only, results, chain, expected, candidate, held):
             failed = exc
     chain.deadline, chain.skip = None, False
     after = [] if only else reached(deps, target)
+    after = [k for k in after if k not in chain.leave_out]
     if failed:
         exc = failed
         exc.not_run = left_out(jobs, deps, after, target, chain)
@@ -2271,6 +2746,7 @@ def _run(root, target, run_id, only, results, chain, expected, candidate, held):
         if chain.stop_on_failure:
             missed = [k for k in after if k not in done and k != first]
         exc.not_run = left_out(jobs, deps, missed, first, chain)
+        exc.also_raised = dict(failures)
         exc.also_failed = [
             dict(
                 job=job,

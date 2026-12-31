@@ -1,5 +1,7 @@
 // What every page does, as activation.html does it for the pages in HTML.
 import { t } from "./i18n.ts";
+import { can } from "./can.ts";
+import { followRole } from "../ui/rail.ts";
 
 /** The browser's own "Failed to fetch" says neither what happened nor what
  * helps. A page shows the sentence where it shows any error; clear is for a page
@@ -19,7 +21,7 @@ export function nameSilentServer({
   const look = () => {
     clearTimeout(probe);
     probe = setTimeout(() => {
-      asking("/busy", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
+      asking(can("busy") ? "/busy" : "/me", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
     }, 3000);
   };
   const asking: typeof fetch = async (input, options) => {
@@ -91,6 +93,7 @@ export function guardDoublePress() {
 
 /** Marks a stuck bar, and keeps focused controls from scrolling in underneath it. */
 export function watchBars() {
+  followRole();
   function fit(bar: HTMLElement) {
     const page = bar.dataset.bar === "page",
       box = page ? document.documentElement : bar.parentElement;

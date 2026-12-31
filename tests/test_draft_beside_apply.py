@@ -80,6 +80,6 @@ def test_the_same_edit_in_the_file_beside_an_unfinished_row(tmp_path, browser): 
         path = tmp_path / "orders.yaml"
         path.write_text(path.read_text() + "\n# same steps\n")
         dialog = page.locator("#conflict[open]")
-        page.click("#compareChanged", timeout=15000)
+        page.click("#compareChanged", timeout=60_000)
         expect(dialog).to_contain_text("only your draft holds")
         expect(page.locator('[data-f="1:col"]')).to_have_count(1)

@@ -1,6 +1,6 @@
 # Icebrewer guide
 
-[Korean](guide.ko.md) · [ETL and ELT](elt.md) · [Export tables](export.md) · [Connections](connections.md) · [Docker](docker.md) · [Maintenance](maintenance.md) · [Running every day](operations.md) · [Table care](care.md) · [Change history](changes.md)
+[Korean](guide.ko.md) · [ETL and ELT](elt.md) · [Export tables](export.md) · [Connections](connections.md) · [Docker](docker.md) · [Maintenance](maintenance.md) · [Running every day](operations.md) · [Collecting](collect.md) · [Schedules](schedule.md) · [Airflow](airflow.md) · [Table care](care.md) · [Change history](changes.md)
 
 Icebrewer is a local visual editor and command-line runner for Apache Iceberg.
 Read files or Iceberg snapshots, transform rows with DataFusion, and publish
@@ -143,7 +143,9 @@ sample files in `example/` without replacing files, and runs nothing.
 Use `icebrewer ui` to browse registered jobs or `icebrewer ui file.yaml` to edit a file.
 From the editor, choose **Jobs** → **New job**, enter a name and check the suggested filename. **Open** starts a blank editor. The first **Save job** or **Run** writes and registers the YAML file. **Project files** lists up to 30 unregistered definitions in the project folder. Opening one leaves it unregistered. Choose **Register** on its row to validate and register it without loading a table.
 Pass a different YAML path or use `--port` to change the port. The server
-binds to 127.0.0.1. Use one browser tab and trusted pipelines.
+binds to 127.0.0.1 and asks for no sign-in; see
+[sign-in and permissions](sign-in.md) to let several people use it. Use one
+browser tab and trusted pipelines.
 
 ![The jobs list with run dates, table row counts and recent results](media/jobs.png)
 
@@ -223,8 +225,8 @@ binds to 127.0.0.1. Use one browser tab and trusted pipelines.
   input. Check how many tables loaded before retrying. When available, **Resume**
   keeps the run ID and skips work already done. **Run from the start** creates
   a new run and can append the same rows again.
-- The gear at the bottom of the left bar opens connections and the save
-  location, the memory limit and the language. In **Settings**, leave
+- **Connections** on the left bar holds connections and the save location,
+  the memory limit and the language. There, leave
   **Parallel steps** on **Auto** or set a maximum. **History** stands on the
   left bar; **•••** at the top has it too, with **Arrange**.
 - A job opens on its whole graph. The settings column appears when you select a
@@ -280,6 +282,9 @@ binds to 127.0.0.1. Use one browser tab and trusted pipelines.
   Icebrewer keeps damaged or incompatible drafts in separate `.aside` files when possible.
   If it cannot read the file, it leaves it in place and retries when idle.
   Use **Save job** to keep your changes while the warning is visible.
+- A draft written with [sign-in](sign-in.md) on also says whose it is. Icebrewer 0.4.0
+  does not read such a draft: a project which goes back to 0.4.0 has it set aside as
+  damaged and not restored. The job files are not affected.
 - A job has one draft. When two tabs or browsers edit it, or the file is changed
   outside the editor, the page says so, by whom where it can tell, and keeps your
   changes. **Save job** then shows how yours differs: load the other version,
@@ -818,6 +823,78 @@ range or reference rule per column. Choosing such a kind again opens the rule
 you have. More columns in the duplicate rule are checked together as one
 combination, not one by one.
 
+## Held runs
+
+A run does not load a table which would get **0 rows, or less than a tenth of
+its usual rows**. Nothing of the run is committed, tables which are loaded
+together included, and the run is `held`: the tables keep what they had, the
+jobs after it do not start, a schedule goes on at the next time, and the job's
+`retry` does not repeat it. It applies from the fifth successful run. "Usual"
+is the median of the last five runs which loaded the table in the same way. A
+first load, a run of a date you chose for a job which has a `run_date` (also
+when it is resumed) and a `--from-start` run are not compared. A job without
+`run_date` is compared also in a run of all jobs with `--date`. A held run which you load once does not
+count, so it does not change what is usual.
+
+Runs are compared only where the steps which feed the table are the same as
+now.
+
+| Case | What happens |
+| --- | --- |
+| The rows drop and nothing was changed | held |
+| You loaded a held run once, and the next run is as low | held again. If the low number is the new normal, set the job's `hold:` |
+| You changed a step which feeds the table, such as a filter | the first run after it is not held: saving and running already showed the numbers before and after. The rule starts again once five runs of the changed job have succeeded |
+| You changed another part of the job | compared as before |
+
+| Way of loading | Held when the job says nothing | With `hold: true` |
+| --- | --- | --- |
+| `overwrite` | yes | yes |
+| `upsert` with `remove_missing` | yes | yes |
+| `append`, `upsert`, `replace_date` | no: few rows can be normal | yes, also with `adding: true` |
+| `replace_from` | never | never |
+| Only new input: `only_new` files, an incremental database read, a `collect` step with a position | never: no new row is normal | never |
+
+Set it for one job, in the file or under any of its runs in the run history:
+
+```yaml
+hold: false            # never hold this job
+# hold: {below: 0.5}   # hold below half of the usual rows
+# hold: true           # also hold append, upsert and replace_date
+# hold: {below: 0.5, adding: true}
+```
+
+The form on a run writes only what you change. Tables which are added to are
+held only when you switch that on; the form names them.
+
+The page of a held run shows where the rows dropped, what differs from the last
+usual run (and from the last success too, where that is another, such as a run
+which you loaded once) and the first rows which the filter left out. Those rows are read again
+from the source when you open the page and are kept nowhere. They are read
+within the memory limit of a job, and you can stop the reading; the page says
+when they are too large to show, or when the source has changed since.
+
+If the data is right, press **It is right, load it this once**, or run
+`icebrewer run JOB --accept`. It loads exactly the data of the held run, for all
+its tables, without asking a source again, and the run records when. It needs
+the permission to run jobs. It is not possible, and you run again, when the job
+or a source file changed, a table was loaded since, a newer run started, seven
+days have passed, or the data was larger than what a run keeps
+(`ICEBREWER_KEEP_BYTES`). Compaction and other table care, which leave the rows
+as they were, are no load. The page says so before you press. A load which is
+refused or fails leaves the run held, with the reason. The command exits with
+status 4 for a held run, so an Airflow task fails with the message.
+
+After repairing the source, ask again: the same run ID, `--resume` and a cleared
+Airflow task read everything once more. Only the automatic retries inside one
+run do not repeat a held run. A raw table of `save_raw` is written while the
+source is read, so it is written also when the run is held.
+
+A check can report without stopping the load:
+
+```yaml
+check: {not_null: [amount], warn_only: true}
+```
+
 ## Preview a job
 
 **Preview** opens a window with every step you see and publishes nothing. The list
@@ -893,7 +970,10 @@ time. A job which failed holds back the jobs which need it, and only those.
 the jobs which were held back or never started, and leaves the rest alone. A job
 which has succeeded since, after the jobs it waits for did, is left alone too.
 A job with a newer failed run is not resumed: resume it by itself with
-`run JOB --resume`. Jobs registered after that run are not part of it. Starting
+`run JOB --resume`. A run of all jobs succeeds only when every job of it has
+succeeded, in it or by a later run of its own. While one has not, a resume ends
+with exit status 1, names those jobs and why, and tells no success to a hook.
+Jobs registered after that run are not part of it. Starting
 `run --all` again instead of resuming loads every job again, so `append` tables
 get the same rows twice.
 
@@ -909,8 +989,9 @@ history to see every job of that run, and choose **Resume** there. History keeps
 
 Each job of the run takes its own [turn](#waiting-for-a-turn), so `--all` takes
 no `--wait` or `--skip-if-waiting`. To end a run of all jobs which was started on
-a page or by a schedule, press **Stop the whole run** on its job which runs, on
-**Jobs**: every job of it ends, and `--resume` finishes it later. **Cancel** on a job of the run
+a page or by a schedule, press **Stop the whole run** on its job which runs or
+waits, on **Jobs**: every job of it ends at once, also one which waits to be
+tried again, and `--resume` finishes it later. **Cancel** on a job of the run
 which still waits takes only that job out: the jobs which need it do not run, and
 the others go on. Ctrl+C ends a run started in a terminal.
 
@@ -994,9 +1075,10 @@ of its own, such as Airflow, does not need both.
 
 ## Run on a timer
 
-Icebrewer has no scheduler. [Running jobs every day](operations.md) has a cron
-recipe which neither doubles nor skips a load, launchd, systemd and Airflow, and
-how to hand over input files.
+[Schedules](schedule.md) run jobs on this computer, and [Airflow](airflow.md) can
+run them too. [Running jobs every day](operations.md) has a cron recipe which
+neither doubles nor skips a load, launchd, systemd and Airflow, and how to hand
+over input files.
 
 ## Read only changed rows
 
@@ -1223,8 +1305,9 @@ The SQLite
 catalog checks main's history during publication. A REST catalog may miss
 an intervening commit if main was rolled back to its original snapshot
 before publication.
-There is no built-in scheduler or multi-user access control. Start runs from cron,
-Airflow or [another scheduler](#with-a-scheduler), and pass `--date` to choose the day.
+[Sign-in and roles](sign-in.md) guard the browser editor only. Start runs with
+[schedules](schedule.md), or from cron, Airflow or [another scheduler](#with-a-scheduler)
+and pass `--date` to choose the day.
 
 ```sh
 uv pip install -e '.[avro,s3,mysql,postgres,pdf,vectors]' pytest pypdf

@@ -122,11 +122,32 @@ server still binds only container loopback.
 your computer it shows only the folders you mounted, along with the image's own
 files. Mount a data folder at its original path to choose from it.
 
-**There is no login.** Omitting `127.0.0.1` in the publish rule can let
-anyone on the network read data and run jobs with your credentials.
-Host and Origin checks cannot prevent a direct client from supplying
-matching headers. Use a trusted machine and keep untrusted containers
-off the editor network. Never enable this option on an exposed host.
+**Sign-in is on.** Sign in as `admin` with `icebrewer-admin` and choose a
+password of your own; see [sign-in and permissions](sign-in.md). Keep
+`127.0.0.1` in the publish rule: without it anyone on the network can reach the
+editor, and the documented password opens a new project. To run without
+sign-in, add `--no-sign-in` after `ui`; then whoever reaches the port can read
+data and run jobs with your credentials.
+
+This container has no crontab, so it does not start
+[schedules](schedule.md#in-a-container) by itself. Run a second one beside it,
+from the same project folder, and share `/tmp` so that the editor sees and stops
+a scheduled run:
+
+```sh
+docker run -d --name icebrewer-scheduler --restart unless-stopped --memory 3g \
+  --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" -v icebrewer-line:/tmp \
+  -e XDG_CONFIG_HOME="$PWD/.icebrewer/config" \
+  icebrewer:local schedule run
+```
+
+Add `-v icebrewer-line:/tmp -e XDG_CONFIG_HOME="$PWD/.icebrewer/config"` to the
+editor's command too. Settings and secrets which runs need, such as connection
+variables, go to both. `docker stop icebrewer-scheduler` ends it, and stops a
+run which is going; the next start runs it again.
+
+To open the editor to others, use [`--url`](sign-in.md#the-first-password-on-a-server)
+with `--host 0.0.0.0` behind a proxy with HTTPS, instead of `--publish-port`.
 
 ## Cache, credentials and connections
 
@@ -166,7 +187,7 @@ Use [verified TLS](database.md) and least-privilege accounts.
 ## Compose and external schedules
 
 From the project, set `GUIDES` to the checkout's docs directory. Use
-[editor only](compose.editor.yaml) or have cron or another scheduler
+[the editor with its schedules](compose.editor.yaml) or have cron or another scheduler
 invoke the [one-shot job](compose.run.yaml) with the same environment
 as above. It runs `shop_sales.yaml`, which is safe to repeat; put your own
 repeatable job in its `command`. The examples cap Docker memory at 3 GiB
@@ -175,7 +196,7 @@ and pass through `ICEBREWER_MEMORY` if set.
 ```sh
 export PROJECT="$(pwd -P)" RUN_AS="$(id -u):$(id -g)"
 export GUIDES=/absolute/path/to/icebrewer/docs
-docker compose -f "$GUIDES/compose.editor.yaml" up editor
+docker compose -f "$GUIDES/compose.editor.yaml" up
 # In the scheduler
 docker compose -f "$GUIDES/compose.run.yaml" run --rm -T daily
 ```
@@ -206,3 +227,59 @@ shop_sales = DockerOperator(
     mounts=[Mount(source=project, target=project, type="bind")],
 )
 ```
+
+## Kubernetes
+
+[kubernetes.yaml](kubernetes.yaml) runs **one** editor with sign-in: a
+Deployment with one pod, a volume for the project, the first password as a file
+from a Secret, HTTPS at the Ingress and `/healthz` as the probe. Do not add
+replicas: the accounts, jobs and local tables are files of one project folder.
+
+The file sets `XDG_CONFIG_HOME` to a folder on the volume, so that the memory
+choice outlives the pod. `/tmp` is an `emptyDir`: a job which needs more than its
+memory writes there, so the root filesystem can be read-only.
+
+The pod has a second container, `scheduler`, which runs `icebrewer schedule run`:
+it starts the [schedules](schedule.md#in-a-container) saved in the editor. Both
+containers have the same image, volume, settings and `/tmp`, so the editor sees
+and stops a scheduled run. Each has a limit of 3 GiB, and runs still wait for one
+another.
+
+Before you apply it, push the image to a registry which your cluster reads and
+put its name in the file, set your host name in place of `ice.example.com` (also
+in `--url`), and set `--trusted-proxy` to the address range your Ingress
+controller connects from. You need an Ingress controller and a certificate.
+
+```sh
+docker build -t icebrewer:local .
+kubectl create secret generic icebrewer \
+  --from-literal=first-password="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
+kubectl create secret tls icebrewer-tls --cert=tls.crt --key=tls.key
+kubectl apply -f docs/kubernetes.yaml
+kubectl rollout status deployment/icebrewer
+kubectl get secret icebrewer -o jsonpath='{.data.first-password}' | base64 -d
+kubectl exec deployment/icebrewer -- icebrewer users list
+```
+
+The last line but one prints the first password of `admin`. The last one works
+once the accounts exist, which is as soon as the editor has started. A new pod
+finds the same project on the volume. While a new pod starts, the address
+answers `503` for a few seconds.
+
+Keep the Secret `icebrewer`. The password in it is used only for a new project,
+but the pod does not start without the Secret and its key `first-password`. If
+the pod does not become ready, `kubectl describe pod -l app=icebrewer` names a
+Secret or volume which is missing, and `kubectl logs deployment/icebrewer` says
+why the editor stopped.
+
+The Ingress controller has to pass on the address of the person. Where its
+Service has `externalTrafficPolicy: Cluster`, the usual setting, k3s and others
+put an address of the cluster in its place. Then the record shows that address
+for everybody, and twenty wrong passwords from anywhere make everybody wait,
+`admin` too. Set `externalTrafficPolicy: Local` on the Service of the
+controller, in the way its own settings are kept.
+
+We tried this file on a local k3s cluster (k3d) with its Traefik and a
+self-signed certificate, also with a read-only root filesystem. We have not tried it on a managed cloud cluster, with
+another Ingress controller, with a network drive as the volume, or with company
+sign-in inside the cluster.

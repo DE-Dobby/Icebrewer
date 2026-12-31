@@ -68,7 +68,7 @@ function Row({ run }: { run: Run }) {
         {run.run_date ? <small className="runDate">{t("rdName")} {run.run_date}</small> : null}
       </th>
       <td><Chip status={run.stopped ? "stopped" : run.status} waits={!!run.retry} /></td>
-      <td className={"what" + (run.status !== "not_run" && run.reason ? " stopped" : "")}>
+      <td className={"what" + (run.status === "held" ? " held" : run.status !== "not_run" && run.reason ? " stopped" : "")}>
         <span title={happened(run)}>{happened(run)}</span>
       </td>
       <td className="num">{run.status === "not_run" ? "–" : length(run.duration)}</td>

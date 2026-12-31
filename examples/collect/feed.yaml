@@ -1,0 +1,6 @@
+collect:
+  items:
+    python: code/feed.py
+    connections: [news]
+serve:
+  news.items: {from: items, mode: upsert, key: id}

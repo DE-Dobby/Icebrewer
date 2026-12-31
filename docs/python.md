@@ -4,7 +4,8 @@
 
 A Python step is a transform whose table is made by a function in a file of
 your project. It takes one or more tables of earlier steps and returns one. It
-is not a source: read files, databases and tables with the source steps.
+is not a source: read files, databases and tables with the source steps. To get
+rows from an API or a node, see [collecting with Python](collect.md).
 
 ```yaml
 transform:

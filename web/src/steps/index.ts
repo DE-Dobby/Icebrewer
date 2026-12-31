@@ -6,6 +6,7 @@ import { registerTable } from "./table";
 import "./filter";
 import "./sql";
 import "./python";
+import "./collect";
 import "./tidy";
 import "./combine";
 import "./summary";

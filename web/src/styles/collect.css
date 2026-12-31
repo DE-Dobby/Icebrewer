@@ -1,0 +1,46 @@
+/* A collect step: its panel, its wide screen and the position card. */
+.colKind{margin:0 0 4px}
+.colStep:not(.sqlBig) .sqlMain,.colStep:not(.sqlBig) .sqlHead .codeTitle{display:none}
+.colStep:not(.sqlBig) .sqlBody{display:block}
+.colStep:not(.sqlBig) .sqlHead{display:flex;flex-direction:row-reverse;justify-content:flex-end;gap:8px}
+.colPart{margin:10px 0}
+.colHead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 6px}
+.colNote,#ins .colNote{margin:8px 0 0;font-size:12.5px}
+.colCard>.bt{margin-top:10px}
+.colChip{display:inline-flex;align-items:center;gap:6px;margin:0 6px 6px 0;padding:4px 6px 4px 12px;border:1px solid var(--ln2,var(--ln));border-radius:8px}
+.colTables{list-style:none;margin:0;padding:0;border:1px solid var(--ln);border-radius:10px}
+.colTables li{display:flex;align-items:center;justify-content:space-between;padding:6px 6px 6px 12px}
+.colTables li+li{border-top:1px solid var(--ln)}
+.colLimit{display:block;margin:8px 0}
+.colLimit input{display:block;width:140px}
+.colCard{margin:12px 0 0;padding:12px 14px;border:1px solid var(--ln);border-radius:12px;background:var(--bg)}
+.colCard[data-state="kept"],.colCard[data-state="try"]{border-color:#f3d5c2;background:#fff1e8}
+.colState{font-size:12px;font-weight:700;padding:2px 8px;border-radius:6px;background:#f3efeb;white-space:nowrap}
+.colState[data-state="kept"]{background:#e5f4ea;color:#23794a}
+.colState[data-state="more"]{background:#fff1e8;color:#a8380b}
+.colState[data-state="disagree"],.colState[data-state="source_changed"],.colState[data-state="other"]{background:#fde9ee;color:#c21a47}
+.colState[data-state="unsaved"]{background:#fff;border:1px dashed var(--ln2,var(--ln))}
+.colBig{margin:4px 0;font-size:17px;font-weight:700;line-height:1.35;overflow-wrap:anywhere}
+.colBig code{font-size:13px;font-weight:400}
+.colMore summary{cursor:pointer;color:#a8380b;font-weight:600;font-size:13px;line-height:26px}
+.colMore pre,.colOut{margin:4px 0;max-height:140px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+.colOut{padding:8px 10px;border:1px solid var(--ln);border-radius:8px;background:#fff}
+.colAsk{margin-top:8px}
+.colAsk p{margin:0 0 6px}
+.colAsk .bt{margin-right:6px}
+.colTabs{display:flex;gap:4px;border-bottom:1px solid var(--ln);margin-bottom:8px}
+.colTabs button{border:0;border-bottom:2px solid transparent;background:none;padding:6px 10px}
+.colTabs button[aria-selected="true"]{border-bottom-color:#d9480f}
+.sqlBig .sqlResult .colCard{flex:none}
+.colName{display:flex;align-items:center;gap:10px}
+.colName svg{width:22px;height:22px}
+.colAdd{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.colAdd label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--mu)}
+.colAdd .colNote{margin:0}
+.colAdd span{display:flex;align-items:center;gap:12px}
+.colNeeds{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0;color:var(--err)}
+#tsMaxBack{display:block;width:100%;margin:6px 0 4px}
+.tableChanges{margin:0 0 8px;padding-left:18px}.tableChanges li{margin:0 0 4px}.tableChanges label{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:4px}
+.tableWas{margin:0 0 8px;padding:0;border:0}.tableWas legend{font-weight:600;padding:0;margin-bottom:4px}.tableWas label{display:flex;align-items:center;gap:6px;margin:2px 0}
+.colExample{display:block;margin-top:8px}
+.colExample select{display:block;width:100%}
